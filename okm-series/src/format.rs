@@ -100,7 +100,9 @@ pub fn get_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
 }
 
 pub fn put_svarint(out: &mut Vec<u8>, value: i64) {
-    put_varint(out, ((value << 1) ^ (value >> 63)) as u64);
+    // Zigzag: `value << 1` overflows i64 for |value| >= 2^62, which panics in debug
+    // builds; the shift is defined to wrap, so ask for wrapping explicitly.
+    put_varint(out, ((value.wrapping_shl(1)) ^ (value >> 63)) as u64);
 }
 
 pub fn get_svarint(bytes: &[u8], pos: &mut usize) -> Option<i64> {
