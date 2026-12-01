@@ -1,17 +1,18 @@
 # ADR-0017: Graph Edge — the third relation carrier
 
 Date: 2026-09-19
-Status: Accepted (2026-09-20); **the identity clause is superseded by ADR-0067** (2026-11-14) — an edge has no number, its identity is the tuple `(src, predicate, dst)`, and the decision below is stated in that form. The declaration is a GRAPH declaration (`GraphEncode`): one ns, the edge's own payload (the document codec), the attribute faces it declares explicitly, and a compile-time node-type enum. `#[ok_nodes]` lists the member TABLES by type (`#[ok_nodes(EntityRow, MemberRow)]`) and the derive writes the member-set enum plus its `NodeKinds` impl, each ns read off the table's own `#[ok_ns]`. The predicate vocabulary sits at 0x04/0x05, the graph's faces at 0x06–0x09; `Graph<S, E>` is a runtime handle that declares nothing, `Graph::new(store)` binds an engine instance, and a delete reads the edge row (0x06) and deletes its declared-face entries precisely. okm-dynamic's handle takes the ns + schema pair (`CollectionSchema::ns_prefix`, `members`).
+Status: Accepted (2026-09-20). An edge has no number; its identity is the tuple `(src, predicate, dst)` (ADR-0067), and the decision below is stated in that form. The declaration is a GRAPH declaration (`GraphEncode`): one ns, the edge's own payload (the document codec), the attribute faces it declares explicitly, and a compile-time node-type enum. `#[ok_nodes]` lists the member TABLES by type (`#[ok_nodes(EntityRow, MemberRow)]`) and the derive writes the member-set enum plus its `NodeKinds` impl, each ns read off the table's own `#[ok_ns]`. The predicate vocabulary sits at 0x04/0x05, the graph's faces at 0x06–0x09 with 8-byte handles in their keys, resolved through the registry at 0x10/0x11 (ADR-0067); `Graph<S, E>` is a runtime handle that declares nothing, `Graph::open(store)` attaches a declaration to an engine instance, and a delete reads the edge row (0x06) and deletes its declared-face entries precisely. The dynamic handle takes the ns + schema pair (`CollectionSchema::ns_prefix`, `members`).
 Related: ADR-0015 (relation taxonomy), ADR-0016 (4-byte head, segment-numbered slots), ADR-0002 (namespace vocabulary)
 
 ## Context
 
-The relation taxonomy (ADR-0015 §3) has two carriers: `Refs<D, K>` for
-one-to-many (field position, single direction, children of a fixed
-parent type) and `Junction` for many-to-many (standalone entries,
-double-materialized, both endpoints compile-time typed). Both bind
-their endpoints to **declared document types at compile time** — the
-derive resolves `<D as Document>::Key` and `NS_PREFIX`.
+The relation taxonomy (ADR-0015 §3) has two carriers besides the graph:
+`Refs<D, K>` for one-to-many (field position, single direction, children
+of a fixed parent type) and the relation collection for many-to-many
+(ADR-0051): an ordinary collection keyed by the endpoint pair, with a
+declared reverse lead face. Both bind their endpoints to **declared
+document types at compile time** — the derive resolves
+`<D as Document>::Key` and `NS_PREFIX`.
 
 Graph applications break this binding. A knowledge graph or an LLM-
 written property graph has:
@@ -35,17 +36,17 @@ written property graph has:
   payload field. Same for node kinds in the fully dynamic form.
 - **Parallel facts and attributes** — two "has" facts between the same
   nodes are two assertions, and edges carry dynamic attributes. Neither
-  carrier supports this: a Junction's identity IS the endpoint pair and it has
-  no per-edge payload, so a second fact about the same pair has nowhere to
-  live.
+  carrier supports this: a relation collection's identity IS the endpoint
+  pair — one row per pair — and it has no per-edge payload, so a second fact
+  about the same pair has nowhere to live.
 - **Independent existence** — edges outlive or precede their endpoint
   documents' presence in query scope; the edge set is a first-class
   collection, not a derived view.
 
 `Refs` cannot express this (fixed child type, field position, one
-direction, no attributes). `Junction` cannot either (fixed endpoint
-types, no edge identity, no attributes). The graph edge is the **third
-relation carrier**.
+direction, no attributes). The relation collection cannot either (fixed
+endpoint types, one row per pair, no attributes). The graph edge is the
+**third relation carrier**.
 
 ## Decision
 
@@ -84,6 +85,16 @@ Endpoints are **not compile-time typed**. A reference is
 The ns acts as the type marker: decoding a reference routes by ns to the
 owning collection, so node type is unrestricted.
 
+**Inside the store, keys carry handles, not refs.** The graph issues a dense
+8-byte handle per node on first endpoint sight and keeps a two-face registry:
+`0x10` `[handle u64] → [node_ns 2B][pkey]`, `0x11` the reverse, derived from
+`0x10` (ADR-0067, `model/handles.rs`). Edge keys are
+`[src_h 8][pred 2][dst_h 8]` — eighteen bytes whatever width a member table's
+key is. A hop reads no row; a reference is resolved once per result
+(`Graph::node`, one point read) or in bulk (`Graph::nodes`, one range scan
+over a sorted handle set). The public surface speaks refs only: every verb
+takes and answers `NodeRef`s, and a handle never leaves the store.
+
 The pkey width is **not wire data**: it comes from the graph's declaration.
 `#[ok_nodes(..)]` is a closed, compile-time known set of member tables and
 `KeyEncode` emits one fixed byte count per declaration, so the graph knows every
@@ -106,20 +117,24 @@ identity with its collision check — not to smuggle a length into every key.
 
 ```text
 0x00  primary                (an edge writes no row here — 0x06 IS the edge)
-0x01  dynamic segment        [src][pred][dst]   (the edge's open attributes)
+0x01  dynamic segment        [src_h][pred][dst_h]   (the edge's open attributes)
 0x02/0x03  field-name vocabulary  (the payload's own names ↔ ids)
 0x04/0x05  predicate vocabulary   [predicate name ↔ predicate_id]
-0x06  out / the edge itself  [src NodeRef][pred][dst NodeRef]  → the edge payload
-0x07  in-edges               [dst NodeRef][pred][src NodeRef]  → empty
-0x08  predicate+out          [pred][src NodeRef][dst NodeRef]  → empty
-0x09  predicate+in           [pred][dst NodeRef][src NodeRef]  → empty
+0x06  out / the edge itself  [src_h][pred][dst_h]  → the edge payload
+0x07  in-edges               [dst_h][pred][src_h]  → empty
+0x08  predicate+out          [pred][src_h][dst_h]  → empty
+0x09  predicate+in           [pred][dst_h][src_h]  → empty
+0x10  handle → node          [handle u64]          → [node_ns 2B][pkey]
+0x11  node → handle          [node_ns 2B][pkey]    → [handle u64]  (derived from 0x10)
 ```
 (Every face carries BOTH endpoints AND the predicate (ADR-0041, ADR-0067):
 `(src, predicate, dst)` is addressable on 0x06, `(predicate, src, dst)` on 0x08.
-A ref in one of these keys is `[ns 2B][pkey]` with no length — the width is the
-declaration's (§2). The graph's faces are fixed-face
+`_h` is an 8-byte handle (`HANDLE_WIDTH`, `layout.rs`), so every traversal entry
+is eighteen bytes; the registry at 0x10/0x11 maps handles to `NodeRef`s
+(`[ns 2B][pkey]`, no length — the width is the declaration's, §2) and back,
+boundary-only. The graph's faces are fixed-face
 numbers — one byte each, ADR-0030; the declared attribute faces below are
-ordinary declared indexes, counting family 0x3nnn. Rows are grouped by ROLE — the two vocabularies first,
+ordinary declared indexes, counting family 0x4nnn. Rows are grouped by ROLE — the two vocabularies first,
 then the faces that read their ids: a vocabulary leads the faces it serves.
 The NUMBERS stay the mechanism.)
 
@@ -152,7 +167,7 @@ rule, whichever collection needs it.
 apart from a NODE's kind (a payload field). The edge's type is its
 PREDICATE: `predicate_id` on the wire, the predicate vocabulary at
 0x04/0x05, the predicate faces at 0x08/0x09. An edge has no number of its own (ADR-0067), so the head is exactly
-`[src][pred][dst]` — the predicate is a key dimension because it is the edge's
+`[src_h][pred][dst_h]` — the predicate is a key dimension because it is the edge's
 type, and the identity is the whole tuple.
 
 **Slot layout versus ordinary documents** — stated
@@ -160,7 +175,7 @@ explicitly, though not identical-by-construction:
 
 - **Node collection = the standard document layout, unchanged.** The
   node kind face is NOT a new kind of slot: it is an ordinary access
-  method in counting family 0x1 (a declared `#[ok_index]` in the
+  method in counting family 0x4 (a declared `#[ok_index]` in the
   fixed-ontology form, a caller-allocated `AccessMethod` slot in the
   dynamic form). Node kinds allocate through the collection's own 0x04/0x05
   pair (the same rule as a graph's predicates), kept apart from the
@@ -179,10 +194,10 @@ explicitly, though not identical-by-construction:
   document collection is the graph's faces and the endpoints whose width the
   declaration fixes, not a payload format of its own.
 
-- **The edge row (0x06)**: `[ns][0x06][src][pred][dst] -> payload`. The tuple
+- **The edge row (0x06)**: `[ns][0x06][src_h][pred][dst_h] -> payload`. The tuple
   is the key and the payload is the value, where `pred` is the PREDICATE (the
   edge's type) as 2 bytes from the graph's own predicate vocabulary (0x04/0x05),
-  read back by name through it. The value is an ordinary obj payload
+  read back by name through it, and `src_h`/`dst_h` are the endpoints' handles (§2). The value is an ordinary obj payload
   (ADR-0012): `[hot segment][cold TLV]`, the encoding every document row uses.
   This is the row that traversal already had to read — with no edge number,
   the index entry and the row are one entry.
@@ -190,14 +205,14 @@ explicitly, though not identical-by-construction:
   declared field with an explicit access-method declaration
   (`#[ok_index(name { fields(…) })]`, the same vocabulary a document
   declares): hot/cold placement, a generated encoder AND decoder, and
-  that face (`[field value][src][pred][dst]`, counting family 0x3nnn in
+  that face (`[field value][src_h][pred][dst_h]`, counting family 0x4nnn in
   declaration order). No face is generated per field automatically — a
   field nobody scans is paid for by every record, and the node side
   already settled that (a face with no scanner lands with the read path
   that consumes it). One declaration, one codec, both directions, the
   widths living in the declaration instead of in every consumer. The
   edge's identity for those entries is the tuple itself, so an index entry
-  tails with `[src][pred][dst]` — the same bytes as the edge's own key — and the
+  tails with `[src_h][pred][dst_h]` — the same bytes as the edge's own key — and the
   same `index_entries` path maintains them.
   Filtering runs as an index scan over that face, whose tail is the tuple,
   instead of fetching every edge and decoding; field values are
@@ -209,10 +224,10 @@ explicitly, though not identical-by-construction:
   proven access pattern demands it. Each declared index grows a write and a
   delete by one entry — write amplification the declarer opts into.
 - **Dynamic attributes (fixed face 0x01)**: the edge's open attributes are the
-  obj's dynamic segment — ONE entry per edge, `[ns][0x01][src][pred][dst]`, nTLV
+  obj's dynamic segment — ONE entry per edge, `[ns][0x01][src_h][pred][dst_h]`, nTLV
   frames whose field names are vocabulary numbers (ADR-0012) — i.e.
-  the same entry, codec and `replace_into`/`attrs` surface any
-  document row has. The graph assembly owns that entry (callers stop
+  the same entry and codec any
+  document row has (the dynamic-segment write surface, ADR-0035). The graph assembly owns that entry (callers stop
   hand-rolling frames). An open attribute a query later needs is
   reached through a path index over its declared path (ADR-0029 — one
   entry per resolved value, the value types with a storage-form
@@ -244,7 +259,7 @@ explicitly, though not identical-by-construction:
   vocabulary is also the LISTING surface: scanning 0x04 enumerates a graph's
   predicates exactly, with no walk over the traversal faces to infer them.
 - **Traversal (0x06/0x07)**: all out-edges / in-edges of one node. The
-  traversed endpoint's NodeRef leads so the scan prefix matches, the predicate
+  traversed endpoint's handle leads so the scan prefix matches, the predicate
   sits in the middle and the far endpoint follows — so a hop knows where it goes
   AND what the edge is without reading a row, and `(src, dst)` is addressable
   on 0x06.
@@ -252,10 +267,11 @@ explicitly, though not identical-by-construction:
   face — the predicate leads because it is the filter dimension here, and
   it cannot be a trailing segment on this face.
 - **Write protocol**: one write = 0x06 (payload included) + 0x07 + 0x08 +
-  0x09 + one counting-family 0x3nnn entry per DECLARED index, in one batch;
+  0x09 + one counting-family 0x4nnn entry per DECLARED index, in one batch;
   the obj's dynamic entry (fixed face 0x01) rides the same batch when the
-  caller wrote fields. Back to back, that is one entry per face and no primary
-  row. **A delete deletes precisely**: it reads the 0x06 row, re-derives the
+  caller wrote fields, and a node seen for the first time adds its two
+  registry rows (0x10/0x11) and the allocation cursor to that batch. Back to
+  back, that is one entry per face and no primary row. **A delete deletes precisely**: it reads the 0x06 row, re-derives the
   declared-face entries from the payload it holds, and deletes those exact
   entries — no prefix sweep over the attribute faces. The cost is a read before
   the delete, paid only where a decoder exists: the dynamic form needs its
@@ -318,8 +334,8 @@ declaration.
 **Assembly is a runtime handle, nothing more.** `Graph<S, E: GraphEncode>`
 binds an engine INSTANCE (the same declaration mounts on a mock, on
 Fjall, or on a remote store — ADR-0025's one keyspace) and the
-per-instance state that cannot live in a type: the vocabulary cache (the
-single-writer discipline over predicate ids). There is no allocation position,
+per-instance state that cannot live in a type: the predicate vocabulary
+(`okm_value::Vocabulary`, the single-writer discipline over predicate ids). There is no allocation position,
 because there is no identity to allocate. It carries no ns parameter (the ns comes from `E::NS_PREFIX`),
 no node list and no schema: the assembly point has zero declaration content.
 
@@ -328,7 +344,7 @@ no node list and no schema: the assembly point has zero declaration content.
   documents.
 - **Fully dynamic** (knowledge graphs): the SAME declaration carried as
   data — a `CollectionSchema` value (exported from the static side via
-  `CollectionSchema::of`, ADR-0025) plus an okm-dynamic handle. An empty
+  `CollectionSchema::of`, ADR-0025) plus a dynamic handle. An empty
   declaration means identity only, with the payload entirely in the
   dynamic segment (declaring `props: Variant` would put it in slot 0
   — the static regime, not what a dynamic graph wants). Predicates and
@@ -358,19 +374,21 @@ edge independence:
 ```text
                     endpoint type fixed          endpoint type open
 one direction       Refs<D, K>                   —
-both directions     Junction                     Graph Edge
+both directions     relation collection          Graph Edge
+                    (ADR-0051)
 ```
 
-Graph Edge differs from Junction structurally in exactly two ways,
-both forced by the open-endpoint requirement: endpoints are references
-(`[ns 2B][pkey]`) whose width the declaration fixes instead of
-compile-time typed keys, and the identity is the tuple
-`(src, predicate, dst)` instead of the pair, so parallel facts are told apart by
-their predicate and multiplicity inside one predicate lives in the payload
-(ADR-0067). Everything else — the double-write obligation, the entry-face
-design, the ns discipline — carries over. Semantically both are relations; the graph's connection
-differs in carrying ATTRIBUTES (its document half) and a DIRECTION, and
-in existing independently of the endpoints it names.
+Graph Edge differs from the relation collection structurally in exactly
+two ways, both forced by the open-endpoint requirement: endpoints are
+references (`[ns 2B][pkey]`, handles inside the store) whose width the
+declaration fixes instead of compile-time typed keys, and the identity is
+the tuple `(src, predicate, dst)` instead of the pair, so parallel facts are
+told apart by their predicate and multiplicity inside one predicate lives in
+the payload (ADR-0067). Everything else — the double-write obligation, the
+entry-face design, the ns discipline — carries over. Semantically both are
+relations; the graph's connection differs in carrying ATTRIBUTES (its
+document half) and a DIRECTION, and in existing independently of the
+endpoints it names.
 
 ## Consequences
 
@@ -388,13 +406,15 @@ in existing independently of the endpoints it names.
   enum), one table may serve as
   both a vertex and an edge, and per-pair edge types are not required —
   one declaration serves every pair.
-- `unlink` reads the edge body and deletes its declared-field entries
+- A delete reads the edge row and deletes its declared-field entries
   exactly; the dynamic form needs its schema for that, and otherwise falls
   back to the prefix sweep.
 - Endpoint refs are `[ns 2B][pkey]` with the width taken from the declared
   member table, so there is no cross-collection width registry and no length in
-  a key; the endpoint TYPE restriction is the declared `Node` enum, applied as a
+  a ref; edge keys carry 8-byte handles resolved through the 0x10/0x11 registry
+  (§2). The endpoint TYPE restriction is the declared `Node` enum, applied as a
   check at write time (§2).
 - No change to ADR-0016's slot allocation: 0x06–0x09 are the graph's
-  fixed faces inside the Edge collection's ns (ADR-0030).
-- No consumer exists yet.
+  fixed faces inside the Edge collection's ns, with the handle registry at
+  0x10/0x11 (ADR-0030, ADR-0067).
+- The dynamic form has a consumer: `okm-python` builds on `DynGraph`.

@@ -11,7 +11,7 @@ That answer is wrong twice over. It makes a table that never changed pay for the
 Four facts decide the shape this decision can take.
 
 - **The key carries the ns, not the generation.** A key is `[partition prefix][ns: 2 bytes][encoded primary key]`; `layout_version` lives in the segment header and in the meta row, never in the key. Two generations therefore cannot share a keyspace: the old row and the new row are the same key, so a backfill lands on top of the only copy there is.
-- **Generations already coexist per table.** The log is one directory per table, a window is one generation and ends where the next begins (`window.rs`: "the changelog directory never changes, so this is the normal case after an upgrade"), and `load_declaration` answers with the newest one. What the log cannot do is read a segment without the declaration that segment carries — which is exactly why it survives a generation bump at all.
+- **Generations coexist per table.** The log is one directory per table ADDRESS — the generation bit is part of the header the directory is named by (`table_dir`) — so a generation change opens a new directory beside the old one, and a window is one generation. What the log cannot do is read a segment without the declaration that segment carries — which is exactly why it survives a generation bump at all.
 - **The log is a wrapper, not a store.** `ChangelogStore<S>` is a `VirtualStorage` and staging lives in its `commit_batch` alone. A `Collection` assembled over the bare engine writes and records nothing. ADR-0062's restore already relies on the assembly point being where this is decided, through `ns_override`; this decision uses the same seam for the same reason.
 - **The ns is compile-time** (ADR-0002), and `ns_override` is the only bypass. Nothing in the store says which ns a table is currently on, so "point this table at another ns" is a caller's fact, not a stored one.
 
@@ -38,7 +38,7 @@ Four facts decide the shape this decision can take.
 - `#[ok_ns]` is bounded below `0x8000`, asserted where it is declared, because the top bit of the first byte belongs to the generation.
 - `TablePlan::compile` derives the parity bit from `schema.layout_version`, so a plan compiled from stored bytes carries the same header the declaration does — one plan per generation, exact, no masked comparison anywhere.
 - `LayoutMismatch` stops being a terminal error and becomes a value a caller can act on: the table it names is the table to migrate, and nothing else stops. A process that finds a *newer* generation is a stale process, and it says so instead of running against bytes it cannot read.
-- The log gains a verb; `PLAN.md` carries it as the open item this ADR stands behind.
+- The log carries the migration verbs: `okm-log migrate` and `okm-log vacuum`, over `migrate_table` / `vacuum_generation`.
 - A migrated table keeps its old range and record until the vacuum, so a failed verification costs a re-run rather than the data.
 - `ns_override` stays what ADR-0062 made it — a restore's mapping — and does not become a general "which generation am I on" flag: the generation is in the key, not in the handle's options.
 

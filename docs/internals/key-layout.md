@@ -4,7 +4,7 @@
 
 Mechanism/implementation document: the first-level layout of every key that
 lands in an engine — how the 2-byte ns prefix is encoded, how documents and
-junctions share this level, and how the slot follows. Slot allocation
+relations share this level, and how the slot follows. Slot allocation
 discipline and the append-only contract live in [slot
 mechanism](slot-mechanism.md); decision records live in
 [ADR-0002](../adr/0002-namespace-dictionary.md),
@@ -178,10 +178,12 @@ with `#[ok_partition(N)]` prepends one `[0xFF][N 1B]` segment to every key:
 partitioned entry  [ 0xFF ][ part 1B ][ ns 2B ][ slot … ][ ... ]
 ```
 
-`0xFF` is the escape byte — legal ns headers (big-endian u16, first byte
-constrained by the ns vocabulary to 0x00–0xFE) never start with it, so
-partitioned and unpartitioned key spaces are **structurally disjoint** with
-zero numbering coordination (partition(0) is rejected — omit the attribute
+`0xFF` is the escape byte — it rests on the ns vocabulary being constrained: a
+table's ns identity is below `0x8000`, because the high bit of the first ns byte
+is reserved for the layout generation (ADR-0075); the stored address ORs the
+generation parity into that bit, so a stored header's first byte can reach
+`0xFF`. Partitioned and unpartitioned key spaces are **structurally disjoint**
+with zero numbering coordination (partition(0) is rejected — omit the attribute
 to have no segment). Semantics: partition is workload isolation (compaction
 grouping), not an ownership boundary; ns remains the outermost ownership
 level.
@@ -191,7 +193,7 @@ level.
   Some values belong to a face rather than to an entry. They are written with a key shorter than the entries around them — at the extreme, the bare face prefix:
 
 ```text
-[ns][0x02]              → vocabulary allocation cursor (entries at [ns][0x02][id])   ← 69197cd
+[ns][0x02]              → vocabulary allocation cursor (entries at [ns][0x02][id])
 [ns][0x04]              → predicate cursor (same shape)
 [ns][0x0C][kind][hyper_id] → cluster row (members live on 0x0D, children on 0x0E)
 [ns][0x10]              → graph handle cursor (entries at [ns][0x10][handle 8])
@@ -210,9 +212,9 @@ level.
 0x11  node → handle   [ns][0x11][node_ns 2B][pkey]   → [handle 8 BE]
 ```
 
-Both are FIXED faces — one byte each, no counter, no discriminator byte anywhere in the key — and they are adjacent: the forward face's scan range ends exactly where the reverse face's begins, which is what makes "one row per direction, one registry" visible in the key space. They sit immediately after the core (`0x00`–`0x0F`) because the band is packed from `0x00`: the pair took the two numbers the tail used to hold (Extension and the meta moved up to `0x1E`/`0x1F`), and the band's one reserve (`0x14`–`0x1D`) sits above them.
+Both are FIXED faces — one byte each, no counter, no discriminator byte anywhere in the key — and they are adjacent: the forward face's scan range ends exactly where the reverse face's begins, which is what makes "one row per direction, one registry" visible in the key space. They sit immediately after the core (`0x00`–`0x0F`) because the band is packed from `0x00`: the node-cluster faces (`0x12`/`0x13`) follow them, then the band's one reserve (`0x14`–`0x1D`), with the tail mnemonics Extension `0x1E` and meta `0x1F` above.
 
-Before the band widened they were ONE counting family (`0xF00n`, direction in the counter bits), because sixteen fixed faces were spent and neither number was encodable at all. Thirty-two faces make the pair affordable: no family number, no discriminator, and the adjacency is real rather than numeric coincidence.
+The pair is two fixed faces rather than one counting family with a direction byte: a family number spent on two values, plus a discriminator in every key, buys nothing the fixed band cannot give directly. No family number, no discriminator, and the adjacency is real rather than numeric coincidence.
 
 `0x10` is authority — it holds the `(ns, pkey)` pair, which nothing else in the graph's key space carries. `0x11` is derived from it and rebuildable from it alone (`Handles::rebuild_reverse`), so a missing reverse row is a freshness problem, never a correctness one, and the repair needs no traversal key at all.
 

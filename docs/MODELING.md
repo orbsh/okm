@@ -9,11 +9,11 @@ How to map a domain onto OKM keyspaces. The order is the argument: the stance fi
 Every discipline in this document comes from one position: structural decisions are settled once, at declaration time, and the runtime only executes the declaration. That position is why this document keeps coming back to "declare it, then leave it alone".
 
 - **There is no interpreter at runtime.** okm has no query planner: one read is one prefix scan, and whether a question can be answered is decided by the declaration-time order of the data segments (the leftmost-prefix constraint above), not by choosing a path at query time. A dimension you cannot name an access method for is a full scan.
-- **One declaration expands into two synchronized products.** The derive layer produces code that touches bytes directly — that is what runs — and, in a second layer, constant tables (`PAYLOAD_FIELDS`, `FIELDS`, `HOT_WIDTH`, `NS_PREFIX`, each access method's `SLOT`). Every non-hot-path consumer (schema export, dynamic readers, the arrow/Parquet bridge, snapshot tooling) reads those tables instead of re-deriving the declaration: declaration is registration, with no runtime registry (see the [architecture overview](ARCHITECTURE.zh-CN.md)).
+- **One declaration expands into two synchronized products.** The derive layer produces code that touches bytes directly — that is what runs — and, in a second layer, constant tables (`PAYLOAD_FIELDS`, `FIELDS`, `HOT_WIDTH`, `NS_PREFIX`, each access method's `SLOT`). Every non-hot-path consumer (schema export, dynamic readers, the arrow/Parquet bridge, snapshot tooling) reads those tables instead of re-deriving the declaration: declaration is registration, with no runtime registry (see the [architecture overview](ARCHITECTURE.md)).
 - **Position is identity.** An access method's slot is its position in the declaration, and a field's vocabulary number is the order of its first appearance. Both only increase and are never reused (above): nothing in a layout is "just a number" that can be rearranged at will.
 - **Illegal shapes are unrepresentable at compile time.** Two variable-length fields in an index segment have no boundary byte between them, so the derive rejects the declaration outright; a variable-length field that is not last breaks prefix semantics. Both are compile-time refusals, not runtime checks: an illegal model does not compile, rather than failing at some later moment.
 - **The address space is a budget.** ns is a 2-byte identity — one ns per entity class, never reused; the slot space is one byte for a fixed face and two for a counting family (a 4-bit family plus a 12-bit counter), with retired numbers never reissued (ADR-0030); vocabulary numbers only grow. Allocating them is declaration-time work — when several instances share one engine, ns allocation is a deployment decision.
-- **A layout change is a full rebuild, not a migration.** Index entries are derived state: they travel in neither export nor snapshot, and an import re-derives them from the rows with `put`. Changing the key layout or the segment order means re-declaring and rebuilding the store, never migrating in place. What a payload can change is its **shape** — and the whole shape changes together: a new shape carries its own number, and rows of the old shape are regenerated or carried across by export → import (ADR-0042). Key layout, face numbers and slots never move.
+- **A layout change is a per-table migration, not a rebuild.** Index entries are derived state — they travel in neither export nor snapshot, and `rebuild_faces` re-derives them from the rows. A new key layout or segment order is a new generation at the table's own address (ADR-0075): the generation is one bit of the ns, both generations coexist in one store, and `okm-log migrate` / `vacuum` move a table across without stopping it (see [Layout generations](#layout-generations-the-segment-says-which-bytes-these-are)). A payload's **shape** changes whole: a new shape carries its own number, and a row crosses only when something decodes it under the declaration that wrote it and writes it under the one that reads it — across stores, export → import (ADR-0042), which also re-interns labels into the destination's vocabulary. Slots and face numbers are positional and never reused; a retired face keeps its slot through the `deprecated` marker.
 - **A declaration has two timing registers, and the runtime one covers only the data shape.** The typed path (compile-time derive) and the schema path (runtime `CollectionSchema`, which the Python and Steel bindings use to build collections with no Rust type in sight) produce the same bytes by contract. The difference between them is the payload shape alone; key layout, face numbers and slots are still decided by the declaration.
 
 ## The substrate: what a KV store gives you, and what it does not
@@ -203,22 +203,22 @@ fn is_open(row: &Ticket) -> bool { row.status == 0 }
 
 The predicate sits at the same level as `func` and carries the same purity contract: purge re-derives the removal set from the stored row, so a predicate reading a clock or external state produces a different set at delete time than at write time, leaving dangling entries. The predicate's guarantee ends at the write side — entries are addressed by the indexed fields, and the predicate only decides "write it this time or not", so an overwriting `put` does not clean the old entry: when a row goes from admitted to rejected, the old entry dangles (the same pre-existing contract as "a changed value leaves a dangling entry"), and no verb can clear it: `purge` derives from the STORED row, which is no longer the one that produced the entry (ADR-0035). The overwrite path is `put` with a whole-document payload: it sweeps the stored row's faces before writing. Nothing checks completeness on the read side either — a partial index is complete only for queries whose condition implies the predicate, okm has no query planner, and choosing the index is the caller's job. That discipline belongs to modeling, not to the mechanism.
 
-`func(path)` and the `#[ok_reduce]` declaration below are the two external extension mechanisms: func is **per-row derivation** (computed at write time; entries still live and die with the row), reduce is **cross-row aggregation** (mutable value, read-modify-write). How the heavier integrations (FTS / vector / graph algorithms) land on the primitives is covered in the [integration boundary doc](integration/EXTENSION-TYPES.md). Implementation details (encoding contract, `entry_pairs` override, probe normalization) live in the internals doc [func-index-mechanism.zh-CN.md](internals/func-index-mechanism.zh-CN.md).
+`func(path)` and the `#[ok_reduce]` declaration below are the two external extension mechanisms: func is **per-row derivation** (computed at write time; entries still live and die with the row), reduce is **cross-row aggregation** (mutable value, read-modify-write). How the heavier integrations (FTS / vector / graph algorithms) land on the primitives is covered in the [integration boundary doc](integration/EXTENSION-TYPES.md). Implementation details (encoding contract, `entry_pairs` override, probe normalization) live in the internals doc [func-index-mechanism.md](internals/func-index-mechanism.md).
 
 Physical index entry layout (ADR-0005):
 
 ```
-[ ns 2B BE ][ slot 2B BE ][ fields segment BE ][ primary key prefix (default: full) ]   value = included fields TLV (empty when no includes)
+[ ns 2B BE ][ slot 2B BE ][ fields segment BE ][ primary key prefix (default: full) ]   value = included fields, bare concatenation (empty when no includes)
 ```
 
-The discriminator is namespace + slot: the ns segment scopes the table, the slot's segment number distinguishes entry kinds within it (primary/index/reduce, ADR-0016); declaration is the registry, no runtime index bookkeeping. **Index declarations are append-only**: add at the tail only — never insert into or reorder the middle. An insertion shifts the slot of every later index; entries already on disk stay in the old slot position, and after the shift `scan` reads a new prefix and returns empty results (a silent error, not a slowdown). Removing a declaration merely leaves a harmless slot hole (same discipline as ns IDs never being reused, ADR-0002). Also note there is no index backfill: a newly appended index only sees rows written afterwards; existing rows get no entries — migrate with double-writes if existing data must be covered.
+The discriminator is namespace + slot: the ns segment scopes the table, the slot's segment number distinguishes entry kinds within it (primary/index/reduce, ADR-0016); declaration is the registry, no runtime index bookkeeping. **Index declarations are append-only**: add at the tail only — never insert into or reorder the middle. An insertion shifts the slot of every later index; entries already on disk stay in the old slot position, and after the shift `scan` reads a new prefix and returns empty results (a silent error, not a slowdown). Removing a middle declaration is **not supported** for the same reason; the supported retirement path is a deprecation marker — `#[ok_index(by_old { fields(legacy) }, deprecated)]` keeps the slot reserved (later declarations keep their slots) but generates no write path and no scan surface, and `Collection::prune_deprecated_slots()` clears the stale entries left under it (ADR-0005). A newly appended index only sees rows written afterwards, but existing rows are not stranded: `Collection::rebuild_faces(chunk)` sweeps every declared face and re-derives it from the primary rows in bounded commits (ADR-0048), which is the backfill path.
 
 The fields segment is semantically an **ordered sequence of dimensions**: the leading field is the grouping/equality dimension, the rest sort within it. Two constraints govern it —
 
 - **Decode constraint**: at most one variable-length field, and it must
 sit immediately before the primary-key prefix. The primary key is fixed-width (`KEY_LEN`) and is sliced off from the tail; any further fixed-width fields are sliced right-to-left; whatever remains is the single variable-length segment — its length is never stored, the boundary is inferred from the fixed-width anchor on its right. Two variable-length segments (e.g. `fields(token, name)`) share no boundary byte and are undecodable; the derive rejects this at compile time.
 - **Query constraint (leftmost-prefix)**: prefix scans specify fields
-fully from the left, in declaration order. A variable-length field that is not last breaks prefix semantics — raw bytes `"beijing"` have no terminator, so a scan for it also matches `"beijing2"`. Variable fields go last; equality/fixed-width dimensions go first. The mirror family — a probe LONGER than the stored value, its bytes completed by the carried key tail — is not a match and is dropped by the scan's length test ([index-mechanism.zh-CN.md](internals/index-mechanism.zh-CN.md)); full-field equality is `scan_exact`.
+fully from the left, in declaration order. A variable-length field that is not last breaks prefix semantics — raw bytes `"beijing"` have no terminator, so a scan for it also matches `"beijing2"`. Variable fields go last; equality/fixed-width dimensions go first. The mirror family — a probe LONGER than the stored value, its bytes completed by the carried key tail — is not a match and is dropped by the scan's length test ([index-mechanism.md](internals/index-mechanism.md)); full-field equality is `scan_exact`.
 
 Note that `includes` is not part of the fields segment — it lives in the entry value and takes no part in key structure or ordering. Expressing "carry more data in the entry" by adding fields is a modeling mistake; the correct outlets are `includes` (copy to skip table lookups) or nested entries (store together).
 
@@ -241,7 +241,7 @@ Every extra face is paid on the write side: one more entry set to maintain per p
 
 ### Put, purge, query
 
-The verb pair is `put` / `purge` on the pair key — no `link` / `unlink`, because the row and its
+The verb pair is `put` / `purge` on the pair key — the row and its
 index entry are written by the same batch:
 
 ```rust
@@ -414,7 +414,7 @@ The key is not the cheap substitute for a column. It is stronger in four ways, a
 - **It is a read path, not only an address.** "Every device of this user" is key composition, not an index: with `[org][user][device]`, `scan_keys(&DeviceKey::prefix().org(7).user(11).finish())` is the whole query — one prefix scan over the primary table, nothing declared, and lazy (`.take(n)` a LIMIT, `.rev()` a newest-first page). This is where the model departs from SQL: there an index is a COPY of the data that the planner may or may not use, here the ordering the read needs IS the storage order, so the bytes that identify a row also group it. A face is declared only for the dimensions the key does not order (ADR-0049).
 - **It is ordered.** Key bytes ARE the sort order of every scan (BE fixed width, prefix-monotonic VarInt). `Uuid7` in the key makes creation order readable to the millisecond with no timestamp field and no index — ties inside one millisecond sort by their random tail, and that is enough for insert locality, which is why a btree's hot page stays hot. `Uuid4` for the token says, by choice of type, that a credential has no order worth keeping.
 - **It cannot drift.** One writer builds the address once. There is no second copy to update and no read path that could compare two ids and disagree.
-- **It is already in hand on every read.** A point read takes the key the caller passed; `scan` and `scan_covered` return `PrefixKey<K>` beside every hit. A mirrored id hands a caller something it already had.
+- **It is already in hand on every read.** A point read takes the key the caller passed; a scan returns `PrefixKey<K>` beside every hit (the default parts are `(Fields, Key, Row)`). A mirrored id hands a caller something it already had.
 
 What a value SHOULD carry is the id of something else — `Device.user`, `Token.device`: a foreign relationship the key does not encode. That is data, it may change, and no read can recover it from the address.
 
@@ -504,7 +504,7 @@ ordering it implies — is a design choice the model must own.
 interprets nothing — tag and total length only; content and its meaning belong to the application. Opaque means the CONTENT: the frame's `[len]` prefix is payload delimiting (the encoding layer's job — how multi-field payloads are sliced), not interpretation; `String` carries the same header. It is the standard escape hatch for extension types: a new encoding starts life as Bytes, and promoting it to a first-class type later is an additive change. The field name carries the semantics the tag deliberately does not (`embed_v1`, `attrs_cbor`).
 - Unknown names are **normal input** here (external data, MQ payloads);
 the typed decoder's unknown-field rejection applies only to the declared path.
-- Declared fields are indexable through their own 0x1 faces. A dynamic
+- Declared fields are indexable through their own declared faces (the `0x4nnn` index family). A dynamic
 field is indexable through a path index over its declared path (ADR-0029: one entry per resolved value, the value types with a storage-form encoding — U8/U16/U32/U64/FixedBytes/Str), landed on the schema-driven (`DynamicCollection`) write path; a typed collection's own dynamic segment has no such maintenance wired yet. What dynamic names can never be is KEY material: a name is runtime data, so a dynamic path is addressed by its declaration, never by the key.
 - The schema export (`CollectionSchema`, serde behind `schema-serde`) drives
 the dynamic codec for embedded-language readers — Python (PyO3) and Steel bindings live in `bindings/`, byte-identical with the Rust derive (cross tests lock this). Version-default migration works on the dynamic read path too: literal `#[ok_default]` travels with the schema.
@@ -667,7 +667,7 @@ The rules behind it: put a field in the payload when you filter, sort or group o
 k10r's channel log stores `role: u8` (0 user / 1 assistant / 2 tool / 3 system) and `kind: u8` beside `content: String`. Four stable values is the strongest temptation in the table above — it looks exactly like what a `Vocab<u8>` is for — and it is the case where the wrapper is wrong.
 
 - **There is nothing to intern.** A vocabulary exists to turn a repeated STRING into a fixed-width id. `role` is already that id, and the wire width is one byte either way (`Vocab::WIDTH` = `N::WIDTH`), so the row saves nothing by wrapping it.
-- **Both paths get more expensive.** A `Vocab` field is interned before encoding (a `VocabCache::id_for` lookup, an allocation on first sight, and a document that cannot be encoded until it has been interned) and dereferenced after decoding (`name_for`) — with one cache built per row per field. Every projection read would pay a lookup for a value the schema already owns.
+- **Both paths get more expensive.** A `Vocab` field is interned before encoding (an `okm_value::Vocabulary::id_of` lookup, an `ensure` allocation on first sight, and a document that cannot be encoded until it has been interned) and dereferenced after decoding (`name_of`) — with one cache built per row per field. Every projection read would pay a lookup for a value the schema already owns.
 - **The byte stops being semantic.** Today `role == 3` means system in every database, at a fixed hot offset, so anything reading rows outside the Rust API — an iceberg reader, a viz client, a `grep` over an export — decodes it with no side table. A vocabulary id is allocated in first-write order: the same logical role can be a different byte in two stores.
 - **Allocating labels is policy.** An unknown code today surfaces as the caller's bug (k10r's projection answers `null` rather than guessing at it). A vocabulary would mint an id for `role: "assistent"` and absorb the typo into the table's domain.
 
@@ -720,19 +720,20 @@ Rule of thumb: if the field's empty state coincides with the type's identity ele
 
 ### Schema stability tests
 
-Lock the physical bytes with hard-coded hex — any layout drift fails CI:
+Lock the physical bytes with hard-coded hex — any layout drift fails CI. The lock lives in `okm-core/tests/index_test.rs` (`entry_layout_hex_lock`); a relation table's two directions are exercised in `relation_table_test.rs`:
 
 ```rust
-let e = UserToSession {
-    user: Ref::ref_key(UserKey { org_id: 7, user_id: 101 }),
-    session: Ref::ref_key(SessionKey { org_id: 7, session_id: 1001 }),
-};
-let fk = e.a_side_key(); // A-side (forward) entry: lives in User's ns
-assert_eq!(&fk[..4], &[0, 110, 0x00, 0x00]); // the relation table's ns, primary face
-assert_eq!(&fk[4..8], &7u32.to_be_bytes()); // local identity leads
-let rk = e.b_side_key(); // B-side (reverse) entry: lives in Session's ns
-assert_eq!(&rk[..4], &[0, 110, 0x06, 0x00]); // same ns, reverse face (a graph's 0x06)
-// ... full layout assertions in okm-core/tests/integration.rs
+// User: ns 9, one declared face by_reputation { fields(reputation) }.
+let (k, r) = (UserKey { id: 101 }, User { reputation: 100 });
+let e = ByReputation::entry_key(<User as Document>::NS_PREFIX, &k, &r);
+assert_eq!(&e[..4], &[0x80, 9, 0x40, 0x01]); // ns 9 + generation parity bit (ADR-0075), index slot 0x4001
+assert_eq!(&e[4..8], &100u32.to_be_bytes()); // the indexed field comes from the payload
+assert_eq!(&e[8..], &k.encode()[..]);        // key tail = the full primary key
+assert!(ByReputation::entry_value(&k, &r).is_empty()); // no includes → empty value
+
+// includes ride the value as bare concatenation — no tag, no length:
+// Post.by_timeline includes(title_len), so the value is just title_len's BE bytes.
+assert_eq!(ByTimeline::entry_value(&pk, &pr), 42u32.to_be_bytes().to_vec());
 ```
 
 ## One-to-many relationships
@@ -770,12 +771,12 @@ The reverse direction is a declared **lead face** (ADR-0054): `by_member` orders
 
 For a relation table this is the DEFAULT shape of a reverse read, not one option among two: the identities are already in the key, so a face over them is free of payload and cannot drift. A copied column is the exception, for the shapes a lead face refuses — the next subsection lists them.
 
-There is no junction carrier (ADR-0051). A relationship is data, and this model already has a carrier for data — a collection. What a junction would have had to build by hand is exactly what `put` and the declared faces do automatically:
+A relationship is data, and this model's carrier for data is a collection (ADR-0051). Everything a relation needs, `put` and the declared faces do automatically:
 
 - **attributes on the relationship** (`since_ms`, a per-channel `nickname`) are ordinary fields, indexable and exported like any others;
-- **the reverse direction** is declared, not hand-written, and is rebuildable (a junction's second entry had no rebuild path);
-- **one write verb pair** (`put` / `purge`) instead of `link` / `unlink` remembering to write twice;
-- **the row travels**: it is in the changelog and the lake, which junction entries were excluded from.
+- **the reverse direction** is declared, not hand-written, and is rebuildable from the rows (`rebuild_faces`);
+- **one write verb pair** (`put` / `purge`) keeps the row and every face in step in one batch;
+- **the row travels**: it is in the changelog and the lake like any other document.
 
 The relationship's identity is the pair — at most one row per two endpoints — because the pair is the primary key. Adding or removing a membership is `put` / `purge` on that key; identity never moves.
 
@@ -848,7 +849,7 @@ The trade, one property at a time:
 
 **Choosing.** Take the pair as the key (ADR-0051) unless something outside the relation must name a single row of it; that requirement is what the surrogate buys, and it is paid for in dedup discipline plus one extra entry per row. Wanting both uniqueness and a stable handle does not make the surrogate right: the pair key plus a `Refs` field holding the pair keeps uniqueness, and a surrogate cannot carry it at all.
 
-**Two rules the second declaration inherits.** Slots are positional, so declaration order is a persistent contract and the permutations are append-only — adding one later is fine, removing or reordering either is a rebuild (ADR-0005). And the variable-length rule is stricter here than on a single-field index: an endpoint stored as `String`/`VarInt` must be the **last** field of every declaration that names it, so one text endpoint admits only the permutation that puts it last, and two text endpoints admit no permutation pair at all. Identity endpoints are fixed-width by construction (`u64`, `Uuid7`, `[u8; 16]`), which is why this shape is safe for a junction and not a general replacement for the pair key.
+**Two rules the second declaration inherits.** Slots are positional, so declaration order is a persistent contract and the permutations are append-only — adding one later is fine, removing or reordering either is not supported (retire a permutation with the `deprecated` marker instead, ADR-0005). And the variable-length rule is stricter here than on a single-field index: an endpoint stored as `String`/`VarInt` must be the **last** field of every declaration that names it, so one text endpoint admits only the permutation that puts it last, and two text endpoints admit no permutation pair at all. Identity endpoints are fixed-width by construction (`u64`, `Uuid7`, `[u8; 16]`), which is why this shape is safe for a relation table and not a general replacement for the pair key.
 
 ### Refs or a relation table: deciding, and migrating when the answer changes
 
@@ -919,7 +920,7 @@ struct Employment {
 // from that table's own `#[ok_ns]` — adding a member is one more type name in the
 // edge declaration.
 
-let mut g: Graph<_, Employment> = Graph::new(store);
+let mut g: Graph<_, Employment> = Graph::open(store)?;
 let mut x = Fragment::<Employment>::new([Decl::edge(EdgeHead {
     src: NodeRef::new(&10u16.to_be_bytes(), &1u64.to_be_bytes()),
     dst: NodeRef::new(&11u16.to_be_bytes(), &9u64.to_be_bytes()),
@@ -1484,7 +1485,7 @@ Because the join is those two steps and nothing else, its result is ordinary cod
 
 A join is a **compound primitive**: matching (which tuples are related — the set level, key-set intersection and difference) and assembly (pasting related tuples' fields into a wide row — the value level, materialisation). Bundling them paid off on disk: one sequential scan did both the matching and the pasting, saving an I/O. The cost is in the semantic model — a join is both a filter and a constructor, so the planner has to change gear between the two roles, and predicate pushdown and semijoin rewrites are exactly the work of prying the bundle apart.
 
-okm splits it explicitly: **step one is plain set algebra** (intersect, difference, union over keys, `O(min(|A|,|B|))`, touching only index entries), **step two is a plain primary-key bulk fetch** (no matching logic at all). This is the column store's late materialisation, whose worth C-Store and Vertica already showed: a selective step one saves most of the fetch.
+okm splits it explicitly: **step one is plain set algebra** (intersect, difference, union over keys — a merge is O(n+m), galloping intersection O(log gap) per catch-up — touching only index entries), **step two is a plain primary-key bulk fetch** (no matching logic at all). This is the column store's late materialisation, whose worth C-Store and Vertica already showed: a selective step one saves most of the fetch.
 
 Every cluster (hyperedge) operation lands in step one, and the fetch is always the same primitive:
 
@@ -1493,7 +1494,7 @@ a cluster's members        {edge tuples}            → fetch
 two clusters intersected   H₁.edges ∩ H₂.edges       → fetch
 child closure              union of key sets (walk parent) → fetch
 complement / residual      all_edges ∖ H.edges       → fetch
-reverse membership         the key set 0x0D answers  → fetch
+reverse membership         the key set 0x0F answers  → fetch
 algorithmic subgraph       the participating set     → fetch
 ```
 
@@ -1513,7 +1514,7 @@ let edges: Vec<Edge> = db.fetch(keys)?;        // exactly one fetch
 
 A key is three segments: `[ns][pkey...][order]`. The sort field goes at the tail (a u64 big-endian timestamp is the byte order of time order, a timeline by nature): entries under one pkey are physically adjacent and ordered, and a prefix scan IS the timeline / range read — restoring a session, taking the latest N, are one `scan` each. The primary sort field going into the key is a physical decision; other sort dimensions stay out of the key, live in the payload, and surface through `#[ok_index]`.
 
-Fancy prefix schemes (path-like, semantically segmented prefixes) are not advised — the longer the prefix, the harder it is to manage, and every prefix is an encoding convention to maintain. Declare more access methods instead: each `#[ok_index]` is an independent, composable, extensible read path; declaration is registration, and deleting the line retires it.
+Fancy prefix schemes (path-like, semantically segmented prefixes) are not advised — the longer the prefix, the harder it is to manage, and every prefix is an encoding convention to maintain. Declare more access methods instead: each `#[ok_index]` is an independent, composable, extensible read path; declaration is registration, and a face is retired by marking it `deprecated` (its slot stays reserved), not by deleting the line.
 
 **A sort key is worth considering only when the query result is plural.** The value of the `[order]` segment is to pull "a group of related entries" into a physically adjacent, ordered run that one prefix scan returns whole; a single result (a point read) uses `get`, and a sort segment in the key buys nothing.
 
@@ -1580,7 +1581,7 @@ Terminology: **"access method" is the modeling-layer word** for a declared read 
 
 These constraints are not free, but their cost is bounded and the structural gain outweighs it:
 
-**Taking a value from the key versus through an access method.** A remaining identifier burned into the key comes back free with the entry on a scan (the tail bytes are already in hand); through an access method the dimension costs one indirection — `scan` adds one primary-table point read and one `decode_payload` parse per hit, while `scan_covered` skips the point read and pays instead for decoding the includes segment in the entry value (a `Covered` struct). One parse per row remains either way.
+**Taking a value from the key versus through an access method.** A remaining identifier burned into the key comes back free with the entry on a scan (the tail bytes are already in hand); through an access method the dimension costs one indirection — `scan` adds one primary-table point read and one `decode_payload` parse per hit, while a covering read (`scan::<I>(&probe).parts::<(parts::Key, parts::Include)>()`) skips the point read and pays instead for decoding the includes segment in the entry value (a `Covered` struct). One parse per row remains either way.
 
 **The per-hit cost is small, and amortized.** That indirection is a routine LSM point lookup or one TLV parse, not on the scale of the hot path; what it buys is a key layout that need not deform for every "also queried by X" dimension, and a business that adds an `#[ok_index]` instead of redesigning its key as it grows.
 
@@ -1590,7 +1591,7 @@ Conclusion: an access method's indirect cost is one amortizable parse plus one m
 
 ## Covering indexes, with restraint
 
-`includes(...)` copies payload fields into the index entry, so `scan_covered` skips the fetch-back and returns the decoded covered fields directly (`I::Covered`, one struct per declaration that has includes). That is a real gain on a high-fan-out read path — but every put and delete pays a permanent write cost.
+`includes(...)` copies payload fields into the index entry, so a covering read (`scan::<I>(&probe).parts::<(parts::Key, parts::Include)>()`) skips the fetch-back and returns the decoded covered fields directly (`I::Covered`, one struct per declaration that has includes). That is a real gain on a high-fan-out read path — but every put and delete pays a permanent write cost.
 
 Discipline:
 
@@ -1625,7 +1626,7 @@ When one pair of endpoints and one predicate occur many times (five contracts be
 
 That is a consequence of the key, not a style preference. An edge's identity is `(src, predicate, dst)`, so writing the same head again is not a second row — it **is** the same row. Parallel edges cannot be written, which means the two shapes ("one edge with an array" and "several edges with one head") can never coexist in one dataset: an audit that asks how many contracts this person has with this company has exactly one shape to handle, and a reader never has to guess whether the number is the array's length or the number of edges.
 
-The cost comparison is just as plain: every parallel edge takes a row and, historically, an identity; the array pays for its payload once, and reading, replacing and appending are atomic on one value.
+The cost comparison is just as plain: every parallel edge would take a row of its own; the array pays for its payload once, and reading, replacing and appending are atomic on one value.
 
 ```rust
 #[derive(GraphEncode, Clone, Default)]
@@ -1644,10 +1645,6 @@ graph.incorporate(
 ```
 
 **Where the array stops being the right answer.** When an occurrence is a heterogeneous record — a contract with parties, amounts and dates, each needing its own index and its own deletion — the honest model is to reify it as a node and connect it with a participation edge. An edge payload is a single declared type and cannot hold heterogeneous records; a node is a document with its own faces and its own indexes. The test is whether the occurrence has to be queried by its own fields.
-
-## Evolution
-
-New modeling principles are appended to this document as subsections; mechanism decisions go into an ADR and are cited, not repeated.
 
 ## Case: recalling by community instead of walking the edges
 

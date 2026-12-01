@@ -1,9 +1,6 @@
 # ADR-0058: The exported table is a Delta table, and the variant column has one shape
 
-**Status**: Accepted (2026-11-10), amended 2026-11-11 (§ Amendment: the export is a change table and a removal is a row) — implemented in the same round: `okm_lake::delta`
-(a module of the drain crate) replaces core's `bridge::iceberg`, the open-fields column becomes the canonical
-`struct<metadata, value>`, and the Iceberg metadata encoder (including a hand-written
-Avro writer) is deleted rather than kept.
+**Status**: Accepted (2026-11-10) — implemented: `okm_lake::delta` (a module of the drain crate) replaces core's `bridge::iceberg`; the export is a change table where a removal is a row; the open-fields column is the canonical `struct<metadata, value>`; the Iceberg metadata encoder (including a hand-written Avro writer) is deleted rather than kept.
 **Date**: 2026-11-10
 **Chinese**: [0058-the-exported-table-is-a-delta-table.zh-CN.md](0058-the-exported-table-is-a-delta-table.zh-CN.md)
 **Depends on**: ADR-0034 (a table has a name, an export has the shape of a table),
@@ -61,6 +58,24 @@ written physically as `struct<metadata: binary, value: binary>` with the
 `arrow.parquet.variant` extension. The feature is table-wide by design: a reader that
 does not know it must refuse the table rather than guess what the column means.
 
+**The table is a change table, and a removal is a row.** A columnar append has no place
+for "this row is gone", and inventing a tombstone column for *some* windows would give
+one table two schemas. But the exported table is not a current-state table and never
+was — a window is history (ADR-0056 §5) — so the fix is to say what a row MEANS,
+table-wide, once:
+
+- `okm_op` (`Utf8`, non-null): `put`, `put_open` (a change that touched only the names the
+  declaration does not have — declared columns NULL, `variant` carrying the segment) or
+  `del`.
+- `okm_slot` (`UInt16`, nullable): for a `del`, the face it removed — `0` is the whole row.
+- `okm_seq` (`UInt32`, non-null): the op's position inside the window, so a put followed by
+  the purge that removed it stays ordered instead of needing a rule the sink invents.
+
+The order comes from core: `Window` carries `ops: Vec<WindowOp>` (`window.rs`), because
+the log's op order is part of what the log said. Two op kinds stay counted rather than
+written — a removal of derived state (an index entry, a ledger line) has no key of the
+table's shape and is rebuilt from the row, exactly like the put of the same faces.
+
 ## Why Delta and not Iceberg
 
 - **The writer is a log, not an encoder.** Appending a window is one line; there are no
@@ -79,11 +94,13 @@ does not know it must refuse the table rather than guess what the column means.
 
 ## What this gives up
 
-- **Iceberg's delete files.** Iceberg v2 positional/equality deletes are mature and read
-  by DuckDB, Trino and Spark today; Delta's counterpart is deletion vectors (Spark 3.4+,
-  delta-rs and DuckDB partial). Neither is used yet — the sink refuses removals by
-  contract — but when the sink learns to express a delete, the weaker side of the two is
-  now ours. This is the open item, not a footnote.
+- **Row-level deletes stay owed.** A removal is a row (`okm_op = 'del'`), and
+  `okm-lake condense` folds change files into current state by whole-file replacement.
+  A deletion vector over an untouched file would need a key→file index; neither it nor
+  Iceberg-style delete files is used. Iceberg v2 positional/equality deletes are mature
+  and read by DuckDB, Trino and Spark today; Delta's deletion vectors are the weaker
+  side (Spark 3.4+, delta-rs and DuckDB partial), and that is the side this format chose.
+  This is the open item, not a footnote.
 - **Warehouse breadth.** Snowflake and BigQuery read Iceberg natively (Delta needs
   external tables / BigLake registration); Athena reads both. For a table that is read by
   DuckDB, Polars or Spark — the readers this path was built for — nothing changes.
@@ -104,6 +121,38 @@ does not know it must refuse the table rather than guess what the column means.
   columns carry no bound: their physical statistics are computed on the signed type, and
   a bound derived from them would be wrong for exactly the rows that overflow — an
   invented bound is worse than no skipping.
+- **Statistics are read by PATH, not by Arrow index** (`leaf_of`): a struct column is
+  one Arrow field and several Parquet leaves, so an index-based read attributes the
+  wrong leaf's bounds to the columns after `variant` — and a real reader (DuckDB 1.5.5)
+  then answers ZERO rows for `where okm_op = 'put'` because the bounds it trusted were
+  nonsense. Pinned by `statistics_name_the_right_column_when_a_struct_sits_before_it`.
+- **Every window is expressible.** A delete no longer blocks the rows beside it, and the
+  reader decides what a removal means: filter `okm_op`, keep the last `okm_seq` per key,
+  or compact.
+- **Delta's other half is used by REPLACEMENT, not by patching.** `okm-lake condense`
+  folds a table's change files into one current-state file and commits a `remove` per file
+  it replaced plus one `add` (copy-on-write). That needs a read path — which exists
+  (`read::current_state`, identity from the `okm.key` metadata) — but no key→file index,
+  because a fold replaces whole files. Folding a document whose halves were written by
+  different windows works because a row is assembled column-group by column-group:
+  declared columns come from the last `put`, and the open fields are decoded from every
+  `variant` cell the key ever wrote, unioned field by field and re-encoded. The fold is
+  incremental by key: only files that share a key with another file (or hold a removal)
+  are replaced, so a table's untouched history stays where it is. Reclaiming the bytes of
+  replaced files is a separate verb with a retention window counted in VERSIONS
+  (`okm-lake vacuum --keep-versions`), because a `remove` action addresses the table, not
+  the file system.
+- **Partitioning is the sink's choice, not the declaration's.** A sink names one KEY column
+  and the table lands under `data/<column>=<value>/`, with `partitionValues` in the actions.
+  The declaration does not change: partitioning is about how a lake is laid out for readers,
+  and a declaration that named it would be a layout version bump for a reader's convenience.
+  A change row still needs neither, and it is what a CDC consumer asks for anyway.
+- **The schema is constant per table.** The `okm_op` / `okm_slot` / `okm_seq` columns
+  appear on every window of every table, carrying `put` / null / 0 where nothing else
+  applies: a schema that shows up only on windows that happen to hold a removal is a
+  schema no reader can rely on. An export that lacks the columns is re-drained from the
+  beginning (a fresh out directory, or a consumer name that has no position) instead of
+  mixing two shapes in one table.
 - The `okm-iceberg` crate named by ADR-0045 and the PLAN is not needed for appending;
   if a writer with partitioning, delete files/vectors and file-size targets is ever
   built, it is still its own crate — that reasoning was never about the format.
@@ -111,69 +160,7 @@ does not know it must refuse the table rather than guess what the column means.
   `delta_scan(<dir>)` lists the columns including `variant variant`, and
   `variant_extract(variant, 'note')` returns `first` for the row that has an open field
   and NULL for the rows that do not.
-
-## Amendment (2026-11-11): the exported table is a change table, and a removal is a row
-
-The first cut of this export REFUSED any window that carried a removal: a column file has
-no place for "this row is gone", and inventing a tombstone column for *some* windows would
-give one table two schemas. That was right about the constraint and wrong about the
-conclusion — the table is not a current-state table and never was (a window is history,
-ADR-0056 §5), so the fix is to say what a row MEANS, table-wide, once:
-
-- `okm_op` (`Utf8`, non-null): `put`, `put_open` (a change that touched only the names the
-  declaration does not have — declared columns NULL, `variant` carrying the segment) or
-  `del`.
-- `okm_slot` (`UInt16`, nullable): for a `del`, the face it removed — `0` is the whole row.
-- `okm_seq` (`UInt32`, non-null): the op's position inside the window, so a put followed by
-  the purge that removed it stays ordered instead of needing a rule the sink invents.
-
-The order comes from core: `Window` gained `ops: Vec<WindowOp>` (`window.rs`), because the
-log's op order is part of what the log said and the join used to keep rows and removals in
-two unordered vectors. Two op kinds stay counted rather than written — a removal of derived
-state (an index entry, a ledger line) has no key of the table's shape and is rebuilt from
-the row, exactly like the put of the same faces.
-
-Three consequences, all deliberate:
-
-1. **Every window is expressible.** A delete no longer blocks the rows beside it, and the
-   reader decides what a removal means: filter `okm_op`, keep the last `okm_seq` per key,
-   or compact.
-2. **Delta's other half is used by REPLACEMENT, not by patching.** `okm-lake condense`
-   folds a table's change files into one current-state file and commits a `remove` per file
-   it replaced plus one `add` (copy-on-write). That needs a read path — which landed with it
-   (`read::current_state`, identity from the `okm.key` metadata) — but no key→file index,
-   because a fold replaces whole files. A ROW-level removal (a deletion vector over an
-   untouched file) would need exactly that index, or one row per file; it stays owed, and so
-   does partitioning. Folding a document whose halves were written by different windows works
-   because a row is assembled column-group by column-group: declared columns come from the last
-   `put`, and the open fields are decoded from every `variant` cell the key ever wrote, unioned
-   field by field and re-encoded. The fold is incremental
-   by key: only files that share a key with another file (or hold a removal) are replaced, so
-   a table's untouched history stays where it is. Reclaiming the bytes of replaced files is a
-   separate verb with a retention window counted in VERSIONS (`okm-lake vacuum
-   --keep-versions`), because a `remove` action addresses the table, not the file system.
-3. **Partitioning is the sink's choice, not the declaration's.** A sink names one KEY column
-   and the table lands under `data/<column>=<value>/`, with `partitionValues` in the actions.
-   The declaration does not change: partitioning is about how a lake is laid out for readers,
-   and a declaration that named it would be a layout version bump for a reader's convenience. A change row still needs neither, and it is what a CDC consumer asks
-   for anyway.
-3. **The schema is constant per table.** These columns appear on every window of every
-   table, carrying `put` / null / 0 where nothing else applies: a schema that shows up only
-   on windows that happen to hold a removal is a schema no reader can rely on. Exports
-   written before this amendment lack the columns — re-drain from the beginning (a fresh
-   out directory, or a consumer name that has no position) instead of mixing two shapes in
-   one table.
-
-One latent defect surfaced while this landed, and it was in the statistics, not the
-columns: `file_summary` read each field's Parquet statistics BY ARROW INDEX, but a struct
-column is one Arrow field and several Parquet leaves, so a field after `variant` was read
-from the wrong leaf. With `variant` last nothing noticed; with three columns after it, the
-variant's bytes were attributed to `okm_op` and `nullCount` counted the wrong leaf — and a
-real reader (DuckDB 1.5.5) then answered ZERO rows for `where okm_op = 'put'` because the
-bounds it trusted were nonsense. Resolved by PATH (`leaf_of`), and pinned by
-`statistics_name_the_right_column_when_a_struct_sits_before_it`.
-
-Held by `okm-lake/tests/drain_test.rs`: a window holding a put and the purge that follows
-writes two rows (`put` at `okm_seq` 0, `del` at 1 with the declared columns NULL and
-`okm_slot` 0), the Delta log gains one `add` and no `remove`/`deletionVector`, and an
-open-fields segment with no row becomes `put_open` instead of stopping the drain.
+- Held by `okm-lake/tests/drain_test.rs`: a window holding a put and the purge that follows
+  writes two rows (`put` at `okm_seq` 0, `del` at 1 with the declared columns NULL and
+  `okm_slot` 0), the Delta log gains one `add` and no `remove`/`deletionVector`, and an
+  open-fields segment with no row becomes `put_open` instead of stopping the drain.

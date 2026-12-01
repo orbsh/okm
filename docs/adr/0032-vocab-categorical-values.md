@@ -5,7 +5,6 @@
 declared field), and `Enum<T>` / `EnumTag` / `FieldType::Enum` are removed: a
 consumer that wants enum semantics wraps the field in its own Rust enum and
 converts at the edge.
-**Update 2026-11-23**: the `okm-python` / `okm-steel` exposure noted as owed below is withdrawn, not built — the bindings already depend on `okm-core` (and `okm-steel` reads the predicate vocabulary through `obj_vocab`), so nothing here needs an export mechanism; what was missing was a name-in/name-out surface for a `Vocab` field, and no binding host declares one. Every `Vocab<N>` in the tree is Rust (`krystallizer`'s node kind and its log's event/source).
 **Date**: 2026-10-20
 **Chinese**: [0032-vocab-categorical-values.zh-CN.md](0032-vocab-categorical-values.zh-CN.md)
 **Depends on**: ADR-0012 (field-name vocabulary), ADR-0017 §3 (token
@@ -22,11 +21,11 @@ trade-off:
   compiled enum does not know cannot be stored as that category.
 - **The table does not travel with the data.** `FieldType::Enum` is exported to
   the schema as a bare unit variant (there is no payload for a tag table), so a
-  dynamic reader — okm-dynamic, a Python/Steel booth, any host that assembles a
-  collection at run time — decodes the field as a raw number
-  (`okm-dynamic/src/decode.rs`: `FieldType::Enum => Value::U8(0)`, and
-  `okm-dynamic/src/lib.rs` names the logical type `"U8 (tag)"`). The name exists
-  only on the compiled side.
+  dynamic reader — the schema-data mode (then the separate okm-dynamic crate),
+  a Python/Steel booth, any host that assembles a collection at run time —
+  decoded the field as a raw number (the dynamic decoder mapped
+  `FieldType::Enum` to a bare `U8`, logical type `"U8 (tag)"`). The name
+  existed only on the compiled side.
 
 That breaks the promise that the two schema carriers produce the same bytes AND
 the same semantics: a compiled writer stores `9`, and only compiled code can say
@@ -96,13 +95,14 @@ use it today (field names 0x02/0x03, predicate/kind tokens 0x04/0x05).
    first allocation writes the cursor that retires the fallback.
 
 4. **The id width is the declaration's choice, and its ceiling is exact.**
-   `Vocab<u8>` spends one byte and holds 256 labels (ids 0–255); `Vocab<u16>`
-   two bytes and 65536; through `Vocab<u128>`. UTF-8 labels are the only value
-   form — a numeric code is a number field and enum semantics belong to the
-   consumer. Interning past the width is a loud error, not a wrap: the answer is
-   a wider `N`, or a `String` field.
+   `Vocab<u8>` spends one byte and holds 255 labels (ids 0–254): allocation
+   needs the next id to exist so the cursor can be bumped, and the 256th
+   label is refused. `Vocab<u16>` two bytes and 65535; through `Vocab<u128>`.
+   UTF-8 labels are the only value form — a numeric code is a number field
+   and enum semantics belong to the consumer. Interning past the width is a
+   loud error, not a wrap: the answer is a wider `N`, or a `String` field.
 
-4. **Interning is a write-path step, and the batch path carries it.**
+5. **Interning is a write-path step, and the batch path carries it.**
    `put` interns before encoding (the document clone this costs is paid only by
    tables that declare a `Vocab` field); `save_with_prev_into` interns ahead of the batch, through the engine
    `BatchStore`, so vocabulary growth, the row and its faces land in ONE batch
@@ -112,13 +112,13 @@ use it today (field names 0x02/0x03, predicate/kind tokens 0x04/0x05).
    collection. This is the concrete boundary the "encode is a pure function"
    rule bends at, and it is the same bend the dynamic segment already makes.
 
-5. **Read fills the name back.** `decode_payload` yields the id (it is a pure
+6. **Read fills the name back.** `decode_payload` yields the id (it is a pure
    function and has no store); a deref hook — the same shape as the embedded-ref
    hook `__okm_embed_deref` — resolves it to the name, so `to_map`, the document
    API and every reader see names, and a missing table entry degrades visibly
    instead of inventing a value.
 
-6. **Categories are labels: no declared order.** A categorical string has no
+7. **Categories are labels: no declared order.** A categorical string has no
    intrinsic ordering, and the vocabulary's ids are arrival order. A field that
    needs to sort or range-scan in a semantic order declares a separate rank
    column (an ordinary integer field). This is stated as a property of the type,
@@ -126,7 +126,7 @@ use it today (field names 0x02/0x03, predicate/kind tokens 0x04/0x05).
    never exercised (no test or doc declared one) and was invisible to every
    dynamic reader anyway.
 
-7. **A snapshot carries the label, never the id.** The Arrow/Parquet export
+8. **A snapshot carries the label, never the id.** The Arrow/Parquet export
    resolves each categorical field through one scan of its id face and emits a
    nullable `Utf8` column: NULL when the id has no label (the hole is recorded,
    not filled — inventing a label is the one forbidden outcome). Parquet's own
@@ -150,9 +150,9 @@ use it today (field names 0x02/0x03, predicate/kind tokens 0x04/0x05).
 
 - A dynamic writer can introduce a category, and a dynamic reader can name it —
   the two-mode symmetry now covers the field's VALUE domain, not just its type.
-- `okm-dynamic` loses its `Enum` arms: a `Vocab` field decodes to a name like a
-  field name does, and its plan/exec path interns through the same cache the
-  compiled path uses.
+- The dynamic mode (in core since ADR-0076) has no `Enum` arms: a `Vocab`
+  field decodes to a name like a field name does, and its plan/exec path
+  interns through the same cache the compiled path uses.
 - The 255 ceiling is a modeling constraint with a stated remedy (narrow the
   domain, or model the value as `String`). It applies PER FIELD: two categorical
   fields are two independent domains, and a wide schema does not eat a field's
@@ -168,9 +168,12 @@ use it today (field names 0x02/0x03, predicate/kind tokens 0x04/0x05).
   one-byte `Enum` tags decode without error into a DIFFERENT category, so the
   rewrite happens under a layout version bump — one layout change, no
   compatibility shim.
-- Withdrawn 2026-11-23: `okm-python` / `okm-steel` exposure of `Vocab`. The
-  bindings see the storage form (`okm-python` takes a `Vocab` field as its `u8`
-  id, which is the documented wire form), and it stays that way because there is
-  no consumer for the friendlier one: no binding host declares a categorical
-  field. It would be a surface with no caller, and the surface is the cheap part —
-  the interning verb it would need is where the work would go.
+- No binding exposure of `Vocab`, and none is owed. The bindings see the
+  storage form (`okm-python` takes a `Vocab` field as its `u8` id, which is
+  the documented wire form), and it stays that way because there is no
+  consumer for the friendlier one: no binding host declares a categorical
+  field — every `Vocab<N>` in the tree is Rust (`krystallizer`'s node kind
+  and its log's event/source), and `okm-steel` reads the predicate vocabulary
+  through `obj_vocab`. A name-in/name-out surface would be a surface with no
+  caller, and the surface is the cheap part — the interning verb it would
+  need is where the work would go.

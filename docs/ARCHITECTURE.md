@@ -45,7 +45,7 @@ __okm_encode_named()              NS_PREFIX: [0,9]
         ▼                         DEFAULTS / FIELD_CONTRACTS
 Collection::put/get/scan ───────── both layers meet here
         │
-VirtualStorage (Fjall / redb / slatedb)
+VirtualStorage (ephemeral / Fjall / redb / slatedb)
 ```
 
 **Why the split matters**: consumers of the declaration — the schema
@@ -66,21 +66,27 @@ it without any Rust type in sight.
 
 ```text
 okm-core/src/
-├── model/    declaration-facing core — key codecs, the Document trait
-│             and Collection, indexes, lead faces, reduces, schema
-│             export, dynamic-segment codec, wrapper types (wrappers/)
-├── engine/   the KV boundary — VirtualStorage abstraction and its
-│             adapters (Fjall / redb / slatedb), TestStore, remote
-│             nesting. cfg-gated per engine; the model layer sees only
-│             the trait.
-├── bridge/   exports to the outside world — Arrow/Parquet columnar
-│             bridge, JSON-schema/snapshot tooling. Reads Layer-2
-│             constants only.
-└── subscribe write-path event emission (cross-cutting)
+├── model/      declaration-facing core — key codecs, the Document trait
+│               and Collection, Graph, indexes, lead faces, reduces,
+│               schema export, dynamic-segment codec, wrappers
+├── engine/     the KV boundary — VirtualStorage and its adapters:
+│               ephemeral (the default), Fjall, redb, remote nesting.
+│               cfg-gated per engine; the model layer sees only the trait.
+├── changelog/  capture and drain — the per-table log, migration, the
+│               owner lease
+├── testing.rs  TestStore — the engine matrix (ephemeral / fjall / redb)
+└── subscribe   write-path event emission (cross-cutting)
+
+okm-async/src/  the async mirror — SlatedbStore / SlatedbSync, WireClient,
+                and the TestStore arm that adds slatedb
+okm-lake/src/   exports to the outside world — the Arrow/Parquet columnar
+                bridge (bridge.rs) and snapshot tooling; reads Layer-2
+                constants only
 ```
 
 Dependency direction is one-way: `model` never names an engine; the
-`bridge` layer never computes — it reads constants and formats.
+lake bridge (`okm-lake`) never computes the model — it reads the Layer-2
+constants and formats.
 
 ## The key grammar
 
@@ -100,10 +106,10 @@ Every key shares one header discipline:
   Extension 0x1E (the vector snapshot
   is its 0x01 subkind), table meta 0x1F).
   Anything else → two bytes: a family number in the high nibble plus a
-  12-bit counter (declared indexes 0x4nnn, reduces 0x5nnn, lead faces
-  0x6nnn). Delimiting on the byte's own bit, not on a table, is what
-  keeps a family-prefix scan exact (ADR-0030; it supersedes ADR-0016's
-  segment table).
+  12-bit counter (declared vocabularies 0x2nnn/0x3nnn, indexes 0x4nnn,
+  reduces 0x5nnn, lead faces 0x6nnn). Delimiting on the byte's own bit,
+  not on a table, is what keeps a family-prefix scan exact (ADR-0030; it
+  supersedes ADR-0016's segment table).
 - **identity tail**: always the primary-key encoding (full or a
   declared truncation), so every derived entry is reversible to its
   source document.

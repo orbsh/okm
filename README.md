@@ -62,18 +62,19 @@ Redis's performance story holds in a world where the network is a given premise.
 Every query reduces to two primitives:
 
 ```rust
-// Step one: key-set algebra (pure memory, O(min(|A|,|B|)), optimal as cardinality shifts)
+// Step one: key-set algebra (pure memory; a merge is O(n+m), galloping
+// intersection is O(log gap) per catch-up — not O(min(|A|,|B|)))
 let active: KeySet<UserId> = users.by_plan().contains(&[Plan::Pro]);
 let paid: KeySet<UserId>   = users.by_email().prefix("team");
 
 // Intersection, union, difference — all structured values: serialisable, pushable
-let target = active.intersect(&paid);
+let target = active.and(&paid);
 
-// Step two: fetch (batch read of whole rows by primary key)
-let rows: Vec<User> = users.fetch(&target);
+// Step two: fetch-back (whole rows by primary key, one point read per key)
+let rows: Vec<User> = target.iter().filter_map(|k| users.get_row(k)).collect();
 ```
 
-- **Large cardinality is not an optimisation problem, it is an `if` statement**: build a hash from the small set and scan the large one; which is smaller is a run-time fact, the code decides on the spot, and no optimiser has to guess.
+- **Lopsided cardinality is not an optimisation problem, it is a choice of shape**: two held sets merge in O(n+m); two ordered slices can gallop, so each catch-up costs O(log gap) instead of O(gap) and a million-against-a-thousand intersection skips rather than walks. Which shape fits is a run-time fact the code decides on the spot, and no optimiser has to guess.
 - **A key set is a serialisable intermediate representation**: crossing a process, a network or an engine ships the result of set algebra rather than the raw data.
 - **Dynamic queries have their place too**: a filter a user assembles in a UI has the natural shape "predicate → key set → fetch", so the dynamism is confined to the input side of set algebra.
 
@@ -304,9 +305,10 @@ okm-core = { version = "0.1", features = ["fjall"] }    # or "redb"; the async e
 ```
 
 - **ephemeral** (sync, always available): `EphemeralStore::new()` — okm's non-persistent mode (ADR-0072). No file, no journal, no recovery, no compaction: a packed B+tree over chunked arenas behind a read/write lock, created and dropped with the handle. Key space, scans, faces and reduces are the same as any other engine's; only durability is given up, and `len()` / `bytes()` are there for a host that bounds it.
-- **fjall** (sync): `FjallStore::open(path)` — local LSM engine, single `Database` handle, `persist` on demand.
+- **fjall** (sync): `FjallStore::open(path, name)` — local LSM engine, single `Database` handle, `persist` on demand.
+- **redb** (sync): `RedbStore::open(path)` — COW B-tree over a single file; an exclusive file lock means a second process on one file fails to open.
 - **slatedb** (async): `SlatedbStore::open(path, Arc<dyn ObjectStore>)` — object-storage backed; construct stores from the `slatedb::object_store` re-exports so versions always match slatedb's internals. Async traversal goes through the matching async iterators. Not a deployment backend (ADR-0073): it exists as the test matrix's least okm-shaped arm — async behind a sync bridge, object-store persistence, its own compaction and flush cadence — because an abstraction tested only against engines that agree has not been tested.
-- **TestStore**: the test matrix over the real engines (the ephemeral engine, slatedb in-memory, fjall temp dir, redb temp file) — no mock implementation to drift from the real ones, and every logic test runs against each arm.
+- **TestStore**: the test matrix over the real engines — `okm-core/src/testing.rs` carries ephemeral (the default), fjall temp dir and redb temp file; `okm-async`'s `TestStore` wraps that enum and adds the slatedb in-memory arm. No mock implementation to drift from the real ones, and every logic test runs against each arm.
 
 ### 5. Relations at runtime: the graph
 
@@ -353,7 +355,7 @@ graph.retract(Fragment::new([]).delete_node(user_key).delete_edge(head))?;
 
 Traversal is an ordered stream, one `next()` per hop: `out` and `inn` yield the same `EdgeStep` (direction is an argument, not two APIs), predicate filters push down to the `0x08`/`0x09` prefixes, `find`/`take_while` short-circuit naturally, and dropping the stream stops it. The streams implement `Seekable`, so `intersect`/`difference`/`union` share one implementation with set algebra and with cluster-member streams.
 
-Clusters (hyperedges) land in three fixed faces: `0x0A` the cluster row (value = `parent_id` + dynamic payload), `0x0B` edge membership, `0x0C` the child-cluster index; plus `0x0D`, a derived edge→cluster index, so "which clusters does this edge belong to" is one point read. Membership records edges only; the participants are the two endpoints of the member edges, and the projection happens at the call site.
+Clusters (hyperedges) land in fixed faces: `0x0A`/`0x0B` are the cluster-kind vocabulary (id→name / name→id), `0x0C` the cluster row (`[kind][hyper_id] → [parent u64 BE][dynamic payload]`), `0x0D` one row per member **edge** (the authority for edge membership), `0x0E` the derived child index, and `0x0F` the derived edge→cluster index, so "which clusters does this edge belong to" is one point read. A cluster of **entities** has its own pair (ADR-0068): `0x12` one row per member node (the authority for node membership) and `0x13` the derived node→cluster index. An edge cluster's participants are the two endpoints of its member edges, projected at the call site; a node cluster holds the entities it names — including ones no edge touches.
 
 ### 6. Cross-table atomic writes: one fragment, one commit
 
@@ -382,28 +384,30 @@ Both schema carriers — compiled declarations (okm-derive) and schema data (`Co
 
 ### The engine tier in full
 
-One contract, two worlds, one carrier, two adapters:
+One contract, two worlds, one carrier, three adapters:
 
 | Item | Kind | Contract |
 |---|---|---|
 | `VirtualStorage` | sync contract | `put` / `get` / `del` / `scan_suffix` / `scan_range` / `commit_batch`; writes take `&self` (ADR-0026); `scan_range` is the **only** ordered-read primitive (a lazy `ScanIter` of `(key, value)` pairs) — `scan_suffix` defaults onto it, and the eager form is the caller's `.collect()` |
 | `VirtualStorageAsync` | async mirror | the same surface, awaited (`SlatedbStore` and `WireClient` implement it) |
 | `SharedVirtualStorage` | capability | `shared_handle()` returns a handle to the **same physical keyspace**, never a copy; required by `NestStorage` and by fetch-back inside `scan_range` |
-| `Batch` | carrier | an ordered op list (`ops: Vec<(key, Option<value>)>`: `Some` = put, `None` = del, **no dedupe** — replayed in order). `Default` + `put` / `del` is its whole API, and the assembly points are what fill it; one `commit_batch` flushes it as a single engine-level write |
-| `ScanIter` | iterator | a closed enum over each backend's native owned iterator (fjall / redb / slatedb / remote / buffered); `DoubleEndedIterator` wherever the engine can walk backwards |
+| `Batch` | carrier | one byte buffer plus an ordered op list (`bytes: Vec<u8>`, `ops: Vec<OpSpan>` — each op a key span and an optional value span into the buffer; a value span present = put, absent = del, **no dedupe** — replayed in order). `Default` + `put` / `del` is its whole API, and the assembly points are what fill it; one `commit_batch` flushes it as a single engine-level write |
+| `ScanIter` | iterator | a closed enum over each backend's native owned iterator (fjall / redb / remote / buffered / ephemeral / external — the last type-erased, e.g. slatedb); `DoubleEndedIterator` wherever the engine can walk backwards |
 | `BatchStore<'a, S>` | adapter | a batch as a writer: point reads see pending ops newest-first then the store, writes only append, every scan shape panics (ADR-0031) |
 
-Eight implementations of the sync contract — six backends and two adapters:
+Nine implementations of the sync contract — six backends and three adapters (paths relative to `okm-core/src` unless spelled out):
 
 | Type | Where | Kind | Shared |
 |---|---|---|---|
+| `EphemeralStore` | `engine/ephemeral.rs` | packed B+tree over chunked arenas; always available, the default (ADR-0072) | yes |
 | `FjallStore` | `engine/fjall_backend.rs` | local LSM (feature `fjall`) | yes |
 | `RedbStore` | `engine/redb_backend.rs` | COW B-tree (feature `redb`) | yes |
-| `SlatedbSync` | `engine/slatedb_backend.rs` | sync view over slatedb; the async face is `SlatedbStore` | no |
-| `RemoteStore` | `engine/nest.rs` | wire client; its server half `NestStorage` is a pump over one engine mutex, **not** a `VirtualStorage` | no |
-| `TestStore` | `engine/test_engine.rs` | test matrix over the real engines (ephemeral, the default / slatedb-mem / fjall / redb) | yes |
-| `EngineBox` | `bindings/okm-entry` | **adapter**: dispatches to an in-process `TestStore` or a host-injected `Engine` (four byte methods) — what lets a host hold a different okm build | no |
+| `SlatedbSync` | `okm-async/src/slatedb_backend.rs` | sync view over slatedb; the async face is `SlatedbStore` | no |
+| `RemoteStore` | `engine/nest.rs` | wire client; its server half `NestStorage` is a pump over one engine mutex, **not** a `VirtualStorage` | yes |
+| `TestStore` | `testing.rs` | test matrix over the real engines (ephemeral, the default / fjall / redb); `okm-async`'s `TestStore` wraps it and adds the slatedb-mem arm | yes |
+| `EngineBox` | `bindings/okm-entry` | **adapter**: dispatches to `okm-async`'s `TestStore` or a host-injected `Engine` (four byte methods) — what lets a host hold a different okm build | no |
 | `BatchStore` | `engine/storage.rs` | **adapter**: decorates an `S`, redirects writes into a `Batch`, lands nothing itself | no |
+| `ChangelogStore` | `changelog/mod.rs` | **adapter**: decorates an `S`, capturing each committed write (key and value) into the table's changelog | no |
 
 #### `BatchStore` is a façade, not a backend
 

@@ -1,6 +1,6 @@
 # 0070 — A replacement is one batch, and the cut is the caller's to state
 
-Status: decided 2026-11-17, implemented in both forms (`okm-core`, `okm-dynamic`).
+Status: decided 2026-11-17, implemented in both forms (typed and dynamic, both in `okm-core` after ADR-0076).
 
 ## Context
 

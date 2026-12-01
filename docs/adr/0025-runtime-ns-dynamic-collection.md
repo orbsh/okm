@@ -2,14 +2,15 @@
 
 > **Languages:** [English](0025-runtime-ns-dynamic-collection.md) (primary) · [中文](0025-runtime-ns-dynamic-collection.zh-CN.md)
 
-**Status:** Accepted (2026-09-24) — architecture record; the mechanism predates this ADR
+**Status:** Accepted (2026-09-24) — architecture record; the mechanism predates this ADR. §1 (one engine contract, one key layout, two schema carriers) and §3 (the consumption shape) stay here. §2's crate boundary is ADR-0076's: the dynamic mode lives in okm-core, the okm-dynamic crate is dissolved. §4's storage ruling is ADR-0043/ADR-0074's: the schema IS stored, in the table's meta row and every segment header.
 
 > File-name note: this ADR was drafted as "runtime-ns dynamic collection"
 > proposing a new okm-core collection type; the draft was WITHDRAWN the
-> same day — okm-dynamic's `DynamicCollection` (runtime ns, schema-typed
-> keys) already covered the need, and a second, order-preserving key wire
-> in okm-core would have broken the byte-equality contract this ADR
-> records. The ADR survives as the two-mode architecture record.
+> same day — the dynamic `DynamicCollection` (runtime ns, schema-typed
+> keys, then in the okm-dynamic crate) already covered the need, and a
+> second, order-preserving key wire in okm-core would have broken the
+> byte-equality contract this ADR records. The ADR survives as the
+> two-mode architecture record.
 
 ## Context
 
@@ -21,15 +22,15 @@ candidate answers appeared:
 
 1. A new okm-core collection type whose keys are run-time field frames
    (an order-preserving wire, `KeyKind` lists carried to the decoder).
-2. The EXISTING okm-dynamic `DynamicCollection`: run-time ns constructor,
+2. The EXISTING dynamic `DynamicCollection`: run-time ns constructor,
    keys encoded from a `CollectionSchema` value — the same fixed-width BE
    discipline the derive produces.
 
 Option 1 re-invented, and degraded: the dynamic mode already existed
-(okm-dynamic, ADR-0022 lineage — schema-driven codec, bindings, shared
-plan surface), and a second key wire would fork the byte-level contract.
-The confusion it exposed is worth recording: WHERE the dynamic mode lives,
-and how the two schema carriers relate.
+(ADR-0022 lineage — schema-driven codec, bindings, shared plan surface),
+and a second key wire would fork the byte-level contract. The confusion
+it exposed is worth recording: WHERE the dynamic mode lives, and how the
+two schema carriers relate.
 
 ## Decision
 
@@ -41,36 +42,40 @@ and how the two schema carriers relate.
   assembly point. For Rust hosts and wasm booths compiled from Rust
   source.
 - **Dynamic mode — schema as data.** A `CollectionSchema` value (exported
-  from the static side via `CollectionSchema::of`, or authored as data) +
-  okm-dynamic. `DynamicCollection` takes a run-time ns and the schema
-  value; encode/decode mirrors the derive byte-for-byte. For
-  embedded-language booths (Python/Steel bindings) and hosts assembling
-  collections at run time.
+  from the static side via `CollectionSchema::of`, or authored as data).
+  `DynamicCollection` takes a run-time ns and the schema value
+  (`new(store, ns, schema, indexes)`), or opens an existing table from its
+  stored meta (`open(store, ns)`); encode/decode mirrors the derive
+  byte-for-byte. For embedded-language booths (Python/Steel bindings) and
+  hosts assembling collections at run time.
 
 For the same declaration the two carriers produce IDENTICAL bytes: same
 header discipline, same key encoding, same payload frames, same
 vocabulary behavior. Data written by one reads back through the other —
 **mode is a property of the WRITER, not the data**. The external API is
-aligned on purpose (put/get/scan/delete + document map), so application
-code shapes do not fork.
+aligned on purpose (one `put` whose payload selects the arm, `purge`,
+document reads — ADR-0035), so application code shapes do not fork.
 
-### 2. The dynamic mode lives in okm-dynamic, not okm-core
+### 2. The dynamic mode lives in okm-core, under the declaration
 
-okm-core hosts the SHARED runtime: the engine contract (`VirtualStorage`),
+okm-core hosts the WHOLE runtime: the engine contract (`VirtualStorage`),
 the compiled-mode assembly point (`Collection`), the document/dynamic-
-segment machinery, reduce, subscribe. okm-dynamic hosts the schema-driven
-codec and `DynamicCollection` — including its runtime-ns constructor
-(present since the ADR-0022 lineage; no core change was ever needed).
-okm-derive is the static codegen; okm-wire the remote wire format;
+segment machinery, reduce, subscribe — and the schema-driven codec with
+`DynamicCollection`/`DynGraph` beside them. ADR-0076 dissolved the
+okm-dynamic crate: every mechanism module moved into core (`encode`,
+`path`, `access_method`, `plan_fields`, `byte_reduce`,
+`dynamic_collection`, `dynamic_plan`, `dict_write`, `dynamic_graph`,
+`dynamic_cluster`), because one declaration must have ONE entry producer
+and ONE ledger orchestration whichever carrier wrote it. okm-derive is
+the static codegen; okm-wire the remote wire format;
 okm-query/stream/graph/vector/ngram are consumer-side operators above the
-core. A keyspace primitive that only the dynamic mode uses does not enter
-the core.
+core. The two carriers are two doors into one mechanism, not two crates.
 
 ### 3. Aura consumption shape (ADR-0026)
 
 - **python / steel booths**: `ctx.store.emit(op)` → the realm resolves
   the type's registry-allocated ns (`meta::ns_of`) and executes the op
-  through okm-dynamic `DynamicCollection` built on the booth's declared
+  through `DynamicCollection` (okm-core) built on the booth's declared
   schema.
 - **wasm (Rust source) booths**: the static path compiled INTO the module
   — derive + `Collection` over a script-implemented `VirtualStorage`
@@ -79,36 +84,34 @@ the core.
 - Both write the same bytes at the same ns, so data is interoperable
   across carrier languages.
 
-### 4. The schema is not stored in the keyspace (2026-10-17)
+### 4. The schema IS stored — meta row and segment headers
 
-Neither carrier persists its schema. `DynamicCollection` holds the
-`CollectionSchema`, access methods and reduce specs it was constructed
-with; the static `Collection` holds the derive's compile-time tables. The
-only declaration-flavoured bytes OKM ever puts in the keyspace are name
-vocabularies — the field-name vocabulary (fixed faces 0x02/0x03, ADR-0012)
-and a graph's PREDICATE vocabulary (its own 0x04/0x05, ADR-0017 §3) — and
-those record FACTS (names that were actually written, first-seen
-allocation), not declarations. Nothing recovers key widths,
-field offsets, cold tags, hot/cold placement, defaults or the `SlotMap`
-from the keyspace.
+The table's declaration travels with its data. The meta row
+`[ns][0x1F]` carries the generation's version, schema (`CollectionSchema`
+bytes), capture flag, faces and table name (ADR-0043); every segment
+header carries the same `CollectionSchema` bytes beside the name and face
+fingerprint (ADR-0074 §2), so a file read anywhere — copied out of its
+directory, restored on another machine — can turn its payloads into
+columns. `DynamicCollection::open(store, ns)` reads the meta row, compiles
+the plan and serves the table with no compiled declaration in hand.
 
-The schema belongs to the writer, and a persisted COPY belongs to whoever
-allocates the ns — not to the data keyspace:
+The rejections that shaped the earlier "schema stays out" ruling survive
+as constraints on WHERE the schema rides, not WHETHER:
 
-- **The data plane is semantics-free.** A receiver prepends its declared
-  prefix and executes bytes (ADR-0010); a schema record would make the
-  storage layer a participant in OKM semantics again.
+- **The data plane stays semantics-free.** A receiver prepends its declared
+  prefix and executes bytes (ADR-0010); it never parses the schema record.
+  The schema is written by the declaring writer at attach, into the
+  table's own meta row — the receiver hosts it as opaque bytes like any
+  other row.
 - **Byte equality.** The same declaration produces the same bytes from
-  either carrier, and mode is a property of the writer (§1). A schema
-  record is a write one carrier would not produce — or one both must, for
-  no data reason. Either way it is a new divergence surface.
-- **Precedent.** A persisted slot map was rejected as violating the
-  code-only ns/slot vocabulary. Slot allocation is declared; a schema is
-  more declaration than a slot.
-- **Version evolution.** The data plane's version problem is already
-  carried by the payload layout version (the writer's concern);
-  declaration evolution belongs to the ns allocation. A schema record in
-  the keyspace would put declaration migration on the keyspace too.
+  either carrier (§1), and the meta row is one more write both carriers
+  make identically — attach attests once per store (ADR-0078), so the
+  record cannot fork between carriers.
+- **Name vocabularies remain FACTS, not declarations.** The field-name
+  vocabulary (fixed faces 0x02/0x03, ADR-0012) and a graph's predicate
+  vocabulary (0x04/0x05, ADR-0017 §3) record names that were actually
+  written, first-seen allocation — they are not the schema record and do
+  not replace it.
 
 The reference landing is Aura's: the introspected schema rides the
 booth-definition row's dynamic segment — one entry, native frames, never
@@ -124,16 +127,16 @@ resolving in one read (aura ADR-0025 meta-plane-fate + ADR-0040 bands).
 - **The dynamic mode's schema is runtime data** — no compile-time
   validation of key widths or index declarations; malformed schemas
   surface as codec errors at execution, not at build.
-- **A keyspace alone is not self-describing.** The two dictionaries
-  recover the names that were written, never the layout; a reader without
-  the declaration record holds bytes it cannot decode. Export and backup
-  carry the schema alongside the data (§4) — and a keyspace that must
-  explain itself is an archive question (who owns its meaning), not a
-  missing feature.
+- **A keyspace describes its tables, and the description has a price.**
+  The meta row and segment headers make a store self-describing
+  (ADR-0074); the price is one more write per attach and per segment, and
+  a declaration evolution is a per-table migration to a new generation
+  (ADR-0075), not a silent reinterpretation of old bytes.
 
 ## Consequences
 
-- The withdrawn okm-core draft is removed; okm-dynamic remains the sole
-  dynamic-mode home. README records the two-mode division at the root.
-- Aura's executor work proceeds on okm-dynamic; no okm-core changes are
-  required for ADR-0026.
+- The withdrawn okm-core draft is removed; the dynamic mode's home is
+  okm-core (ADR-0076), and the lake, the log and the bindings write core
+  module paths directly. README records the two-mode division at the root.
+- Aura's executor work proceeds on core's `DynamicCollection`; the
+  two-carrier byte contract is what ADR-0026 rests on.

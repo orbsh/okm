@@ -2,7 +2,7 @@
 
 > **Languages:** [English](0008-event-layer-reduce-subscribe-stream.md) (primary) · [中文](0008-event-layer-reduce-subscribe-stream.zh-CN.md)
 
-**Status:** Implemented — bare `#[ok_subscribe]` with a build.rs-derived event enum, monotonic batch epoch, okm-stream combinators; a per-row fallback subscription is not the design (see PLAN's subscription-payload decision). The vocabulary is subscribe/subscription (`ChannelCell` → `SinkCell`, `CHANNEL_<ENUM>` → `SINK_<ENUM>`); "trigger" is not a mechanism — that class is "a side effect at the write path's edge". **Updates 2026-11-10:** §2 states what this face is for — the observer interface, where a consumer's reaction stays one piece of code — with best-effort recorded as the price of that placement rather than its purpose.
+**Status:** Implemented — bare `#[ok_subscribe]` with a build.rs-derived event enum, monotonic batch epoch, okm-stream combinators; a per-row fallback subscription is not the design (see PLAN's subscription-payload decision). The vocabulary is subscribe/subscription (`ChannelCell` → `SinkCell`, `CHANNEL_<ENUM>` → `SINK_<ENUM>`); "trigger" is not a mechanism — that class is "a side effect at the write path's edge".
 
 ## Context
 
@@ -18,7 +18,7 @@ records the decision to generalize the mechanism and the boundaries that keep it
 
 ### 1. aggregate → reduce (rename, semantics unchanged)
 
-`#[ok_reduce]` / `ReduceLogic` / `ReduceCodec` / `reduce_get` / `scan_reduces`
+`#[ok_aggregate]` / `AggregateLogic` / `AggregateCodec` / `aggregate_get` / `scan_aggregates`
 rename to `#[ok_reduce]` / `ReduceLogic` / `ReduceCodec` / `reduce_get` / `scan_reduces`.
 The rename aligns the name with the role: a reduce is a stateful, reversible reduction over
 the row-event stream (fold on put, unfold on delete). No behavior change; the two-layer
@@ -28,8 +28,9 @@ is unchanged.
 ### 2. One event source, two consumer classes — the load-bearing boundary
 
 The write path emits a **row event** (table identity, key, op: put/delete, row payload) at
-the existing hook bottleneck (`Row::__okm_apply_*` call sites in `Table::put`/`delete`).
-Two consumer classes attach to it, with deliberately different failure semantics:
+the existing hook bottleneck (the `R::__okm_apply_reduces` call sites on the Collection
+write path, `okm-core/src/model/document.rs`). Two consumer classes attach to it, with
+deliberately different failure semantics:
 
 - **Inline consumers** (`#[ok_reduce]`): synchronous calls in the write path,
   same ordering as the writes, exactly-once per event. Reduce's reversibility contract
@@ -54,7 +55,7 @@ nothing for it and declares nothing about it.
 
 ### 3. Subscribe lives in core (derive-generated), not in an extension crate
 
-- `#[ok_subscribe]` is a new attribute on `DocumentEncode` structs; it only declares that the
+- `#[ok_subscribe]` is an attribute on `DocumentEncode` structs; it only declares that the
   row's events enter the subscription — each annotated row type gets a uniform-format send
   (no handler at the annotation site; consumers decide the processing, combinators are
   the adapter).
@@ -69,12 +70,12 @@ nothing for it and declares nothing about it.
   path); the consumer end is `tokio::sync::mpsc` (unbounded by default — loss tolerance is
   the declared semantics; bounded+policy is a later option). **Core stays synchronous.**
   Fjall's blocking hooks are the caller's embedding concern (`spawn_blocking` belongs to the
-  embedding, not to okm-core); slatedb's async sits behind `KvEngine`; full-async infection of
-  the core buys nothing and costs every API.
+  embedding, not to okm-core); slatedb's async sits behind `VirtualStorageAsync` in
+  okm-async; full-async infection of the core buys nothing and costs every API.
 
 ### 4. okm-stream: FRP combinators over the subscription (new crate)
 
-A new workspace crate `okm-stream` consumes the core-emitted receivers and provides the
+A workspace crate `okm-stream` consumes the core-emitted receivers and provides the
 Rx-style combinators — map/filter/merge/scan — plus push-mode multi-table fan-in (merge
 several tables' streams into one reduce). It has **zero storage responsibility** and no
 new primitives; pull-mode multi-table fan-in (scan + RMW, no event stream) remains in

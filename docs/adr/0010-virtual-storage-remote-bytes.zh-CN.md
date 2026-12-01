@@ -1,9 +1,9 @@
 # ADR-0010: VirtualStorage —— 存储 trait 即边界，远端字节走既有通道
 
 Date: 2026-09-13
-状态：已接受。trait 直接命名为 `VirtualStorage`（模块 `storage`；slatedb 路径的异步孪生
-`VirtualStorageAsync`）——不需要别名层做概念转换。后端结构体名
-（`FjallStore`、`SlatedbStore`）不变；测试后端是 `TestStore` 引擎矩阵（slatedb-mem / fjall / redb）。接收方是部署中承载引擎的主机——即 Aura 节点自身，绝不在远程**执行**节点（probe）里；理由见 §7。
+状态：已接受。trait 直接命名为 `VirtualStorage`（模块 `storage`；异步孪生
+`VirtualStorageAsync` 在 `okm-async`，ADR-0059）——不需要别名层做概念转换。后端结构体名
+（`FjallStore`、`SlatedbStore`）不变；测试后端是 `TestStore` 引擎矩阵（ephemeral / slatedb-mem / fjall / redb）。接收方是部署中承载引擎的主机——即 Aura 节点自身，绝不在远程**执行**节点（probe）里；理由见 §7。
 
 ## Context
 
@@ -19,14 +19,14 @@ Date: 2026-09-13
 
 ### 1. trait 就是边界 —— VirtualStorage
 
-存储 trait（`VirtualStorage`——put/get/del/scan_suffix/batch/commit_batch）只说编码后的话。它就是存储边界点。一个 trait 后面四种后端形态：
+存储 trait（`VirtualStorage`——put/get/del/scan_suffix/scan_range/commit_batch；审计后的完整面归 ADR-0027）只说编码后的话。它就是存储边界点。一个 trait 后面的后端形态：
 
-- `mock` —— BTreeMap（测试）
-- `fjall` —— 本地引擎（feature）
-- `slatedb` —— S3 引擎（feature）
+- `EphemeralStore` —— 内存引擎，恒可用（ADR-0072）
+- `fjall` / `redb` —— 本地引擎（feature）
+- `slatedb` —— S3 引擎，异步出身，在 `okm-async`（一致性夹具，不是部署后端——ADR-0073）
 - **remote** —— op 走既有通道；字节进字节出
 
-加后端 = 多一个 `impl VirtualStorage`。trait 不加方法。
+加后端 = 多一个 `impl VirtualStorage`。
 
 ### 2. 远端发送已编码的字节
 
@@ -42,7 +42,8 @@ OKM 的写路径本来就是双写（一次 batch 内主表 + 索引条目）。
   ```text
   写帧: [op_count 定档编码]
         每 op: [tag+长度档 u8][key 长度 LK][value 长度 LV][key][value]
-      tag nibble: put / delete / get / scan（4 形态，2 位，保留 2 位）
+      tag nibble: put / delete / get / scan / scan-stream（5 形态；
+      scan-stream 是 ADR-0021 的分页扫描）
       长度编码（LK、LV 同一格式），首字节：
         00xxxxxx                              内联 ≤63
         01xxxxxx + 1 字节                      14 位
@@ -59,13 +60,13 @@ OKM 的写路径本来就是双写（一次 batch 内主表 + 索引条目）。
 
 Aura 自己的应用数据、Krystallizer 的记忆图、未来的 Python/Steel 摊位（dynamic OKM）各自运行自己的进程内 OKM、自己的声明 schema。这些实例共享 nothing。唯一交叉点是 Aura 的远程存储接收方——它向远程 VirtualStorage 后端服务字节流，且不理解任何内容。
 
-Dynamic OKM 不过这个桥：同进程 摊位 直接持有引擎；动态 codec 是从 `describe()`/`json_schema()` 导出生成的 schema 驱动编解码器，进程内使用。能力天花板，永久的：dynamic 侧无 reduce/subscribe（fold/unfold 是 Rust 编译期逻辑，动态重建会破坏恰好一次）。
+Dynamic OKM 不过这个桥：同进程 摊位 直接持有引擎；动态 codec 是 schema 驱动的，从一个 `CollectionSchema` 值构建（静态侧导出，或以数据形式编写），进程内使用。能力天花板是有范围的，不是永久的（ADR-0022）：bindings 实现函数形态的语义——函数索引与 reduce 的 fold/unfold 以宿主语言 callable 提供，前提是每 group 单写者——只有 subscribe 仍被排除（事件发射是写路径广播加消费侧协议，不是按文档的派生）。
 
-引擎选择是组装点级的，且可自由混用：本地 Table 绑本地引擎，同进程另一个 Table 绑 remote 后端（「转发」——语义相同，只是引擎选了 remote）。没有需要防守的混用冲突：接收方前缀是接收方套的封装，不是发送方键形的组成部分，所以本地 `[ns 2B]` 键与托管 `[prefix][ns 2B]` 字节不会在同一引擎里相遇——除非接收方自己选择把它们放一起。无保留前缀值。
+引擎选择是组装点级的，且可自由混用：本地 Collection 绑本地引擎，同进程另一个 Collection 绑 remote 后端（「转发」——语义相同，只是引擎选了 remote）。没有需要防守的混用冲突：接收方前缀是接收方套的封装，不是发送方键形的组成部分，所以本地 `[ns 2B]` 键与托管 `[prefix][ns 2B]` 字节不会在同一引擎里相遇——除非接收方自己选择把它们放一起。无保留前缀值。
 
 ### 4. 接收方声明：`NestStorage` derive
 
-接收方是声明出来的，不是手接的。空结构体标注 `NestStorage` (with `#[ok_ns]`) 只声明前缀（服务哪个应用/前缀）。derive 生成**无数据方法**（无 put/get/scan——没有可编码的行类型），只有一个执行方法（`apply`）：收帧 → 前置声明前缀 → 普通引擎执行 → 返回响应帧（get/scan 回 Some，put/delete 回 None——返回值本身就是"有没有响应"的答案）。
+接收方是声明出来的，不是手接的。空结构体标注 `NestStorage` (with `#[ok_ns]`) 只声明前缀（服务哪个应用/前缀）。derive 生成**无数据方法**（无 put/get/scan——没有可编码的行类型），只有一个执行方法（`apply`）：收帧 → 前置声明前缀 → 普通引擎执行 → 返回响应帧。每个良构帧恰好回答一次——写的答案是空 ack；`None` 只给解不出码的帧，宿主拒绝以 `fault` 骑在答案内部（ADR-0021、ADR-0038）。
 
 一次钉死三件事：前缀来源（声明，不是散落配置）、执行器形状（宏生成，不是手拼）、前缀逃逸的结构不可能（句柄构造时绑定前缀；跨命名空间不可表达——物理分隔，不是命名过滤）。与 `#[ok_subscribe]` 同一纪律：注解声明事实，宏生成实现。
 
@@ -105,7 +106,7 @@ Dynamic OKM 不过这个桥：同进程 摊位 直接持有引擎；动态 codec
 
 ## Consequences
 
-- Krystallizer 的存储配置变四选一：mock / fjall / slatedb / virtual(→Aura)。OKM 语义层（Table/index/reduce/事件）不变。
+- Krystallizer 的存储配置变多选：ephemeral / fjall / redb / slatedb / virtual(→Aura)。OKM 语义层（Collection/Graph/index/reduce/事件）不变。
 - Aura 增加一个 Storage 摊位 托管 `NestStorage` (with `#[ok_ns]`) 执行器：每应用一个声明实例（各一个声明前缀），帧来自 VirtualStorage 后端或 realm 事件；同机调用方进程内连接。
 - 帧格式最小且稳定（`op + bytes`）；它不是 OKM 实例间的兼容面——只是发送方 trait 边界与接收方引擎之间的。OKM 编码演化无需改帧。
 - 写侧串行是接收方引擎的普通单写者行为，不因远程而改变。

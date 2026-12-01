@@ -11,7 +11,7 @@ ADR-0074 §2 与 §4 让 store 自己描述它的表：meta 行和每个 segment
 决定形态的是四条事实。
 
 - **key 里带的是 ns，不是代际。** 一个 key 是 `[partition 前缀][ns: 2 字节][编码后的主键]`；`layout_version` 只存在 segment 头和 meta 行里，从不进 key。所以两代不能共用一个键空间：旧行和新行是同一个 key，回填是落在唯一那份副本上面。
-- **代际本来就是按表并存的。** 日志是一张表一个目录，一个 window 装一个代际、在下一个代际开始处结束（`window.rs`：「日志目录从不改变，所以升级后这就是常态」），`load_declaration` 回答最新那一代。日志做不到的是不用该 segment 自己带的声明去读它——而它能在换代之后继续可用，原因正是这一条。
+- **代际按表并存。** 日志是一个表**地址**一个目录——代际位是目录命名所用表头的一部分（`table_dir`）——所以代际变更在旧目录旁边开一个新目录，一个 window 装一个代际。日志做不到的是不用该 segment 自己带的声明去读它——而它能在换代之后继续可用，原因正是这一条。
 - **日志是包装器，不是 store。** `ChangelogStore<S>` 是 `VirtualStorage`，staging 只在它的 `commit_batch` 里。建在裸引擎上的 `Collection` 写下去什么都不记。ADR-0062 的 restore 已经依赖"这件事由装配点决定"这个缝，用的是 `ns_override`；本决定用同一个缝，理由相同。
 - **ns 是编译期的**（ADR-0002），`ns_override` 是唯一的旁路。store 里没有任何地方记着某张表当前在哪个 ns 上——"把这张表指到另一个 ns"是调用方的事实，不是存储的事实。
 
@@ -38,7 +38,7 @@ ADR-0074 §2 与 §4 让 store 自己描述它的表：meta 行和每个 segment
 - `#[ok_ns]` 受限于 `0x8000` 以下，在声明处断言——首字节的最高位属于代际。
 - `TablePlan::compile` 从 `schema.layout_version` 推出奇偶位，于是从存储字节编译出来的 plan 与声明给出的 header 一致——每代一个 plan，精确匹配，任何地方都不需要掩码比较。
 - `LayoutMismatch` 不再是一个终止错误，而是调用方可以据以行动的值：它点名的表就是要迁移的表，别的不停。进程若发现 store 的代际**更新**，那是自己过期了，说出来，而不是拿着读不懂的字节继续跑。
-- 日志多一个动词；`PLAN.md` 把这条记为本 ADR 支持的开放项。
+- 日志带着迁移动词：`okm-log migrate` 与 `okm-log vacuum`，机制是 `migrate_table` / `vacuum_generation`。
 - 迁移过的表在 vacuum 之前保留旧区间与旧记录，所以校验失败只需重跑，不丢数据。
 - `ns_override` 仍保持 ADR-0062 给它的含义——restore 的映射——不会变成通用的"我在哪一代"开关：代际在 key 里，不在句柄的选项里。
 

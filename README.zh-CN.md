@@ -62,18 +62,18 @@ Redis 的性能故事成立于“网络是给定前提”的世界。OKM 的统�
 所有查询归纳为两个原语：
 
 ```rust
-// 第一步：键集合运算（纯内存，O(min(|A|,|B|))，基数大时自动最优）
+// 第一步：键集合运算（纯内存；归并是 O(n+m)，gallop 交集每次追赶 O(log gap)——不是 O(min(|A|,|B|))）
 let active: KeySet<UserId> = users.by_plan().contains(&[Plan::Pro]);
 let paid: KeySet<UserId>   = users.by_email().prefix("team");
 
 // 交集、并集、差集——都是结构化值，可序列化、可下推
-let target = active.intersect(&paid);
+let target = active.and(&paid);
 
-// 第二步：回表（按主键批量取回完整行）
-let rows: Vec<Users> = users.fetch(&target);
+// 第二步：回表（按主键取回完整行，每个键一次点读）
+let rows: Vec<User> = target.iter().filter_map(|k| users.get_row(k)).collect();
 ```
 
-- **基数大不是优化问题，是一个 if 语句**：小集合建哈希、扫大集合，谁小是运行时事实，代码现塌判断，不需要优化器猜
+- **基数悬殊不是优化问题，是形态选择**：两个持有的集合归并是 O(n+m)；两个有序切片可以 gallop，每次追赶花 O(log gap) 而非 O(gap)，于是百万对一千的交集是跳着走而不是顺着走。哪种形态合适是运行时事实，代码当场决定，不需要优化器猜
 - **键集合是可序列化的中间表示**：跨进程、跨网络、跨引擎传输时，传的是集合运算的结果而非原始数据
 - **动态查询也有位置**：用户在 UI 里拼的条件过滤，形态天然是“谓词 → 键集合 → 回表”，动态性被限制在集合运算的输入端
 
@@ -227,7 +227,7 @@ users.purge(&key);   // 主条目 + 面 + 动态段，一次提交；删除集�
 
 覆盖语义按设计分成两半：`put` 先把已存文档从每个声明的 reduce 组里回折，
 再折入新文档；而面是逐文档派生——被索引的值一改，条目就落到新键上，旧面
-由调用方负责删除（或者交给 `save_with_prev_into`，见第 5 节）。
+由调用方负责删除（或者交给 `save_with_prev_into`，见第 6 节）。
 
 账本是一行声明，不是你自己维护的一张表（ADR-0023）：
 
@@ -304,7 +304,7 @@ users.purge(&key)?;
 
 嵌入式语言读取器（Python / Steel 摊位）经 schema 导出消费动态 codec——`bindings/okm-python`（PyO3）与 `bindings/okm-steel` 与 Rust derive 字节一致；版本默认值迁移在该路径同样生效。
 
-### 6. 引擎后端
+### 4. 引擎后端
 
 ```toml
 [dependencies]
@@ -312,11 +312,12 @@ okm-core = { version = "0.1", features = ["fjall"] }    # 或 "redb"；异步引
 ```
 
 - **ephemeral**（同步，始终可用）：`EphemeralStore::new()` — okm 的非持久化模式（ADR-0072）。无文件、无 journal、无恢复、无压缩：读写锁后面一棵建立在一块块定长 chunk 上的打包 B+tree，随句柄创建与销毁。键空间、扫描、面、reduce 与任何其他引擎相同；放弃的只有持久性，`len()` / `bytes()` 留给需要给它设上限的宿主。
-- **fjall**（同步）：`FjallStore::open(path)` — 本地 LSM 引擎，单 `Database` 句柄，按需 `persist`。
-- **slatedb**（异步）：`SlatedbStore::open(path, Arc<dyn ObjectStore>)` — 对象存储后端；构造 store 用 `slatedb::object_store` 的 re-export，版本永远和 slatedb 内部一致。异步遍历走对应的 async 迭代器。
-- **TestStore**：测试用的引擎矩阵，跑的是真实引擎（ephemeral、slatedb 内存、fjall 临时目录、redb 临时文件）——没有会与真实实现漂移的 mock，每个逻辑测试对每一臂都跑。
+- **fjall**（同步）：`FjallStore::open(path, name)` — 本地 LSM 引擎，单 `Database` 句柄，按需 `persist`。
+- **redb**（同步）：`RedbStore::open(path)` — 单文件上的 COW B-tree；独占文件锁意味着第二个进程开同一个文件会失败。
+- **slatedb**（异步）：`SlatedbStore::open(path, Arc<dyn ObjectStore>)` — 对象存储后端；构造 store 用 `slatedb::object_store` 的 re-export，版本永远和 slatedb 内部一致。异步遍历走对应的 async 迭代器。不是部署后端（ADR-0073）：它是测试矩阵里最不像 okm 的那一臂——同步桥后面的异步、对象存储持久化、自己的压缩与 flush 节奏——因为只在彼此一致的引擎上测过的抽象，等于没测。
+- **TestStore**：测试用的引擎矩阵，跑的是真实引擎——`okm-core/src/testing.rs` 装 ephemeral（默认）、fjall 临时目录、redb 临时文件；`okm-async` 的 `TestStore` 包住这个枚举并加上 slatedb 内存臂。没有会与真实实现漂移的 mock，每个逻辑测试对每一臂都跑。
 
-### 4. 运行时：关系（图）
+### 5. 运行时：关系（图）
 
 一张图的声明就是它的全部：`#[ok_ns]` 定信任域，`#[ok_nodes(User, Org)]` 列出成员**表**（派生宏据此生成枚举与 `NodeSet`，一个变体一个集合），`#[ok_index]` 是显式声明的面。
 
@@ -361,9 +362,9 @@ graph.retract(Fragment::new([]).delete_node(user_key).delete_edge(head))?;
 
 遍历是有序流，一跳一次 `next()`：`out` 与 `inn` 产出同一个 `EdgeStep`（方向是参数不是两套 API），谓词过滤下推到 `0x08`/`0x09` 前缀，`find`/`take_while` 天然短路，drop 即停。流实现 `Seekable`，于是 `intersect`/`difference`/`union` 与集合运算、簇成员流共用同一套实现。
 
-簇（超边）落在三张固定面：`0x0A` 簇行（值 = `parent_id` + 动态载荷）、`0x0B` 边成员、`0x0C` 子簇索引；加 `0x0D` 边→簇的派生索引，于是"某条边属于哪些簇"是一次点查。成员只记边，参与者是成员边的两端，投影在调用方做。
+簇（超边）落在固定面上：`0x0A`/`0x0B` 是簇种类词汇表（id→名 / 名→id），`0x0C` 簇行（`[kind][hyper_id] → [parent u64 BE][动态载荷]`），`0x0D` 每条成员**边**一行（边成员关系的权威），`0x0E` 派生的子簇索引，`0x0F` 派生的边→簇索引，于是"某条边属于哪些簇"是一次点查。**实体**的簇有自己的另一对（ADR-0068）：`0x12` 每个成员节点一行（节点成员关系的权威），`0x13` 派生的节点→簇索引。边簇的参与者是成员边的两端，投影在调用方做；点簇装它点名的实体——包括一条边都没有的实体。
 
-### 5. 跨表原子写：一个碎片，一次提交
+### 6. 跨表原子写：一个碎片，一次提交
 
 `Fragment` 就是跨表写的载体：同一批里的节点、边、成员行、冲突钩子一起提交或一起不提交。没有跨表事务语言、也没有级联机制——一致性靠"一个碎片 = 一次提交"，以及写入口强制的那一条前提：节点必须是某条边的端点。簇是作用域，不需要对应的前提——空簇和单成员簇都是合法陈述，成员变化也永远不会删掉它的行。
 
@@ -392,28 +393,30 @@ graph.incorporate(x)?;                                              // 行、面
 
 ### 引擎层的全貌
 
-一套契约、两个世界、一个载体、两个适配器：
+一套契约、两个世界、一个载体、三个适配器：
 
 | 项 | 种类 | 契约 |
 |---|---|---|
 | `VirtualStorage` | 同步契约 | `put` / `get` / `del` / `scan_suffix` / `scan_range` / `commit_batch`；写操作取 `&self`（ADR-0026）；`scan_range` 是**唯一**的有序读原语（惰性 `ScanIter`，逐条 `(key, value)`）——`scan_suffix` 以它为默认实现，要整批就自己 `.collect()` |
 | `VirtualStorageAsync` | 异步镜像 | 同一套面，改为 await（`SlatedbStore`、`WireClient` 实现） |
 | `SharedVirtualStorage` | 能力 | `shared_handle()` 返回**同一份物理键空间**的句柄，绝不是副本；`NestStorage` 与 `scan_range` 的回表都依赖它 |
-| `Batch` | 载体 | 有序 op 列表（`ops: Vec<(key, Option<value>)>`：`Some` 是 put、`None` 是 del，**不去重**，按序回放）。`Default` + `put` / `del` 就是它的全部 API，填它的是装配点；一次 `commit_batch` 作为一次引擎级写落盘 |
-| `ScanIter` | 迭代器 | 覆盖各后端原生 owned 迭代器的封闭枚举（fjall / redb / slatedb / remote / buffered）；引擎能倒走的地方就保留 `DoubleEndedIterator` |
+| `Batch` | 载体 | 一个字节缓冲加一条有序 op 列表（`bytes: Vec<u8>`、`ops: Vec<OpSpan>`——每个 op 是缓冲里的一段 key 跨度加一段可选的 value 跨度；有 value 跨度是 put、没有是 del，**不去重**，按序回放）。`Default` + `put` / `del` 就是它的全部 API，填它的是装配点；一次 `commit_batch` 作为一次引擎级写落盘 |
+| `ScanIter` | 迭代器 | 覆盖各后端原生 owned 迭代器的封闭枚举（fjall / redb / remote / buffered / ephemeral / external——最后一个类型擦除，例如 slatedb）；引擎能倒走的地方就保留 `DoubleEndedIterator` |
 | `BatchStore<'a, S>` | 适配器 | 把 batch 当成写入器：点读先看本批待写项（倒序最新）再看 store，写只追加，扫描形态 panic（ADR-0031） |
 
-同步契约共有八个实现——六个后端、两个适配器：
+同步契约共有九个实现——六个后端、三个适配器（路径除注明外相对 `okm-core/src`）：
 
 | 类型 | 位置 | 形态 | Shared |
 |---|---|---|---|
+| `EphemeralStore` | `engine/ephemeral.rs` | 定长 chunk arena 上的打包 B+tree；始终可用，默认（ADR-0072） | 是 |
 | `FjallStore` | `engine/fjall_backend.rs` | 本地 LSM（feature `fjall`） | 是 |
 | `RedbStore` | `engine/redb_backend.rs` | COW B-tree（feature `redb`） | 是 |
-| `SlatedbSync` | `engine/slatedb_backend.rs` | slatedb 的同步视图；异步面是 `SlatedbStore` | 否 |
-| `RemoteStore` | `engine/nest.rs` | 线上客户端；它的服务端半边 `NestStorage` 是一个引擎互斥量上的泵，**不是** `VirtualStorage` | 否 |
-| `TestStore` | `engine/test_engine.rs` | 跑真实引擎的测试矩阵（slatedb 内存 / fjall / redb） | 是 |
-| `EngineBox` | `bindings/okm-entry` | **适配器**：分派到进程内 `TestStore` 或宿主注入的 `Engine`（四个字节方法）——让宿主可以持有另一份 okm 构建 | 否 |
+| `SlatedbSync` | `okm-async/src/slatedb_backend.rs` | slatedb 的同步视图；异步面是 `SlatedbStore` | 否 |
+| `RemoteStore` | `engine/nest.rs` | 线上客户端；它的服务端半边 `NestStorage` 是一个引擎互斥量上的泵，**不是** `VirtualStorage` | 是 |
+| `TestStore` | `testing.rs` | 跑真实引擎的测试矩阵（ephemeral 默认 / fjall / redb）；`okm-async` 的 `TestStore` 包住它并加 slatedb 内存臂 | 是 |
+| `EngineBox` | `bindings/okm-entry` | **适配器**：分派到 `okm-async` 的 `TestStore` 或宿主注入的 `Engine`（四个字节方法）——让宿主可以持有另一份 okm 构建 | 否 |
 | `BatchStore` | `engine/storage.rs` | **适配器**：装饰一个 `S`，把写重定向进 `Batch`，自己什么都不落盘 | 否 |
+| `ChangelogStore` | `changelog/mod.rs` | **适配器**：装饰一个 `S`，把每次提交的写（key 与 value）捕获进该表的 changelog | 否 |
 
 #### `BatchStore` 是门面，不是后端
 
@@ -444,4 +447,5 @@ graph.incorporate(x)?;                                              // 行、面
 - [Modeling Guide](docs/MODELING.zh-CN.md) — 规范化的建模方法（四层、三条读路径、covering index 克制）
 - [Architecture](docs/ARCHITECTURE.zh-CN.md) — 两层声明机器（派生宏展开 + 常量表）
 - [Key Layout](docs/internals/key-layout.zh-CN.md) — 键空间布局与固定面分配
+- [Plan and Generation](docs/internals/plan-and-generation.zh-CN.md) — 一份声明编译成什么：路由计划、条目布局、捕获过滤器，以及地址里的代际位
 - [Query Recipes](docs/query-recipes.zh-CN.md) — merge / intersect / difference / union 如何拼成 SQL 形状

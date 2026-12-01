@@ -71,13 +71,14 @@ untouched (other names included), because rewriting the fingerprint would erase 
 Attach is constructor work: `Collection::open(store) -> Result<Self>` calls it, because
 an optional verb nobody calls is not a rule. The row carries the declaration itself
 (`schema`, binary) and, for `#[ok_uncaptured]` tables, `capture = 0` (ADR-0074). A payload generation is not recorded here — it is the
-segment header's (ADR-0042, amended) — but the STORE's number is, and that is the one this
-row compares: a layout change is a cutover, so a store that records another number is
-refused by number at attach instead of being decoded row by row under a declaration that
-never wrote it. A row that records NO `version` is refused as well: there is no migration
-and no older layout to tolerate, so a row this build did not stamp is not a store of this
-layout. Only an ABSENT row is exempt — there is nothing to disagree with, and it is seeded,
-never refused.
+segment header's (ADR-0042) — but the STORE's number is, and that is the one this
+row compares: a layout change is a per-table migration to a new generation (ADR-0075),
+so a store that records another number is refused by number at attach instead of being
+decoded row by row under a declaration that never wrote it. A row that records NO
+`version` is refused as well: there is no older layout to tolerate in place — a
+generation change is a migration to a new address, not a decode under a foreign
+declaration — so a row this build did not stamp is not a store of this layout. Only an
+ABSENT row is exempt — there is nothing to disagree with, and it is seeded, never refused.
 
 **5. Callers record their own names with `set_meta`,** and the runtime re-stamps
 `version` afterwards — and refuses to write its number over a row that records

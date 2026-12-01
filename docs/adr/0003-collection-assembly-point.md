@@ -1,7 +1,7 @@
 # ADR-0003: Collection as the sole assembly point; no KvRecord macro
 
 Date: 2026-09-06
-Status: Accepted
+Status: Accepted; implemented — `save_into` is the cross-collection atomic path (`Collection::save_into` and the graph encode the full write set into one `Batch`, committed by `VirtualStorage::commit_batch`).
 
 ## Context
 
@@ -19,28 +19,28 @@ Binding key and value types does not require code generation at all. `Collection
 
 ## Decision
 
-`KvRecord` is dropped. `Collection` has edge-only duty (`EdgeTable`); node rows assemble in `Table<S, K, R>` — a plain generic struct, still no assembly macro. Query methods are generated onto the endpoint types (e.g. `user.get_session(&edges)`), not onto a record marker type. The row macro's motivation is index declaration and the single-source field list, not binding, so the no-`KvRecord` conclusion stands.
+`KvRecord` is dropped. `Graph` has edge-only duty; node rows assemble in `Collection<S, K, R>` — a plain generic struct, still no assembly macro. Query methods are generated onto the endpoint types (e.g. `user.get_session(&edges)`), not onto a record marker type. The row macro's motivation is index declaration and the single-source field list, not binding, so the no-`KvRecord` conclusion stands.
 
-Atomicity note: `Collection.link()` performs the forward+reverse double write as one logical operation; true cross-collection atomic writes remain an engine-level property (one WAL commit over a shared batch) and stay on the engine side when needed.
+Atomicity note: a relation write performs the forward+reverse double write as one logical operation (a relation is an ordinary collection, ADR-0051); true cross-collection atomic writes remain an engine-level property (one WAL commit over a shared batch) and stay on the engine side when needed.
 
 ## Cross-collection atomic commits (mechanism note)
 
-Two collections each calling `write()` produce two independent WAL commits — which blocks the primary-table + secondary-index case, where both rows must live or die together (see the KV storage engine essay, "secondary index updates"). Atomicity across collections is an **engine-level property** (one WAL commit), not something the collection layer can synthesize; the mechanism is to return to the engine handle and let collections fall back to what they are good at — encoding only:
+Two collections each calling `commit_batch()` produce two independent WAL commits — so any pair of rows that must live or die together across collections (a relation plus a counter, say) needs one commit. Atomicity across collections is an **engine-level property** (one WAL commit), not something the collection layer can synthesize; the mechanism is to return to the engine handle and let collections fall back to what they are good at — encoding only:
 
 ```rust
-// primary table + secondary index share one engine-level batch
-let mut batch = WriteBatch::new();
+// two collections share one engine-level batch
+let mut batch = Batch::new();
 users.save_into(&mut batch, &user_key, &user_value);
-idx.save_into(&mut batch, &index_key, &EMPTY_VALUE);   // index entry value empty
-engine.write(batch)?;                                   // one WAL, atomic
+counters.save_into(&mut batch, &counter_key, &counter_value);
+engine.commit_batch(&batch)?;                             // one WAL, atomic
 
 // division of labor:
-// single-collection routine write → internal buffer via save + write (convenience path)
-// cross-collection atomic write   → save_into into a shared batch + engine.write (consistency path)
+// single-collection routine write → internal buffer via save + commit (convenience path)
+// cross-collection atomic write   → save_into into a shared batch + commit_batch (consistency path)
 ```
 
 `save_into` encodes into an externally owned batch without touching the internal buffer; the two paths do not interfere. No "shared buffer" variant is offered — that would only move the batch elsewhere; atomicity still comes from one engine commit.
 
-**Status**: Implemented (2026-09-11). `KvEngine::batch` opens a `Batch` carrier; `Table::save_into` / `EdgeTable::save_into` encode the full write set (primary + index / forward + reverse) into it; `KvEngine::commit_batch` commits — the default replays the op list, fjall overrides with its native cross-keyspace `Batch` (one real WAL write). Deviation from this note's sketch: the batch carrier is an engine-agnostic trait object (`KvBatch`), not the engine's raw type — encoding stays storage-free, engines opt into their native batch at commit. save_into bypasses put's semantic hooks (reduce folds, subscribe emission, overwrite unfold) by design: it is the encoding surface; rows in reduce/subscribe groups go through `put`/`upsert_with`.
+`Batch` is the carrier; `Collection::save_into` and the graph's edge encode the full write set (primary + declared faces / forward + reverse) into it; `VirtualStorage::commit_batch` commits — the default replays the op list, fjall overrides with its native cross-keyspace batch (one real WAL write). The carrier is the engine-agnostic `Batch` (bytes + op spans), not the engine's raw type — encoding stays storage-free, engines opt into their native batch at commit. save_into bypasses put's semantic hooks (reduce folds, subscribe emission, overwrite unfold) by design: it is the encoding surface; rows in reduce/subscribe groups go through `put`/`upsert_with`.
 
-**Convenience path**: the routine writes own that internal buffer themselves instead of issuing one engine call per op. `Collection::put` builds one `Batch` holding the primary entry, every declared face, the embedded children with their own faces, the releases the old document dropped, the reduce fold/unfold RMWs and any vocabulary growth, then commits it once; `delete` and the whole-document writes (`merge` / `replace` / `purge`, ADR-0035) follow the same rule. The reduce RMW reads through a `BatchStore` (ADR-0031's read-through adapter), so a fold sees the writes the same batch already produced — the op order is unchanged, which is why the semantics are. Two consequences worth naming: call count drops from N to 1 per semantic write, and the write becomes atomic under a crash (the row, its faces and its ledgers commit together or not at all) rather than only under the single writer. Ordering against subscribe emission is unchanged — the event still fires after the commit.
+**Convenience path**: the routine writes own that internal buffer themselves instead of issuing one engine call per op. `Collection::put` builds one `Batch` holding the primary entry, every declared face, the embedded children with their own faces, the releases the old document dropped, the reduce fold/unfold RMWs and any vocabulary growth, then commits it once; `purge` and the whole-document write arms (`put` with its merge/replace payloads, ADR-0035) follow the same rule. The reduce RMW reads through a `BatchStore` (ADR-0031's read-through adapter), so a fold sees the writes the same batch already produced — the op order is unchanged, which is why the semantics are. Two consequences worth naming: call count drops from N to 1 per semantic write, and the write becomes atomic under a crash (the row, its faces and its ledgers commit together or not at all) rather than only under the single writer. Ordering against subscribe emission is unchanged — the event still fires after the commit.

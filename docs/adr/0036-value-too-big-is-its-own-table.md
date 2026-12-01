@@ -1,6 +1,6 @@
 # ADR-0036: A value too big for the row is its own table
 
-**Status**: Rejected — `#[ok_offrow]` is not implemented; the second table is the decision
+**Status**: Rejected — `#[ok_offrow]` is not implemented; the second table is the decision. The batchable removal this decision once left owed (`purge_into`) is ADR-0031's, landed.
 **Date**: 2026-10-23
 **Chinese**: [0036-value-too-big-is-its-own-table.zh-CN.md](0036-value-too-big-is-its-own-table.zh-CN.md)
 
@@ -60,8 +60,8 @@ Three reasons, in the order they decided it:
 Off-row adds a fifth storage location to the row model, and every consumer of
 the row layout has to learn it: a third dimension on `FieldDesc` (payload hot /
 payload cold / off-row), a third bucket in `FieldSchema`, a name that
-`split_names` must route away from the dynamic segment, branches in `fetch` /
-`merge` / `replace` / `purge` / `delete`, a trait associated type and a const
+`split_names` must route away from the dynamic segment, branches in `put`'s
+arms and `purge`, a trait associated type and a const
 table for the tag enum, four derive walks that must skip the field, an unused
 post-decode hook, a write-side entry generator, and the dynamic facade's plan
 surface. Each of those is a place where the annotation has to be remembered
@@ -74,17 +74,18 @@ split exists to avoid paying in the first place.
 
 ### 2. It collides with the interface semantics
 
-ADR-0035 landed one day earlier with the rule that the document surface is one
-name-keyed map and one write is one commit. Off-row breaks that at five points:
+ADR-0035's rule is that the document surface is one name-keyed map and one
+write is one commit. Off-row breaks that at five points:
 
 - `R` stops being the document. A `Document` whose declared fields are not in
   it is a declaration that disagrees with its own type.
-- `fetch` must either omit a declared column (a projection that silently drops a
-  field — the lie ADR-0035 was written to remove) or pay a scan on every use.
-- `replace` can no longer mean "the map IS the document", so the documented
-  identity `replace(&empty_map) == purge` fails: either off-row data survives a
-  whole-document replacement, or `replace` gains a clear-it pass over a face it
-  otherwise never touches.
+- The whole-document read (`get` parts / `fetch`) must either omit a declared
+  column (a projection that silently drops a field — the lie ADR-0035 was
+  written to remove) or pay a scan on every use.
+- The replace arm can no longer mean "the map IS the document", so the
+  documented identity — a replace of the empty map is `purge` — fails: either
+  off-row data survives a whole-document replacement, or the replace arm
+  gains a clear-it pass over a face it otherwise never touches.
 - `put(&R)` stops meaning "this document's state": an off-row column outlives
   it, which is correct behaviour that the type no longer expresses.
 - `purge` reads the stored row and, when one exists, the segment; an off-row
@@ -109,7 +110,7 @@ A second table with the parent's key type:
 | read one column | 1 point read | 1 point read |
 | write one column | 1 key write | 1 row write |
 | pair write, atomic | 1 commit | 1 commit (ADR-0003 batch) |
-| pair delete, atomic | 1 commit | 2 commits today — public `delete_from(batch)` missing |
+| pair delete, atomic | 1 commit | 1 commit — `purge_into` on both collections into one batch (ADR-0031) |
 | indexable / reduce-grouped | forbidden (fixed-width keys) | allowed |
 | several columns per row | one frame per field, one face | one row, any shape |
 | own `#[ok_layout]` version | no | yes |
@@ -125,7 +126,7 @@ better "has payload" flag than an absent key: it is one state, not an absence.
 
 - **Keep the annotation AND allow the side table.** Two ways to say "this value
   lives elsewhere" must then be kept consistent with each other forever — the
-  same defect that retired the six slot-carve-out verbs a day earlier.
+  same defect that retired the slot-carve-out verbs (ADR-0035).
 - **Annotate only the payload, not the access surface** (leave the field in `R`,
   fill it with a post-decode hook, write all columns on `put`). That is the
   version with no API change, and it is exactly the one the proposal rejected
@@ -140,18 +141,18 @@ better "has payload" flag than an absent key: it is one state, not an absence.
 
 ## Consequences
 
-- No code, no schema change, no migration. `FieldDesc`, `FieldSchema`, the four
-  document verbs, the derive walks and the dynamic plan surface stay as they are.
+- No code, no schema change, no migration. `FieldDesc`, `FieldSchema`, the
+  document surface, the derive walks and the dynamic plan surface stay as they are.
 - The modelling rule is documented as a case in MODELING (en / zh): same key
   type, own ns, one batch for the write pair, and the note that the delete pair
-  is the caller's (nothing cascades in this model — junctions are the same
-  shape).
+  is the caller's (nothing cascades in this model — a relation collection is
+  the same shape, ADR-0051).
 - Two declarations exist where one did. The compiler holds the pairing: the side
   table reuses the parent's key type, so the key payload is byte-identical by
   construction and only the ns and the table name differ.
-- A public batchable removal (`Collection::purge_into(&mut Batch, &K)` over
-  the existing private `delete_into`) is the one surface item this leaves
-  behind; it is recorded in PLAN, not here.
+- The batchable removal is landed: `Collection::purge_into(&mut Batch, &K)`
+  (ADR-0031) encodes a document's removal into the caller's batch, so the
+  delete pair is one commit too — the table above prices it.
 - It would reopen on evidence, not on taste: a payload in the multi-megabyte
   range where the whole-document read must stay one round trip, and where the
   side table's extra point read is measured as the bottleneck. Nothing in the

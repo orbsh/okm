@@ -36,7 +36,8 @@ entries (ADR-0005).
 (primary = `0x00`, `PRIMARY_SLOT`; the dynamic segment `0x01`; the
 field-name vocabulary's two directions `0x02`/`0x03`; the predicate vocabulary
 `0x04`/`0x05`; the graph's faces
-`0x06`–`0x0F`; the handle registry `0x10`/`0x11`; `0x1E` Extension, `0x1F`
+`0x06`–`0x0F`; the handle registry `0x10`/`0x11`; the node-cluster faces
+`0x12`/`0x13`; `0x1E` Extension, `0x1F`
 the table meta — the whole band and its one reserve are in
 [key layout](key-layout.md)). A counting family's slot is its family number plus
 a counter allocated by **declaration order** — the declared-index family is
@@ -50,8 +51,8 @@ face-level singleton (bare prefix, no suffix; see
 [key layout](key-layout.md)).
 
 The numbers are positions in the layout, not compatibility offsets: a layout
-change is a cutover (export, re-import), so no family ever has to dodge an older
-numbering.
+change is a per-table migration (ADR-0075), so no family ever has to dodge an
+older numbering.
 
 ```text
 #[ok_ns(9)]
@@ -102,43 +103,21 @@ is a persisted contract**:
   slot occupied and generates no write/scan surface; historical entries are
   cleared explicitly by `Collection::prune_deprecated_slots()` (prefix
   scan-delete over `[ns][deprecated slot]`, idempotent, returns the count).
-- No index backfill: an appended index only affects documents written after
-  it; existing documents get no entries — full coverage requires a
-  migration double-write.
+- Backfill is explicit: an appended index only affects documents written after
+  it; existing documents get entries only when `Collection::rebuild_faces`
+  sweeps and re-derives them.
 
-Reordering equals changing the layout: rebuild from scratch or migration
-double-write; there is no in-place reorder path.
+Reordering equals changing the layout: a per-table migration (ADR-0075); there
+is no in-place reorder path.
 
-## History
+## Rejected
 
-The original design (ADR-0005 body) weighed three shapes: 4-bit concatenation
-(`ns << 4 | slot`, halving the ns space), the 1-byte slot byte (chosen then),
-and the briefly-implemented **additive derivation**
-(`index_ns = table_ns + SLOT`, saving the slot byte). The additive form's
-fatal flaw: a table's ns allocation was no longer self-contained — assigning
-ns=256 required reserving headroom for "future indexes", adding an index
-could crash into the next table's segment, and the error was silent (two
-tables' segments overlapping, scans still returning — the other table's
-entries). 2026-09-10 returned to the 1-byte slot byte form.
-
-2026-09-18: the slot widened to 2 bytes with segment numbering (ADR-0016) —
-entry kinds promoted from a numbering convention to structural dispatch
-(4-bit segment), counters widened to 4096 per segment; junctions landed in
-segment 0x3 (two-ns residency, ADR-0015), superseding ADR-0011's 14/15
-forward/reverse slot pair.
-
-2026-10-17: the widening was paid back where nothing needed it (ADR-0030).
-Nine of the twelve slots in use were a single face at landing (eleven today,
-update 2026-10-17: the graph gained a predicate vocabulary) — primary, dynamic
-segment, both vocabulary directions, the graph's five — and their counter
-was constant. Fixed faces became one byte with their own numbers (0x00–0x0B) and the segment
-table gave way to a two-shape layout: fixed face (1 byte) or counting family
-(2 bytes, 12-bit counter). The per-collection caps are 4095 indexes / 4095
-reduces / 4095 vocabularies, and the earlier 4096 wording was one too many (the
-counter's 0 is reserved).
-
-Later (ADR-0033's band widened to thirty-two faces, ADR-0051 retired the
-junction segment, ADR-0054 added lead faces) the family numbers were settled in
-declaration order from `0x2` upward: `0x2`/`0x3` the two vocabulary directions,
-`0x4` indexes, `0x5` reduces, `0x6` lead faces. There is no compatibility
-numbering — a layout change is a cutover, so the numbers are simply the layout.
+- **Additive derivation** (`index_ns = table_ns + SLOT`, saving the slot byte).
+  A table's ns allocation would stop being self-contained: assigning an ns
+  requires reserving headroom for future indexes, and adding an index can crash
+  into the next table's segment — silently, because two overlapping segments
+  still scan and return the other table's entries. The slot is a separate byte
+  precisely so the ns allocation stays one number per table (ADR-0005).
+- **Packing the slot into the ns byte** (bit-packed, or `ns << 4 | slot`). It
+  caps the indexes at 15 and halves the ns space, and carries the same
+  overflow-into-the-next-table failure as additive derivation.

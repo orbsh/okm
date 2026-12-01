@@ -6,7 +6,7 @@
 
 ## Context
 
-A collection's derived faces — the `#[ok_index]` slots, the path indexes over the dynamic segment, the graph's five faces — live outside the primary table, each in its own ns (`ns = table_ns + slot`). An entry found under a face carries its key and its value, and nothing else: no record of which declaration produced it.
+A collection's derived faces — the `#[ok_index]` slots, the path indexes over the dynamic segment, the graph's traversal faces — live outside the primary table, each in its own ns (`ns = table_ns + slot`). An entry found under a face carries its key and its value, and nothing else: no record of which declaration produced it.
 
 That is fine while the declaration never moves. It is not fine when it does, and the payload's `LAYOUT_VERSION` does not cover the case at all: adding an index changes no payload byte, so the layout number does not move, `ensure_layout` passes, the store opens, and the new face is empty while the removed one still answers. Nothing anywhere is positioned to notice.
 
@@ -22,7 +22,7 @@ Two halves of the problem were already answered and are worth naming, because th
 
 2. **The number is computed, never typed.** `Document::FACES` is `const`-evaluated from `INDEX_DECLS`: sixteen bytes, two independent 64-bit FNV lanes over a length-prefixed canonical encoding, in declaration order. A hand-kept number would be a silent-error machine — the whole failure mode is somebody forgetting to bump it — and the payload's `version` gets away with being hand-kept only because forgetting it breaks the next read loudly. This one cannot be forgotten, because it is not written by anyone.
 
-3. **The stamp lives in the table meta row** (ADR-0043's fixed face `0x1F`), under the name `faces` — the row's only runtime name now, since a payload generation belongs to the segment header (ADR-0042, amended). That row is already a name → bytes map whose whole point is that a new fact rides beside the stamp without a layout decision, and a fingerprint is exactly such a fact: no slot, no fixed face consumed.
+3. **The stamp lives in the table meta row** (ADR-0043's fixed face `0x1F`), under the name `faces`, beside `version`, `schema`, `capture` and `table` (ADR-0074) — the payload generation belongs to the segment header (ADR-0042). That row is a name → bytes map whose whole point is that a new fact rides beside the others without a layout decision, and a fingerprint is exactly such a fact: no slot, no fixed face consumed.
 
 4. **`ensure` writes the stamp, and compares nothing.** A fresh store's faces are trivially the faces of the declaration about to write it, and an existing row is answered untouched — revising it would erase the `Stale` signal that `rebuild_faces` exists to act on. A declaration that cannot name its faces — the dynamic mode behind a hand-written schema — passes `None`, and its store reads back as `Unknown`, which is the truth.
 

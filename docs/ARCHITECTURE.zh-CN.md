@@ -6,7 +6,7 @@ OKM 是 KV 对标 ORM 的范式。本文解释它的中心机制：一个 Rust s
 
 OKM 的每个特性都跨两层，这个拆分是刻意的：
 
-**第一层——derive 展开（热路径）**。derive 宏（`KeyEncode`、`DocumentEncode`、`JunctionEncode`）把 struct 声明展开成**直接的字节操作代码**——`extend_from_slice(&self.field.to_be_bytes())` 序列，没有中间表示、没有运行期 schema 遍历、没有反射。这是快路径：put/get 的编解码以纯指针算术的速度运行，与手写编解码器产出的代码相同。
+**第一层——derive 展开（热路径）**。derive 宏（`KeyEncode`、`DocumentEncode`、`GraphEncode`）把 struct 声明展开成**直接的字节操作代码**——`extend_from_slice(&self.field.to_be_bytes())` 序列，没有中间表示、没有运行期 schema 遍历、没有反射。这是快路径：put/get 的编解码以纯指针算术的速度运行，与手写编解码器产出的代码相同。
 
 **第二层——常量表（其余一切）**。与编码代码一起，derive 向类型上发射**关联常量**——`PAYLOAD_FIELDS`（每字段的名字与宽度）、`FIELDS`（带类型的字段描述符）、`HOT_WIDTH`、`NS_PREFIX`、每个访问方法的 `SLOT`、`DEFAULTS`、`FIELD_CONTRACTS`。这些常量是**反射面**：一切非热路径的东西读它们，而不是重新推导声明。
 
@@ -26,7 +26,7 @@ __okm_encode_named()               NS_PREFIX: [0,9]
         ▼                          DEFAULTS / FIELD_CONTRACTS
 Collection::put/get/scan ───────── 两层在此汇合
         │
-VirtualStorage (Fjall / redb / slatedb)
+VirtualStorage (ephemeral / Fjall / redb / slatedb)
 ```
 
 **为什么这个拆分重要**：声明的消费者——schema 导出（`CollectionSchema::of`）、动态 reader（在 core 里）、Arrow/Parquet 桥、快照工具——需要的是 schema 的**知识**，不是它的**代码**。它们读常量。加一个消费者永远不需要碰 derive；加一个字段只需要 derive 知道多发射一条常量项。两层独立扩展，仅由 `Document` trait 的关联项耦合。
@@ -37,18 +37,23 @@ VirtualStorage (Fjall / redb / slatedb)
 
 ```text
 okm-core/src/
-├── model/    面向声明的核心——key 编解码、Document trait 与 Collection、
-│             索引、前导面、reduce、schema 导出、动态段编解码、
-│             包装类型（wrappers/）
-├── engine/   KV 引擎边界——VirtualStorage 抽象及其适配器
-│             （Fjall / redb / slatedb）、TestStore、远程嵌套。
-│             引擎专属的东西全部在此模块之后；model 层只见 trait。
-├── bridge/   对外导出——Arrow/Parquet 列式桥、JSON-schema/快照工具。
-│             只读第二层常量。
-└── subscribe 写路径事件发射（跨切面，留顶层）
+├── model/      面向声明的核心——key 编解码、Document trait 与 Collection、
+│               Graph、索引、前导面、reduce、schema 导出、动态段编解码、
+│               包装类型（wrappers/）
+├── engine/     KV 引擎边界——VirtualStorage 及其适配器：ephemeral（默认）、
+│               Fjall、redb、远程嵌套。引擎专属的东西全部在此模块之后；
+│               model 层只见 trait。
+├── changelog/  捕获与导出——每表日志、迁移、owner 租约
+├── testing.rs  TestStore——引擎矩阵（ephemeral / fjall / redb）
+└── subscribe   写路径事件发射（跨切面，留顶层）
+
+okm-async/src/  异步镜像——SlatedbStore / SlatedbSync、WireClient，
+                以及加上 slatedb 臂的 TestStore
+okm-lake/src/   对外导出——Arrow/Parquet 列式桥（bridge.rs）与快照工具；
+                只读第二层常量
 ```
 
-依赖方向单向：`model` 永远不点名引擎；`bridge` 永远不做计算——它读常量并格式化。
+依赖方向单向：`model` 永远不点名引擎；湖桥（`okm-lake`）永远不计算模型——它读第二层常量并格式化。
 
 ## key 语法
 

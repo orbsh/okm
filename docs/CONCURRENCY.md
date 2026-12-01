@@ -18,8 +18,8 @@ fjall's partition, redb's `&Database`, slatedb's `Arc<Db>`, the remote store's
 is a cheap clone of the same physical engine. Thread-safe bytes are not an
 accident; they are the layer's contract.
 
-**The semantic layer is not.** `Collection`, `Graph` and `Junction` are where
-merge's read-modify-write, reduce folds, vocabulary allocation, stale-face
+**The semantic layer is not.** `Collection` and `Graph` are where
+`put`'s read-modify-write, reduce folds, vocabulary allocation, stale-face
 cleanup and epoch ordering live. Every one of those assumes it is the only writer,
 and none of them is protected by an engine-level lock. That — not the byte store —
 is what "single-writer" names.
@@ -27,21 +27,26 @@ is what "single-writer" names.
 What enforces it today:
 
 - the verbs take `&self` (ADR-0035 rule 10), so write access is not a borrow;
-- `Collection` is `!Sync` — the epoch counter, the only mutable state a write
-  touches, is a `Cell` — so a second thread cannot even hold a reference to it.
+- `Collection` is `!Sync` — its mutable state (the epoch `Cell`, plus `RefCell`
+  buffers for the two entry sets, the batch, and the vocabulary mirrors) is all
+  `!Sync`, so a second thread cannot even hold a reference to it.
 
-Cross-**process** exclusion is a separate axis and already closed by the engines:
-fjall takes a file lock on open (a second process fails to open the directory),
-slatedb fences a stale writer with an epoch in its manifest. Two processes cannot
-share one directory; the question in this document is in-process threads only.
+Cross-**process** exclusion is a separate axis. The persistent engines close it at
+open: fjall takes a file lock on the directory, redb takes an exclusive lock on the
+file (a second process fails to open), and slatedb fences a stale writer with an
+epoch in its manifest. The ephemeral engine has no file to lock — it lives and dies
+with the handle. A log-level single-writer fence also exists (`owner::Lease` plus an
+`AtomicBool` gate), but it is **opt-in**: a writer engages it through `attach_gate`,
+and nothing attaches it by default. So two processes cannot share one persistent
+directory; the question in this document is in-process threads only.
 
 ## 2. Five mechanisms that assume one writer
 
 | mechanism | with a second writer | how it fails |
 |---|---|---|
-| `merge` / `replace` read-modify-write | two writers read the same stored row, both compute from it | **lost update**; and because the write also unfolds the old row from every reduce group, the ledger is double-adjusted |
+| the document read-modify-write (`put`) | two writers read the same stored row, both compute from it | **lost update**; and because the write also unfolds the old row from every reduce group, the ledger is double-adjusted |
 | reduce exactly-once | the unfold(prev)+fold(new) pair is no longer a pair | accumulator drift — `Count`/`Sum` lose a write; `HighWater` can move backwards if the older write commits last |
-| vocabulary allocation (`VocabCache::id_for`) | `name_key` probe misses, two writers both read the counter's next value and both claim it | **two names share one id**; id→name decodes to whichever landed last, silently renaming one of them |
+| vocabulary allocation (`okm_value::Vocabulary::ensure`) | the name probe misses, two writers both read the counter's next value and both claim it | **two names share one id**; id→name decodes to whichever landed last, silently renaming one of them |
 | faces (path indexes) | the stale-face sweep derives its deletes from the STORED row, and both writers read the same one | the loser's new face survives, pointing at a document that no longer has that value — an index hit that resolves to nothing |
 | epoch ordering | epoch is bumped per commit and stamped on subscribe events; consumers fold epochs into batch boundaries | bump order stops being commit order, so folded boundaries lie |
 
@@ -60,7 +65,7 @@ vocabulary and epoch all behave as they do today.
 **B. A wrapper over `RwLock`** — buys concurrent reads, and only if the wrapper
 never hands out `&Collection`. The verbs take `&self`, so a *read* guard is
 enough to write with; `RwLock` protects the borrow, not the semantics. The wrapper
-must own the verbs (`fn merge(&self, …) { self.rw.write().merge(…) }`) and keep
+must own the verbs (`fn put(&self, …) { self.rw.write().put(…) }`) and keep
 its field private. Otherwise the lock is decorative.
 
 **C. One writer thread plus a command channel** — the actor shape, and the one
@@ -80,15 +85,14 @@ are two frames, and another writer fits between them.
 
 ## 4. What a frame buys — precisely
 
-- **Writes in one frame = one commit.** All of them or none. This is ADR-0010's
-  cross-assembly-point atomic path, and it survives remoteness.
-- **Reads in one frame do NOT see that frame's writes.** The frame's ops are
-  accumulated in a local batch that is committed after the loop; the mid-frame
-  `commit_batch(Batch::default())` before a query is an empty batch, i.e. a no-op,
-  so its comment ("reads see prior ops in the same frame") does not hold. No
-  production caller builds a mixed frame today, so nothing breaks — but a mixed frame's
-  read-your-own-writes would have to route the query through a `BatchStore` view
-  instead. Recorded in `PLAN.md`.
+- **A write-only frame = one commit.** All of its writes land together or none.
+  This is ADR-0010's cross-assembly-point atomic path, and it survives remoteness.
+- **Reads in one frame DO see that frame's earlier writes.** Before answering a
+  `get` or a scan the receiver flushes the frame's pending ops to the engine
+  (`flush_pending`), so read-your-own-writes holds; a flush the engine refuses stops
+  the frame with a fault rather than answering a guess. The price is that a query
+  mid-frame commits the writes before it, so a mixed frame is no longer one atomic
+  commit — atomicity is the write-only frame's guarantee.
 - **No conditional op exists.** A frame can express "write this" but not "write
   this if the row is still what I read", which is the primitive a concurrent
   writer would actually need.

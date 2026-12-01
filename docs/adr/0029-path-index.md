@@ -91,7 +91,7 @@ declares a path plus the value type its entries are ordered by.**
    are empty results" rule), and so does a missing path.
 
 6. **Path indexes attach to the dynamic-segment write path**
-   (the whole-document writes `merge` / `replace` / `purge`, ADR-0035), never to the primary document path. The
+   (the whole-document writes `put` / `purge`, ADR-0035), never to the primary document path. The
    primary document holds schema-declared fields only, where a depth-1 path is
    exactly what `Plain` already indexes; nested content exists only in the
    schema-free zone. Exactly ONE maintainer per entry set: the primary path's
@@ -132,7 +132,7 @@ same sweep → derive → stamp order the typed verb uses, and the same reason f
 it (an entry's key encodes the value it indexes).
 
 **The registry** is the meta row: `ensure_layout` records one name per path face
-(`path:0x3001` → the canonical text), and `path_registry()` reads it back for a
+(`path:0x4001` → the canonical text), and `path_registry()` reads it back for a
 process that never saw the declaration — the slot is the face's identity, so
 without the record a reader sees a number and nothing else. Drift detection is
 not the registry's job: the fingerprint (ADR-0048) covers the components and the
@@ -140,6 +140,6 @@ value type, so a changed path answers `Stale` on its own.
 
 **The binding** is `Collection.add_path_index(slot, path, value_ty="str")` in
 `okm-python` — a pure declaration needs no callable bridge — together with the
-write path it needs: `merge` routes an undeclared name into the dynamic segment
+write path it needs: `put` routes an undeclared name into the dynamic segment
 (typed by the Python value), because a path index over declared fields would be
 what `Plain` already covers.

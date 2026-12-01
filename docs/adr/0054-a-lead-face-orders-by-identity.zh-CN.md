@@ -5,7 +5,7 @@ Status: Accepted（已落地：声明解析、槽族、委托式 `KvIndex` 实�
 
 ## Context
 
-ADR-0052 把索引字段锁定在负载来源，并写明了它接受的代价：键里已经有的字段，行上必须再有一列，反查才是一次索引扫描。那个列是**身份的副本**，而模型里没有任何东西要求它与身份相等——`split_names` 把和键同名的字段当作普通值字段，于是走 map 桥的 `merge` / `replace` 可以把那一列写成别的值而键不动。反查给出的就是"列匹配的那些行"，不是"身份匹配的那些行"。对关系表（ADR-0051）来说，这恰好是那个模式唯一依赖的不变量，而它没有承载在任何地方。
+ADR-0052 把索引字段锁定在负载来源，并写明了它接受的代价：键里已经有的字段，行上必须再有一列，反查才是一次索引扫描。那个列是**身份的副本**，而模型里没有任何东西要求它与身份相等——`split_names` 把和键同名的字段当作普通值字段，于是走 map 桥的 `put` 可以把那一列写成别的值而键不动。反查给出的就是"列匹配的那些行"，不是"身份匹配的那些行"。对关系表（ADR-0051）来说，这恰好是那个模式唯一依赖的不变量，而它没有承载在任何地方。
 
 ADR-0052 给键取段开的第二笔账是校验：文档派生宏看不到另一个类型的字段，`fields(...)` 无法在展开期检查，探针 builder 也会失去写死的参数类型。这条讲的是错误出现在哪，不是检查能不能存在——`KeyEncode::FIELDS` 是一张 `const` 表（`name`、`ty`、`width` 全部可在 const 上下文读），所以检查可以改在类型检查期做。
 
@@ -32,7 +32,7 @@ struct Membership { nickname: String, since_ms: u64 }
 [ns 2B][slot 2B][member 16B][channel 8B]                 28 B，key(channel)：只出键
 ```
 
-**3. 同一个 trait、同一批读门、自己的槽族。** 前导面实现 `KvIndex`，于是 `scan`、`scan_exact`、`scan_covered`、区间迭代、`rebuild_faces`、变更日志的"派生面过滤"全部原样生效；`Covered` 恒为 `()`。槽位来自 **`0x5nnn`**（`LEAD_SLOT_BASE = slot(0x5, 1)`），按声明顺序、只追加、`deprecated` 占位保留——与 `ok_index` 同一套纪律，但独立成族，两个族各自编号、各自诊断。
+**3. 同一个 trait、同一批读门、自己的槽族。** 前导面实现 `KvIndex`，于是 `scan`、`scan_exact`、区间迭代、`rebuild_faces`、变更日志的"派生面过滤"全部原样生效；`Covered` 恒为 `()`。槽位来自 **`0x6nnn`**（`LEAD_SLOT_BASE = slot(0x6, 1)`），按声明顺序、只追加、`deprecated` 占位保留——与 `ok_index` 同一套纪律，但独立成族，两个族各自编号、各自诊断。
 
 **4. 校验跑在类型检查期，不跑在展开期。** 派生宏解析不出 `MembershipKey` 的字段，所以声明分两处检查，两处都是针对 `<Key as KeyEncode>::FIELDS` 的 const 断言：
 
@@ -45,7 +45,7 @@ struct Membership { nickname: String, since_ms: u64 }
 
 **6. 前导面只靠键就能导出，而且有两处说清这件事。** `KvIndex::entry_pairs_key_only(ns, key)` 是免负载的那一半：默认返回空（负载索引没有文档答不出来，它的 `admits` 谓词也可能读负载），前导面的实现覆盖它，并与文档形那条路共用 `entry_key_with`，所以两种构造不可能给出不同的字节布局。派生宏在此之上把 `Document::key_entries`（前导面调用）从 `index_entries` 里分出来（后者现在从前者开始），`rebuild_faces` 则向**声明**发问「有没有需要负载的面」：全部是前导面的集合修面时不解码任何一行。这就是身份来源段的运维回报——修复路径不会变成负载形状的函数。
 
-**7. 导出面直接说明一张面是什么，而不重复它。** `IndexSchema` 仍是那六个事实；`IndexSchema::kind()` 从槽位族号读出种类（`FaceKind::of`），于是宿主知道 `fields` 里装的是负载字段还是键字段，也不会多出第七列与号位打架。`SlotMap` 增加 `declared_lead_base`（`0x5001`）——宿主唯一无法从面列表里推出的那个数。
+**7. 导出面直接说明一张面是什么，而不重复它。** `IndexSchema` 仍是那六个事实；`IndexSchema::kind()` 从槽位族号读出种类（`FaceKind::of`），于是宿主知道 `fields` 里装的是负载字段还是键字段，也不会多出第七列与号位打架。`SlotMap` 增加 `declared_lead_base`（`0x6001`）——宿主唯一无法从面列表里推出的那个数。
 
 ## Rejected
 

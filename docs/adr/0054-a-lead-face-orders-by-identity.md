@@ -5,7 +5,7 @@ Status: Accepted (implemented: declaration parsing, slot family, delegating `KvI
 
 ## Context
 
-ADR-0052 keeps index fields payload-sourced, and names the cost it accepts: a field the key already holds must exist on the row as a column too, so that a reverse read is one index scan. That column is a **copy of identity**, and nothing in the model makes it agree — `split_names` treats a name that coincides with a key field as an ordinary value field, so `merge` / `replace` through the map bridge can write the column to something else while the key stays put. The reverse index then answers "rows whose column matched", not "rows whose identity matched". For a relation table (ADR-0051) that is the one invariant the pattern depends on, and it is not carried anywhere.
+ADR-0052 keeps index fields payload-sourced, and names the cost it accepts: a field the key already holds must exist on the row as a column too, so that a reverse read is one index scan. That column is a **copy of identity**, and nothing in the model makes it agree — `split_names` treats a name that coincides with a key field as an ordinary value field, so `put` through the map bridge can write the column to something else while the key stays put. The reverse index then answers "rows whose column matched", not "rows whose identity matched". For a relation table (ADR-0051) that is the one invariant the pattern depends on, and it is not carried anywhere.
 
 The second cost ADR-0052 charges against key-sourced segments is validation: a document derive cannot see another type's fields, so `fields(...)` could not be checked at expansion time, and the probe builder would lose its concrete parameter types. That argument is about where the error appears, not about whether the check can exist — `KeyEncode::FIELDS` is a `const` table (`name`, `ty`, `width`, all readable in a const context), so the check can run at type-check time instead.
 
@@ -32,7 +32,7 @@ struct Membership { nickname: String, since_ms: u64 }
 [ns 2B][slot 2B][member 16B][channel 8B]                 28 B, key(channel): keys only
 ```
 
-**3. Same trait, same doors, own slot family.** A lead face implements `KvIndex`, so `scan`, `scan_exact`, `scan_covered`, the range iterators, `rebuild_faces` and the changelog's derived-face filter all apply unchanged; `Covered` is always `()`. Slots come from **`0x5nnn`** (`LEAD_SLOT_BASE = slot(0x5, 1)`), declaration order, append-only, `deprecated` keeps the position reserved — the same discipline as `ok_index`, in its own family so the two families can be numbered and diagnosed separately.
+**3. Same trait, same doors, own slot family.** A lead face implements `KvIndex`, so `scan`, `scan_exact`, the range iterators, `rebuild_faces` and the changelog's derived-face filter all apply unchanged; `Covered` is always `()`. Slots come from **`0x6nnn`** (`LEAD_SLOT_BASE = slot(0x6, 1)`), declaration order, append-only, `deprecated` keeps the position reserved — the same discipline as `ok_index`, in its own family so the two families can be numbered and diagnosed separately.
 
 **4. Validation runs at type-check time, not at expansion time.** The derive cannot resolve `MembershipKey`'s fields, so the declaration is checked in two places, both of them const assertions against `<Key as KeyEncode>::FIELDS`:
 
@@ -45,7 +45,7 @@ struct Membership { nickname: String, since_ms: u64 }
 
 **6. A lead face is derivable from the key alone, and says so in two places.** `KvIndex::entry_pairs_key_only(ns, key)` is the payload-free half: empty by default (a payload index cannot answer without its document, and its `admits` predicate may read it too), overridden by the lead impl, which shares `entry_key_with` with the document-shaped path so the two byte layouts cannot drift. On top of it the derive splits `Document::key_entries` (lead calls) out of `index_entries` (which now starts from `key_entries`), and `rebuild_faces` asks the DECLARATION whether any current face reads the payload: a collection whose faces are all lead faces repairs them without decoding a single row. That is the operational payoff of an identity-sourced segment — the repair path never becomes a function of payload shape.
 
-**7. The export says what a face is, without repeating itself.** `IndexSchema` keeps its six facts; `IndexSchema::kind()` reads the family off the slot (`FaceKind::of`), so a host knows whether `fields` names payload fields or key fields and no seventh column can disagree with the number. `SlotMap` gains `declared_lead_base` (`0x5001`), the one number a host cannot derive from the face list.
+**7. The export says what a face is, without repeating itself.** `IndexSchema` keeps its six facts; `IndexSchema::kind()` reads the family off the slot (`FaceKind::of`), so a host knows whether `fields` names payload fields or key fields and no seventh column can disagree with the number. `SlotMap` gains `declared_lead_base` (`0x6001`), the one number a host cannot derive from the face list.
 
 ## Rejected
 

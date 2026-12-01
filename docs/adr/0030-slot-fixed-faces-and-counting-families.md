@@ -1,11 +1,9 @@
 # ADR-0030: Slot — one byte per fixed face, two for counting families
 
-**Status**: Accepted (2026-10-17) — implemented, **revised 2026-11** (the band
-widened to thirty-two fixed faces, `0x00`–`0x1F`, with counting families from
-`0x2nnn` — see [The band widened](#the-band-widened-2026-11-revision)). The slot
-is self-delimiting in `index::slot` / `write_slot` (a first byte below `0x20`
-means one byte, anything else two), the caps are asserts rather than masks, and
-the counting families in use are 0x2–0x6.
+**Status**: Accepted (2026-10-17) — implemented. The slot is self-delimiting in
+`index::slot` / `write_slot` (a first byte below `0x20` means one byte, anything
+else two), the caps are asserts rather than masks, the fixed band is `0x00`–`0x1F`
+and the counting families in use are 0x2–0x6.
 **Date**: 2026-10-17
 **Chinese**: [0030-slot-fixed-faces-and-counting-families.zh-CN.md](0030-slot-fixed-faces-and-counting-families.zh-CN.md)
 **Supersedes**: the segment table of ADR-0016 (the 4-byte head survives for
@@ -16,28 +14,15 @@ vocabulary), ADR-0016 (head and segments), ADR-0017 (graph faces), ADR-0032
 
 ## Context
 
-Every entry key today pays a 2-byte slot — `[ns 2B][slot 2B]`, a 4-bit
-segment plus a 12-bit counter (ADR-0016). The counter was bought as
-capacity headroom: 4096 per segment, declared-index capacity 240 → 4096.
-
-Measured against its consumers, all twelve fixed faces in use are a
-**single face**: the primary, the obj dynamic segment, both directions of the
-field-name vocabulary, both directions of the predicate vocabulary, the
-graph's four faces, the vector snapshot and the table meta. Their counter is
-constant — 0/1/2/3 for the faces numbered inside segment 0x0, 1 for the
-graph's — so it carries no information and costs one byte on every such key.
-
-Those faces also encode the same kind of thing two different ways: the faces
-below 0x06 are counters inside segment 0x0 (a fossil of the pre-0016 flat
-role table, where roles 0–15 were one numbering space), while the graph's
-faces each got a whole segment (`0x4001`…`0x8001`, counter pinned at 1). One
-face, one number is the uniform rule.
-
-The entries paying for it are the most numerous in the store: the primary
-(one per document, one per edge) and the graph's traversal faces (thousands
-per edge collection). ADR-0017 §2 priced one byte on a reference at ~5% and
-took it seriously; here the byte sits on every primary key and every
-traversal entry.
+A fixed face is a family with a single instance: the primary row, the dynamic
+segment, a vocabulary direction, a graph face, the table meta. Numbering such a
+face inside a counting family pins its counter to a constant, so the counter
+carries no information yet costs one byte on every such key. The entries paying
+for it are the most numerous in the store — the primary (one per document, one
+per edge) and the graph's traversal faces (thousands per edge collection).
+ADR-0017 §2 priced one byte on a reference at ~5% and took it seriously; here the
+byte would sit on every primary key and every traversal entry. One face, one
+number, and a width that follows from the number is the uniform rule.
 
 ## Decision
 
@@ -51,9 +36,9 @@ counting family   first byte >= 0x20            slot = 2 bytes   [ns 2B][0x2n][n
                                                                  counter = (n << 8) | nn
 ```
 
-So every fixed face — the primary, the dynamic segment, both field-name
-vocabularies, the predicate vocabulary, the graph's faces, the handle registry,
-the vector snapshot, the table meta — reads one byte, and the counting families
+So every fixed face — the primary, the dynamic segment, the vocabularies, the
+graph's faces, the cluster faces, the handle registry, the node-cluster faces,
+the Extension face, the table meta — reads one byte, and the counting families
 that carry instances keep their two.
 
 In the implementation the width follows from the slot's **value**: a slot
@@ -67,48 +52,78 @@ constants, so every site that assembles a key writes a slot the same way.
 ### 2. The fixed-face table (1 byte, 32 numbers)
 
 The fixed faces are DEFINED in one file — `okm-core/src/model/layout.rs`, with
-every width beside them — and this ADR states the rules that produced them, not
-a second copy of the table. Read the numbers there; read why the band exists
-here. A face moves by editing that file, and every key builder asks it for the
-width it adds, so a renumbering is one edit and a compile.
+every width beside them. The table below states the current band; the rules that
+produced it are this ADR's. A face moves by editing that file, and every key
+builder asks it for the width it adds, so a renumbering is one edit and a compile.
+
+```text
+0x00  PRIMARY_SLOT            the primary row
+0x01  DYNAMIC_SLOT            the dynamic segment (open attributes)
+0x02  FIELD_VOCAB_ID_SLOT     field-name vocabulary, id → name (cursor at bare [ns][0x02])
+0x03  FIELD_VOCAB_NAME_SLOT   field-name vocabulary, name → id
+0x04  PREDICATE_VOCAB_ID_SLOT predicate vocabulary, id → name (cursor at [ns][0x04])
+0x05  PREDICATE_VOCAB_NAME_SLOT predicate vocabulary, name → id
+0x06  EDGE_OUT_SLOT           the edge ROW itself — value = payload (ADR-0067), not an index
+0x07  EDGE_IN_SLOT            reverse edge face, derived from 0x06
+0x08  EDGE_PREDICATE_OUT_SLOT edge set ordered by predicate first, derived
+0x09  EDGE_PREDICATE_IN_SLOT  reverse of 0x08, derived
+0x0A  CLUSTER_KIND_ID_SLOT    cluster-kind vocabulary, id → name (cursor at [ns][0x0A])
+0x0B  CLUSTER_KIND_NAME_SLOT  cluster-kind vocabulary, name → id
+0x0C  CLUSTER_SLOT            cluster row [kind][hyper_id] → [parent u64 BE][dynamic payload]
+0x0D  EDGE_MEMBER_SLOT        one row per member EDGE (authority for membership)
+0x0E  CHILD_INDEX_SLOT        derived child index [kind][parent][child]
+0x0F  EDGE_CLUSTER_SLOT       derived edge → cluster index
+0x10  HANDLE_NODE_SLOT        handle registry forward [handle] → [node_ns][pkey] (authority)
+0x11  NODE_HANDLE_SLOT        handle registry reverse, derived from 0x10
+0x12  NODE_MEMBER_SLOT        one row per member NODE (authority for a cluster of entities, ADR-0068)
+0x13  NODE_CLUSTER_SLOT       derived node → cluster index [handle][kind][hyper_id]
+0x14–0x1D                     unassigned — one contiguous reserve (10 numbers)
+0x1E  EXTENSION_SLOT          extension face; each subkind owns its contract (0x01 = vector snapshot)
+0x1F  META_SLOT               table meta — name → bytes map (ADR-0043)
+```
 
 Rows are grouped by ROLE — a vocabulary precedes the faces that read its
 ids; the NUMBERS are the mechanism. 0x1F is the highest face on purpose:
 `slot <= 0x1F` is the one-byte/two-byte delimiter, so the meta sits on the
 boundary and no face added later can squeeze it out. The band is packed from
-`0x00`: core structure, then the handle pair, then the single reserve
-(`0x10`–`0x1D`), then the two tail mnemonics — E for Extension, F for the final
-face. Nothing is reserved at the low end for growth, so a new face takes `0x10`
-and no existing number moves.
+`0x00`: core structure (`0x00`–`0x0F`), the handle pair (`0x10`/`0x11`), the
+node-cluster faces (`0x12`/`0x13`), then the single reserve (`0x14`–`0x1D`), then
+the two tail mnemonics — E for Extension, F for the final face. Nothing is
+reserved at the low end for growth, so a new face takes `0x14` and no existing
+number moves.
 
 **The PREDICATE VOCABULARY holds its own pair (0x04/0x05).** A collection's
 token vocabulary beyond field names — a graph's predicates, a node
 collection's kind tokens — is not the payload's field-name vocabulary
 (0x02/0x03): listing it is one prefix scan of 0x04, and two allocating
 caches can no longer hand one id to two names (ADR-0017 §3). The graph's
-declared attribute faces are ordinary declared indexes, family 0x3, in the
+declared attribute faces are ordinary declared indexes, family 0x4, in the
 edge collection's own ns.
 
 ### 3. The counting families (2 bytes, 12-bit counter)
 
 ```text
-0x2nnn  vocabularies       id → label; counter = the vocabulary's number (from 1)
-                           (plus the allocation cursor at the bare prefix)
-0x3nnn  declared indexes   counter = declaration order (from 1 → 4095 per collection)
-0x4nnn  reduces            counter = declaration order, independent quota (4095)
-0x5nnn  lead faces         counter = declaration order (from 1 → 4095 per collection, ADR-0054)
-0x6nnn  vocabularies       label → id; same counter, other family — moved here from 0x1nnn
-                           when the band widened (below)
+0x2nnn  vocabularies       label → id; counter = the vocabulary's number (from 1)
+                           (key = label, value = id; plus the allocation cursor at the bare prefix)
+0x3nnn  vocabularies       id → label; same counter, other family
+0x4nnn  declared indexes   counter = declaration order (from 1 → 4095 per collection)
+0x5nnn  reduces            counter = declaration order, independent quota (4095)
+0x6nnn  lead faces         counter = declaration order (from 1 → 4095 per collection, ADR-0054)
 segments 0x7–0xF           free (9 segments)
 ```
 
-Family `0x1` is not a family number any more, and neither is `0x0`: `0x1nnn`
+The families are numbered in declaration order from the bottom of the family
+space — label, id, index, reduce, lead. A layout change is a per-table migration
+(ADR-0075), so a declaration's numbering is its own; there is no older numbering
+within a generation for a family to stay clear of.
+
+Family `0x1` is not a family number, and neither is `0x0`: `0x1nnn`
 would encode as `0x10nn`–`0x1Fnn`, whose first byte is a fixed face, so the two
 spaces would overlap on the delimiter byte itself. `index::slot` refuses both
 ends rather than masking them.
 
-The counter width does not move: a collection keeps 4095 declared indexes and
-4095 reduces, exactly as before.
+The counter width is 12 bits: a collection keeps 4095 declared indexes and
+4095 reduces (the counter's 4096 values with 0 reserved).
 
 ### 4. The delimiter is a fact about the byte, not a lookup
 
@@ -122,7 +137,7 @@ describing endpoint references (ADR-0017 §2).
 
 ### 5. Vocabulary
 
-"Segment" now means the counting families' number only (the high nibble of
+"Segment" means the counting families' number only (the high nibble of
 their first byte). A single-face family is a **fixed face number**: one
 byte, no counter, nothing to enumerate.
 
@@ -130,25 +145,26 @@ byte, no counter, nothing to enumerate.
 
 - **A flat 1-byte slot, families carved out as level-1 ranges** (fixed
   faces first, then one range each for indexes / reduces). Rejected: a
-  level-1 range split presupposes how each family will grow. The pre-0016
-  table's two-ended "heap/stack" band (fixed roles growing up from 0, edges
-  pinned at 14/15 growing down, 4–13 as unassigned buffer) could only
-  delimit two categories — a third has no boundary until the two ends meet.
-  It also caps the families that genuinely count at whatever the split left
-  them.
+  level-1 range split presupposes how each family will grow. A two-ended
+  "heap/stack" band (fixed roles growing up from 0, edges pinned at the top
+  growing down, an unassigned buffer between) can only delimit two categories —
+  a third has no boundary until the two ends meet. It also caps the families
+  that genuinely count at whatever the split left them.
 - **Promotion without the width change** (fixed faces get their own
   segments, everything keeps 2-byte slots). Rejected: it renumbers the
-  counting families (indexes/reduces to 0x9/0xA, forcing a migration) and
-  still pays the dead counter byte on the most numerous entries. Its only
-  gain is vocabulary, bought with a harder migration.
-- **Moving the delimiter to widen the fixed-face space** (e.g. first byte
-  < 0x80 → 1 byte, giving 128 fixed faces and 8 counting families). Not
-  taken when this ADR was written — 12 of 16 fixed faces and 4 of 15 counting
-  families were in use — but **taken in 2026-11 at `k = 3`** (`< 0x20`:
-  thirty-two faces, families `0x2nnn`–`0xFnnn`), because the sixteenth face was
-  spent and the graph's registry had to fake a pair inside a family. `k` is the
-  only knob: top `k` bits zero → `2^(8−k)` fixed faces, and the family nibble
-  still names the family.
+  counting families (forcing a migration) and still pays the dead counter byte
+  on the most numerous entries. Its only gain is vocabulary, bought with a
+  harder migration.
+- **A narrower delimiter** (e.g. first byte < 0x10 → 1 byte, sixteen fixed
+  faces). Rejected: the band fills up. The handle registry needs two adjacent
+  numbers and a cluster of entities needs its own member/index pair; sixteen
+  faces cannot hold the core rows, three vocabulary pairs, the graph's four
+  faces, the cluster band, the handle pair and the node faces together. The
+  delimiter is `first byte < 0x20` (`k = 3`): thirty-two faces, families
+  `0x2nnn`–`0xFnnn`. `k` is the only knob: top `k` bits zero → `2^(8−k)` fixed
+  faces, and the family nibble still names the family. A wider delimiter
+  (`< 0x80`, 128 faces) would buy fixed faces nothing consumes while halving the
+  family space.
 - **A 3-byte slot for counting families** (family byte + full u16 counter,
   e.g. 0x0100_01). Rejected: it makes index entries longer than today to
   buy counter headroom nothing consumes.
@@ -158,8 +174,7 @@ byte, no counter, nothing to enumerate.
 - **A fixed face carries no counter.** If a family that is one face today
   ever needs instances, it becomes a counting family (take a family number from
   0x7–0xF) — it does not reuse its fixed-face number for sub-kinds. New
-  single-face kinds take the next free number on their own side of the
-  two-ended allocation described at the end of this ADR.
+  single-face kinds take the next free number in the reserve (`0x14`–`0x1D`).
 - **One counter width, 12 bits.** There is no per-family counter width;
   the family byte's low nibble belongs to the counter.
 - **Declared indexes and reduces are 4095 per collection** (the counter's
@@ -170,10 +185,10 @@ byte, no counter, nothing to enumerate.
   a bad declaration-time constant fails at compile time, and the derive's
   `declared_slot` runs its bound during expansion while a runtime caller gets
   the same refusal. A masked value would not be a wrong number but a
-  legitimate slot of another kind — `0x3FFF + 1 = 0x4001` is the reduce family,
+  legitimate slot of another kind — `0x4FFF + 1 = 0x5000` is the reduce family,
   so a 4096th index would be written into the reduce segment and read back as a
   reduce row, and a family above `0xF` wraps into the fixed-face space.
-- The head is no longer uniform across families (3 or 4 bytes). Family is
+- The head is not uniform across families (3 or 4 bytes). Family is
   a compile-time constant at every site, so prefix assembly and the
   primary-key tail slicing stay static arithmetic — no runtime probing.
 
@@ -187,7 +202,7 @@ one-value-per-face metadata (a version stamp, a watermark), and its two
 counter-examples are part of it: the LABEL face (the empty label is legal) and a
 no-group REDUCE face (its entry key is the bare prefix) admit no singleton.
 Readers separate the two cases by suffix length, and every fixed-width decoder
-already rejects a length mismatch. The table meta (0x0F) and each vocabulary's
+already rejects a length mismatch. The table meta (0x1F) and each vocabulary's
 allocation cursor are the singletons in use.
 
 Every declared vocabulary pair takes one, and the key is DERIVED rather than
@@ -201,14 +216,12 @@ of its own, which is what this ADR's "no bands" rule exists to prevent.
 
 ## Consequences
 
-- **Key-format break, pre-release.** Primary and every fixed face lose one
-  byte; the dynamic segment and both dictionaries are renumbered
-  (0x0001→0x01, 0x0002/0x0003→0x02/0x03); the graph's faces drop their
-  counter and sit at 0x06–0x09, with the vector snapshot at 0x0A. Index and
-  reduce entries keep their exact bytes — 0x3nnn and 0x4nnn, the slot values
-  the bindings pass. No external consumer exists (PLAN), so a rebuild covers
-  it: derived entries rebuild from documents, the dynamic segment and the
-  dictionaries ride the same rebuild.
+- **Two slot widths, one delimiter.** Every fixed face is one byte; every
+  counting family is two. The graph's traversal faces sit at 0x06–0x09, the
+  cluster band at 0x0A–0x0F, the handle registry at 0x10/0x11 and the
+  node-cluster faces at 0x12/0x13; the vector snapshot is the Extension face's
+  0x01 subkind (0x1E), and the table meta is 0x1F. Index, reduce and lead slots
+  are 0x4nnn, 0x5nnn and 0x6nnn — the slot values the bindings pass.
 - `SlotMap` (schema export) keeps its `u16` fields — the values are
   0x00–0x1F for the fixed faces and 0x2nnn–0x6nnn for the
   counting families, with the width implied by the value. The bindings'
@@ -218,40 +231,11 @@ of its own, which is what this ADR's "no bands" rule exists to prevent.
 - docs/internals/key-layout and slot-mechanism carry the layout tables;
   the mechanism text there is the pair of this decision.
 
-## The band widened (2026-11 revision)
-
-The original band was sixteen faces, `0x00`–`0x0F`, and by 2026-11 every number
-was spoken for: the graph's handle registry had to borrow a counting family
-(`0xF`) and carry a direction byte inside it, because `0x10`/`0x11` were not
-encodable at all. Thirty-two faces were one bit away the whole time, so the
-band moved:
-
-- **Fixed faces are `0x00`–`0x1F`**; the delimiter is `first byte < 0x20`.
-- **Counting families start at `0x2nnn`** (nibbles 2..F, 57 344 family numbers).
-  Family `0x1` is retired: its encoding's first byte is the fixed band.
-- **The graph's handle registry became two fixed faces**, `0x0E` (handle → node,
-  authority, cursor on the bare prefix) and `0x0F` (node → handle, derived).
-  No family number, no discriminator byte, and the pair is adjacent in the band.
-- **The tail moved up** so the mnemonics stay at the top: Extension `0x0E` →
-  `0x1E`, table meta `0x0F` → `0x1F`. `0x1F` is again the highest face and the
-  delimiter's edge, which is the same argument the old `0x0F` carried.
-- **`0x10`–`0x1D` is one contiguous reserve** — the band's only one. It sits
-  ABOVE the handles, so the next face added takes `0x10` and no number moves.
-- **The vocabularies' label direction moved** `0x1nnn` → `0x6nnn`, the first
-  number above the highest family in use. It moved rather than the whole table
-  shifting by one: that would have rewritten every index, reduce and lead entry
-  in every store to buy a prettier numbering.
-- **Cost.** Index, reduce and lead slots keep their exact bytes (`0x3nnn`,
-  `0x4nnn`, `0x5nnn`); the graph's traversal keys change (`0x0E`/`0x0F` registry,
-  one byte shorter), and every store needs the same one-time rebuild this ADR
-  already assumes.
-
 ## What the slot space actually is
 
 A slot is a `u16`, and the encoding splits it, it is not a pool of 256 numbers. `0x0000`-`0x001F` are the fixed faces. A `0x2nnn`-`0xFnnn` value is a counting family, whose low twelve bits carry the counter. The gap in between — `0x0020` through `0x1FFF` — is rejected by the delimiter, so it is not available for a new fixed face even though it looks free in a byte dump.
 
-Two consequences that the earlier version of this section got wrong:
+Two consequences:
 
 - A new core row type cannot simply take a number that looks free in the gap. If it is a single row per key it needs one of the thirty-two fixed faces; if it is a growing family it takes a family number. There is no "grow from both ends" pool.
-- A subsystem that needs a handful of its own faces either spends fixed-face numbers (eighteen of the thirty-two are in use, fourteen are the reserve) or takes one family number and keeps its discriminator inside the family's low bits.
-
+- A subsystem that needs a handful of its own faces either spends fixed-face numbers (twenty-two of the thirty-two are in use, ten — `0x14`–`0x1D` — are the reserve) or takes one family number and keeps its discriminator inside the family's low bits.

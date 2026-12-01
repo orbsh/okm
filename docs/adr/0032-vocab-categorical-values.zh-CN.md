@@ -3,7 +3,6 @@
 **状态**：已接受（2026-10-20）——**已实现**。`Vocab<N>` 端到端可用（derive 识别、写路径
 intern、读路径补名、每个声明字段一对词表），`Enum<T>` / `EnumTag` / `FieldType::Enum` 已
 删除：需要枚举语义的消费方自己包一层 Rust enum，在边界处转换。
-**2026-11-23 更新**：下面记的「欠 binding 一次 `Vocab` 暴露」撤回，不是补上了——binding 本来就依赖 `okm-core`（`okm-steel` 还通过 `obj_vocab` 读谓词词表），所以这里不需要任何导出机制；缺的只是一层「按名字进、按名字出」的面，而没有任何 binding 宿主声明 `Vocab` 字段。树里所有 `Vocab<N>` 都是 Rust 侧（`krystallizer` 的节点 kind、以及它日志的 event/source）。
 **日期**：2026-10-20
 **英文版**：[0032-vocab-categorical-values.md](0032-vocab-categorical-values.md)
 **依赖**：ADR-0012（字段名词汇表）、ADR-0017 §3（token 词汇表）、ADR-0030（固定面与计数族）
@@ -16,17 +15,16 @@ intern、读路径补名、每个声明字段一对词表），`Enum<T>` / `Enum
 
 - **新增一个分类就是改代码。** 带着编译期枚举不认识的分类进来的数据，存不进去。
 - **表不跟着数据走。** `FieldType::Enum` 导出到 schema 时只是一个 unit variant
-  （tag 表没有载荷），所以动态读者——okm-dynamic、Python/Steel 摊位、任何运行时组装
-  collection 的宿主——解出来的就是裸数字（`okm-dynamic/src/decode.rs`：
-  `FieldType::Enum => Value::U8(0)`；`okm-dynamic/src/lib.rs` 把逻辑类型写成
-  `"U8 (tag)"`）。名字只活在编译侧。
+  （tag 表没有载荷），所以动态读者——schema 即数据模式（当时是独立的 okm-dynamic
+  crate）、Python/Steel 摊位、任何运行时组装 collection 的宿主——解出来的就是裸数字
+  （动态解码器把 `FieldType::Enum` 映射成裸 `U8`，逻辑类型写作 `"U8 (tag)"`）。
+  名字当时只活在编译侧。
 
 这破了"两个 schema 载体产出同一份字节**并且**同一套语义"的承诺：编译侧的写入方存了
 `9`，而只有编译侧能说出 `9` 是什么。与之对照，字段名早就是数据——驻留在 collection
 自己的词汇表面里，任何读者都能从 store 里解出名字。
 
-承载分类值所需的机器已经存在：`VocabFaces { id_slot, name_slot }` + 那份词表缓存（`okm_value::Vocabulary`，经 `okm-core/src/model/obj_vocab.rs` 的 `Faces` 门驱动；ADR-0060 §6）
-（`okm-core/src/model/obj_vocab.rs`），先见者得号、双向懒加载、依赖单写者纪律。
+承载分类值所需的机器已经存在：`VocabFaces { id_slot, name_slot }` + 那份词表缓存（`okm_value::Vocabulary`，经 `okm-core/src/model/obj_vocab.rs` 的 `Faces` 门驱动；ADR-0060 §6），先见者得号、双向懒加载、依赖单写者纪律。
 今天有两个词汇表在用它（字段名 0x02/0x03、谓词/节点种类 token 0x04/0x05）。
 
 ## 决策
@@ -68,28 +66,29 @@ intern、读路径补名、每个声明字段一对词表），`Enum<T>` / `Enum
    游标让分配本身变成一次点读加上批本来就要写的那几笔。早于游标存在的旧 store 不需要扫描就能认出——词汇表为空时 id 零必然
    缺席——首次分配顺手写下游标，此后这条回落路径就退休了。
 
-4. **id 宽度由声明挑选，上限是精确的。** `Vocab<u8>` 一字节、装 256 个标签（id 0–255）；
-   `Vocab<u16>` 两字节、65536 个；直到 `Vocab<u128>`。UTF-8 标签是唯一的值形态——数字编码
+4. **id 宽度由声明挑选，上限是精确的。** `Vocab<u8>` 一字节、装 255 个标签（id 0–254）：
+   分配需要下一个 id 存在，游标才能进位，第 256 个标签被拒绝。`Vocab<u16>` 两字节、
+   65535 个；直到 `Vocab<u128>`。UTF-8 标签是唯一的值形态——数字编码
    就是数字字段，枚举语义归消费方。intern 超出宽度时**大声报错**，不回绕：答案是换更宽的
    `N`，或者把这个值建成 `String` 字段。
 
-4. **intern 是写路径的一步，由 batch 路径承载。** `put` 在编码前 intern（这次 clone 只由
+5. **intern 是写路径的一步，由 batch 路径承载。** `put` 在编码前 intern（这次 clone 只由
    声明了 `Vocab` 字段的表支付）；`save_with_prev_into` 在批之前经引擎 intern，于是词汇表
    增长、行与面落在**同一个批**里（词表的 `ensure` 本来就是这个纪律）；`save_into`
    无法 intern——它是契约上的"只编码"面、手里没有 store——所以它要求调用方已经通过
    collection 把 `Vocab` 字段 intern 过。这就是"编码是纯函数"这条规则弯折的具体位置，
    弯法与动态段早已存在的那处相同。
 
-5. **读回时补上名字。** `decode_payload` 给出 id（它是纯函数、没有 store）；一个 deref 钩子
+6. **读回时补上名字。** `decode_payload` 给出 id（它是纯函数、没有 store）；一个 deref 钩子
    ——与嵌入引用的 `__okm_embed_deref` 同形——把 id 解析成名字，于是 `to_map`、document API
    和所有读者看到的都是名字；表里缺条目时退化可见，而不是凭空造一个值。
 
-6. **分类是标签：没有声明顺序。** 分类字符串没有内在次序，词汇表 id 是到达序。需要按语义
+7. **分类是标签：没有声明顺序。** 分类字符串没有内在次序，词汇表 id 是到达序。需要按语义
    顺序排序或范围扫描的字段，另声明一个 rank 列（普通整数字段）。这是类型的性质，不是
    免责声明：旧设计里"tag 号可以编码顺序"的说法从未被使用（没有任何测试或文档声明过），
    而且对每一个动态读者都不可见。
 
-7. **快照带标签，从不带 id。** Arrow/Parquet 导出对每个分类字段扫一次它的 id 面，产出可空的
+8. **快照带标签，从不带 id。** Arrow/Parquet 导出对每个分类字段扫一次它的 id 面，产出可空的
    `Utf8` 列：id 没有标签时写 NULL（空洞如实记录、不填补——凭空造标签是唯一禁止的结果）。
    Parquet 自己的物理字典（默认开启，每个 column chunk 一个字典页）随后给每个 chunk 一份
    本地词表：每个不同的标签在 chunk 内只存一次、行里存的是索引，所以更宽的值形态不必按行付
@@ -105,14 +104,14 @@ intern、读路径补名、每个声明字段一对词表），`Enum<T>` / `Enum
 
 - 动态写入方可以引入分类，动态读者可以说出它——双模式对称性覆盖到字段的**值域**，
   而不只是类型。
-- `okm-dynamic` 丢掉 `Enum` 那组分支：`Vocab` 字段像字段名一样解出名字，plan/执行路径
-  与编译路径共用同一个缓存来 intern。
+- 动态模式（ADR-0076 起在 core）没有 `Enum` 那组分支：`Vocab` 字段像字段名一样解出名字，
+  plan/执行路径与编译路径共用同一个缓存来 intern。
 - 255 上限是一条建模约束，且带着明确的解法（收窄值域，或改用 `String`）。它是**每字段**
   的：两个分类字段是两个独立值域，schema 再宽也吃不掉某个字段的余量——这正是 collection
   级单表（或共用 `FIELD_VOCAB`）会毁掉的性质。
 - 词汇表这一类最终有**两个家，按分配方式分**，这是有意的：两个 collection 级名称域数量固定
-  （固定面、不分配），按字段的数据词表是声明序、开放式的（族 4）。这个分工恰好避开迁移活的
+  （固定面、不分配），按字段的数据词表是声明序、开放式的（族 0x2/0x3）。这个分工恰好避开迁移活的
   名称表：搬面必须**复制**条目，忘了这一点动态段读取会静默丢字段（未知 id 丢字段）。
 - 因此迁移只剩分类值这一件事，而且**不可静默**：旧的一字节 `Enum` tag 解码不报错、但指向另一个
   分类，所以改写发生在 layout version 提升之后——一次布局变更，不做兼容垫片。
-- 2026-11-23 撤回：`okm-python` / `okm-steel` 对 `Vocab` 的暴露。binding 看到的是存储形态（`okm-python` 把一个 `Vocab` 字段按它的 `u8` id 收下，那本来就是文档写明的线上形态），并且保持这样，因为更好用的那层没有消费者：没有任何 binding 宿主声明分类字段。那是一层没有调用方的面——而面是便宜的那部分，它需要的 intern 动词才是活。
+- binding 不暴露 `Vocab`，也不欠这一层。binding 看到的是存储形态（`okm-python` 把一个 `Vocab` 字段按它的 `u8` id 收下，那本来就是文档写明的线上形态），并且保持这样，因为更好用的那层没有消费者：没有任何 binding 宿主声明分类字段——树里所有 `Vocab<N>` 都是 Rust 侧（`krystallizer` 的节点 kind、以及它日志的 event/source），`okm-steel` 通过 `obj_vocab` 读谓词词表。「按名字进、按名字出」会是一层没有调用方的面——而面是便宜的那部分，它需要的 intern 动词才是活。

@@ -1,7 +1,8 @@
 # ADR-0006: Row/Node model — one macro declares the row; ValueEncode absorbed
 
 Date: 2026-09-07
-Status: Implemented
+Chinese: [0006-row-node-model.zh-CN.md](0006-row-node-model.zh-CN.md)
+Status: Implemented. The row macro is `DocumentEncode` and the row trait is `Document`; the assembly vocabulary is `Collection`/`Graph` (ADR-0003). The index entry's slot form and numbering are ADR-0016/ADR-0030's; the edge model is ADR-0017/ADR-0067's; incremental change shipping is the changelog's (ADR-0045/ADR-0046), not the snapshot's.
 
 ## Context
 
@@ -22,29 +23,27 @@ field list is redundant and a worse developer experience.
 methods in a single item; the three concerns share one field list:
 
 ```rust
-#[derive(KeyEncode)]
-#[ok_ns(1)]
+#[derive(KeyEncode, Clone, PartialEq, Debug)]
 pub struct UserKey {              // pure identity, fixed-width, unchanged
     pub org_id: u32,
     pub user_id: u64,
 }
 
-#[derive(DocumentEncode)]
-#[kv_row(key = UserKey)]
+#[derive(DocumentEncode, Clone, PartialEq, Debug)]
+#[ok_ref(UserKey)]                // identity: encoded via KeyEncode
+#[ok_ns(1)]                       // the document is the table's declaration point
+#[ok_layout(version = 2)]         // payload layout version (ADR-0042)
+#[ok_index(by_name { fields(name), includes(age) })]   // access methods
 pub struct UserRow {
-    #[ok_ref]
-    pub id: UserKey,              // identity: encoded via KeyEncode
     pub name: String,             // payload: value-layout mechanisms (ADR-0004)
-    #[kv_version(2)]              //   version byte, TLV ext section, wrappers —
-    pub age: u8,                  //   all apply to the payload half
-    #[ok_index(by_name { fields(name), includes(age) })]   // access methods
-}
+    pub age: u8,                  //   version byte, TLV ext section, wrappers —
+}                                 //   all apply to the payload half
 ```
 
 Consequences of the single declaration:
 
 - **The `ValueEncode` macro is cancelled** (ADR-0004's mechanisms are not):
-  versioned payload, hot/TLV sections, and field wrappers (`Enum<T>`,
+  versioned payload, hot/TLV sections, and field wrappers (`Vocab<N>`,
   `VarInt<T>`, `Reverse<T>`, …) become the expansion rules for the row's
   payload half. A wrapper annotates the row field once and applies wherever
   that field is encoded (value, index entry).
@@ -60,23 +59,26 @@ The type system resolves into two record kinds sharing one physical base
 
 | | identity | payload | access methods | scans |
 |:--|:--|:--|:--|:--|
-| **Node** (Row) | `#[ok_ref]` key | yes (versioned/TLV) | secondary indexes | by key / by index |
-| **Edge** | both endpoints | none (empty value) | `#[ok_head]` truncation | forward / reverse |
+| **Node** (document) | `#[ok_ref]` key | yes (versioned/TLV) | declared indexes (`#[ok_index]`) | by key / by index |
+| **Edge** | the tuple `(src, predicate, dst)` — no edge number (ADR-0067) | yes (edge attributes) | declared indexes (`#[ok_index]`) plus the derived reverse / predicate faces (0x07–0x09) | forward / reverse / predicate-qualified |
 
-This replaces the earlier conflation where `Collection` served both roles.
+Node rows assemble as `Collection<S, K, R>`; edges as `Graph<S, E>`
+(ADR-0017). A relation with fixed endpoints that owns attributes is an
+ordinary collection keyed by the endpoint pair, with a declared reverse face
+(ADR-0051) — the Junction type is retired.
 
 ## Assembly points and storage binding
 
-`Collection<S, E>` narrows to edge-only duty; node rows get a parallel
-`Table<S, K, R>` — both plain generic structs, **no assembly macro** (the
-ADR-0003 discipline is unchanged: binding is a type parameter, never code
-generation; the row macro's motivation is index declaration plus the
-single-source field list, not binding):
+`Collection<S, K, R>` is the document surface; `Graph<S, E>` the edge surface
+— both plain generic structs, **no assembly macro** (the ADR-0003 discipline
+is unchanged: binding is a type parameter, never code generation; the row
+macro's motivation is index declaration plus the single-source field list,
+not binding):
 
 ```rust
-let store = FjallStore::open(path)?;                 // storage binds here
-let users = Table::<_, UserKey, UserRow>::new(&store);   // node surface
-let edges = EdgeTable::<_, UserToSessionEdge>::new(&store); // edge surface
+let store = FjallStore::open(path)?;                            // storage binds here
+let users = Collection::<_, UserKey, UserRow>::open(store.clone())?;  // document surface
+let edges = Graph::<_, UserToSessionEdge>::open(store)?;              // edge surface
 ```
 
 Storage is bound the moment the engine instance is opened. Both assembly
@@ -84,16 +86,18 @@ points hold the **same store instance** — that is what makes cross-ns scans
 and engine-level atomic writes (one WAL batch covering table + indexes + edge
 keys) possible. Assembly points are operation surfaces, not storage binders.
 
-`Table::put(row)` is the write orchestration point: primary key write + one
-index entry per access method, in one engine batch.
+`Collection::put` is the write orchestration point: the payload selects the
+arm (ADR-0035), and the row's primary entry, faces and index entries land in
+one engine batch.
 
 ### Multi-engine mixing
 
 Because the binding unit is the **store instance**, not a global singleton,
-different engines can coexist in one process — transactions on `fjall` (local,
-low-latency), logs on `slatedb` (S3-backed, async batch). Each ns segment
-follows its engine; the ns vocabulary (ADR-0002) already lives in code, so the
-"segment → engine" mapping is just one more explicit choice at the call site.
+different engines can coexist in one process — transactions on a local engine
+(fjall / redb), remote bytes on another node's engine (`RemoteStore`,
+ADR-0010). Each ns segment follows its engine; the ns vocabulary (ADR-0002)
+already lives in code, so the "segment → engine" mapping is just one more
+explicit choice at the call site.
 
 Two boundaries:
 
@@ -114,35 +118,36 @@ engines' equivalents). One mechanism, three uses:
 
 - **Backup** — point-in-time copy outside the engine's own file format.
 - **Data exchange** — Parquet is the lingua franca; anything downstream
-  (Spark/DuckDB/Polars, another OKM instance, a non-OKM system) reads it.
+  (Spark/DuckDB, another OKM instance, a non-OKM system) reads it.
 - **Analysis / lakehouse** — the snapshot lands directly in object storage as
   a lakehouse table.
 
 Design points:
 
 - **Engine-independent by construction**: the conversion reads rows through
-  the `KvEngine` trait's scan surface and writes the row's declared fields —
-  it never touches engine-specific file formats. fjall-backed and slatedb-backed
+  the `VirtualStorage` trait's scan surface and writes the row's declared fields —
+  it never touches engine-specific file formats. fjall-backed and redb-backed
   tables produce identical Parquet.
-- **Self-describing output**: the binary ns header is reversed back into
-  descriptive text (the ns vocabulary lives in code, ADR-0002 — the exporter
-  owns the reverse mapping). Column names are field names. A snapshot needs
-  no sidecar schema file to interpret.
+- **Self-describing output**: the table's name and schema ride its meta row
+  (ADR-0043) and every segment header (ADR-0074). Column names are field
+  names. A snapshot needs no sidecar schema file to interpret.
 - **What indexes are NOT in the snapshot**: index entries are derived state,
-  not data. Only rows (and edges as rows-with-empty-payload) are exported;
-  rebuilding indexes on import is deterministic from the row declaration.
+  not data. Only rows are exported — documents and edges alike, since an edge
+  IS a row (ADR-0067); rebuilding indexes on import is deterministic from the
+  row declaration.
 - **Round trip**: import restores rows; primary keys and payload decode back
-  via the same field declarations. This is a bulk snapshot path, not
-  replication — no incremental log shipping; consistency = the moment the
-  scan was taken.
+  via the same field declarations. This is a bulk snapshot path; its
+  consistency = the moment the scan was taken. Incremental change shipping is
+  a different mechanism: the changelog captures every committed write (key
+  and value) and drains it to the lake (ADR-0045, ADR-0046, ADR-0058).
 
 ## Index entries and covering
 
-Index key layout (supersedes the slot mechanism — the 2-byte table namespace
-alone discriminates entries; each index derives its own ns from the table's):
+Index key layout — the slot form ADR-0016/ADR-0030 own:
 
 ```
-[table_ns 2B][indexed fields][primary key prefix]   value = includes segment: the covered fields' bare encodings, INCLUDES order (empty when absent)
+[ns 2B][slot 2B][indexed fields][key tail]   value = includes segment: the covered fields' bare encodings, INCLUDES order (empty when absent)
+slot = 0x4nnn — family nibble 0x4 (declared index) + 12-bit declaration-order counter
 ```
 
 - The indexed fields come from the **row payload** (payload-side encoders,
@@ -152,25 +157,26 @@ alone discriminates entries; each index derives its own ns from the table's):
   only when the subset is unique per row.
 - `includes(age)` copies payload fields into the index **value**, making the
   scan self-sufficient (no point-lookup back to the row): the value is a bare
-  concatenation located by declared width, and `Collection::scan_covered` decodes
-  it into a typed `Covered` struct — the read half of the feature, per ADR-0005.
-  **Positioning: this
-  is a materialized view for high-fanout queries, not a default optimization**
-  — in KV, "回表" is one bloom-filtered point lookup, cheap; widening every
-  index entry and enlarging the update surface to save a couple of point
-  lookups is a losing trade at low fanout. The mechanism is free (a longer
-  field list); the posture is deliberate.
+  concatenation located by declared width, and a scan that names its parts
+  (`.parts::<P>()`) decodes it through `parts::Include` into the covered
+  fields' typed form — the read half of the feature, per ADR-0005.
+  **Positioning: this is a materialized view for high-fanout queries, not a
+  default optimization** — in KV, a fetch-back is one bloom-filtered point
+  lookup, cheap; widening every index entry and enlarging the update surface
+  to save a couple of point lookups is a losing trade at low fanout. The
+  mechanism is free (a longer field list); the posture is deliberate.
 - Updating a covered field rewrites the index entry — cost belongs to the
   user's explicit `includes` choice.
 
 ## Consequences
 
 - `DocumentEncode` expand-time work: identity codec via the referenced `KeyEncode`
-  type; payload codec per ADR-0004 rules; per-index `AccessMethod` impls with
-  a per-index ns derived from the table's (slot mechanism removed at
-  implementation — see ADR-0005 update note).
-- Macro count stays at two derive families (key, row/edge) plus existing
+  type; payload codec per ADR-0004 rules; per-index `KvIndex` impls with a
+  per-index slot in the table's own ns — counting family `0x4nnn`,
+  declaration-order counter (ADR-0016/ADR-0030).
+- Macro count stays at two derive families (key, document/edge) plus existing
   engine-agnostic traits; no assembly macro returns.
 - ADR-0004 remains authoritative for value byte layout; its macro-level claims
-  are superseded by this ADR. ADR-0005's ns-per-table discipline stands; its
-  slot mechanism and key-struct mounting are superseded.
+  are superseded by this ADR. ADR-0005's key-struct mounting is superseded
+  (indexes declare on the document); its item-local slot allocation stands,
+  in the counting-family form ADR-0016/ADR-0030 own.

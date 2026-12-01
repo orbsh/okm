@@ -2,9 +2,9 @@
 
 Date: 2026-09-13
 Status: Accepted. The trait is `VirtualStorage` (module `storage`; async twin
-`VirtualStorageAsync` on the slatedb path) — no alias layer to conceptualize
+`VirtualStorageAsync` in `okm-async`, ADR-0059) — no alias layer to conceptualize
 through. Backend struct names (`FjallStore`, `SlatedbStore`) are unchanged; the
-test backend is the `TestStore` engine matrix (slatedb-mem / fjall / redb). The
+test backend is the `TestStore` engine matrix (ephemeral / slatedb-mem / fjall / redb). The
 receiver is an engine-bearing host of the deployment — the Aura node itself,
 never a remote *execution* node (the probe); §7 records why.
 
@@ -32,15 +32,17 @@ protocol where the data is already encoded bytes.
 ### 1. The trait IS the boundary — VirtualStorage
 
 The storage trait (`VirtualStorage` —
-put/get/del/scan_suffix/batch/commit_batch) speaks only in encoded bytes.
-It IS the storage boundary point. Four backend shapes behind one trait:
+put/get/del/scan_suffix/scan_range/commit_batch; the audited full surface is
+ADR-0027's) speaks only in encoded bytes.
+It IS the storage boundary point. The backend shapes behind one trait:
 
-- `mock` — BTreeMap (tests)
-- `fjall` — local engine (feature)
-- `slatedb` — S3-backed engine (feature)
+- `EphemeralStore` — in-memory engine, always available (ADR-0072)
+- `fjall` / `redb` — local engines (features)
+- `slatedb` — S3-backed engine, async-born, in `okm-async` (a conformance
+  fixture, not a deployment backend — ADR-0073)
 - **remote** — ops travel over an existing channel; bytes in, bytes out
 
-Adding a backend = one more `impl VirtualStorage`. The trait gains no methods.
+Adding a backend = one more `impl VirtualStorage`.
 
 ### 2. The remote backend sends what is already encoded
 
@@ -90,7 +92,8 @@ No semantic parsing anywhere:
   ```text
   write frame: [op_count varint]
                per op: [tag+type nibble u8][key len LK][value len LV][key][value]
-      tag nibble: put / delete / get / scan (4 shapes, 2 bits, reserved 2)
+      tag nibble: put / delete / get / scan / scan-stream (5 shapes;
+      scan-stream is ADR-0021's paged scan)
       length encoding (LK and LV alike), first byte:
         00xxxxxx                              inline (≤63 bytes)
         01xxxxxx + 1 byte                     14-bit
@@ -117,14 +120,16 @@ point is Aura's remote-storage receiver, which serves byte streams to remote
 VirtualStorage backends and understands none of their content.
 
 Dynamic OKM does NOT cross this bridge: same-process Booths hold the engine
-directly; the dynamic codec is a schema-driven encoder/decoder generator
-built from `describe()`/`json_schema()` exports, used in-process.
-Capability ceiling, permanent: no reduce/subscribe on the dynamic side
-(fold/unfold are Rust compile-time logic; a dynamic rebuild would break
-exactly-once).
+directly; the dynamic codec is schema-driven, built from a `CollectionSchema`
+value (exported by the static side or authored as data), used in-process.
+The capability ceiling is scoped, not permanent (ADR-0022): bindings implement
+the function-shaped semantics — function indexes and reduce fold/unfold as
+host-language callables, under single-writer-per-group — and only subscribe
+stays excluded (event emission is a write-path broadcast with consumer-side
+protocol, not a per-document derivation).
 
-Engine choice is per-assembly-point and freely mixable: a local Table may
-bind a local engine, while another Table in the same process binds the
+Engine choice is per-assembly-point and freely mixable: a local Collection may
+bind a local engine, while another Collection in the same process binds the
 remote backend ("forwarding" — same semantics, engine chosen remote).
 There is no mixing conflict to guard: the receiver prefix is wrapping the
 receiver applies, not part of the sender's key shape, so local `[ns 2B]`
@@ -139,8 +144,10 @@ The receiver is declared, not hand-wired. An empty struct annotated with
 serves). The derive generates **no data methods** (no put/get/scan — there
 is no row type to encode) and exactly one execution method
 (`apply`): take frame → prepend declared prefix → plain engine
-execution → return the response frame (Some for get/scan, None for
-put/delete — the return value itself answers whether a reply exists).
+execution → return the response frame. Every well-formed frame answers
+exactly once — a write's answer is the empty ack; `None` only for a frame
+that does not decode, and a host refusal rides inside the answer as a
+`fault` (ADR-0021, ADR-0038).
 
 This pins three things at once: prefix source (declared, not scattered
 config), executor shape (macro-generated, not hand-assembled), and
@@ -250,8 +257,8 @@ alone does not turn an execution node into a storage host.
 
 ## Consequences
 
-- Krystallizer's storage config becomes four-way: mock / fjall / slatedb /
-  virtual(→Aura). OKM semantic layers (Table/index/reduce/events) unchanged.
+- Krystallizer's storage config becomes multi-way: ephemeral / fjall / redb /
+  slatedb / virtual(→Aura). OKM semantic layers (Collection/Graph/index/reduce/events) unchanged.
 - Aura gains a Storage Booth hosting `NestStorage` (with `#[ok_ns]`) executors: one declared
   instance per application (one declared prefix each), frames arrive from
   VirtualStorage backends or realm events; same-machine callers connect

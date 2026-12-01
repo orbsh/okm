@@ -5,9 +5,7 @@
 **Status:** Implemented——裸 `#[ok_subscribe]` 配 build.rs 派生的 event enum、单调
 批次 epoch、`okm-stream` 组合子；逐行的兜底订阅不是设计（见 PLAN 的订阅负载裁决）。
 词汇是 subscribe/订阅（`ChannelCell` → `SinkCell`，`CHANNEL_<ENUM>` → `SINK_<ENUM>`）；
-「触发器」不是机制——那一类叫「写路径边缘的旁路副作用」。**2026-11-10 更新：** §2 写明
-这一面的用途——观察者接口，消费者的反应保持为一块代码——尽力而为记为这种位置的代价，
-不是它的目的。
+「触发器」不是机制——那一类叫「写路径边缘的旁路副作用」。
 
 ## 背景
 
@@ -21,7 +19,7 @@ hook 的本质时浮现出一个泛化：fold/unfold 就是**对行事件流的�
 
 ### 1. aggregate → reduce（改名，语义不变）
 
-`#[ok_reduce]` / `ReduceLogic` / `ReduceCodec` / `reduce_get` / `scan_reduces`
+`#[ok_aggregate]` / `AggregateLogic` / `AggregateCodec` / `aggregate_get` / `scan_aggregates`
 更名为 `#[ok_reduce]` / `ReduceLogic` / `ReduceCodec` / `reduce_get` / `scan_reduces`。
 改名让名字对齐角色：reduce 是对行事件流的有状态、可逆归约（put 时 fold，delete 时
 unfold）。行为零变化；双层 trait 拆分（用户实现 Logic、derive 在其上实现 trait——
@@ -29,9 +27,9 @@ coherence 所迫）不变。
 
 ### 2. 单一事件源、两类消费者——这是承重边界
 
-写路径在既有 hook 瓶颈点（`Table::put`/`delete` 里的 `Row::__okm_apply_*` 调用位）发出
-**行事件**（表身份、key、op：put/delete、行 payload）。两类消费者挂在它上面，失败语义
-刻意不同：
+写路径在既有 hook 瓶颈点（Collection 写路径上的 `R::__okm_apply_reduces` 调用位，
+`okm-core/src/model/document.rs`）发出**行事件**（表身份、key、op：put/delete、行 payload）。
+两类消费者挂在它上面，失败语义刻意不同：
 
 - **内联消费者**（`#[ok_reduce]`）：写路径内的同步调用，与写入同序，每事件恰好
   一次。reduce 的可逆性契约（`unfold(fold(a,x)) = a`）只在恰好一次的前提下成立——丢
@@ -50,7 +48,7 @@ coherence 所迫）不变。
 
 ### 3. 订阅在核心（derive 生成），不在扩展 crate
 
-- `#[ok_subscribe]` 是 `DocumentEncode` 结构体的新属性；它只声明"该行的事件进入订阅"——每个
+- `#[ok_subscribe]` 是 `DocumentEncode` 结构体的属性；它只声明"该行的事件进入订阅"——每个
   注解的行类型得到一个统一格式的发送（注解点不挂 handler；处理归消费者，组合子是
   适配层）。
 - 某行类型存在 ≥1 个 subscribe 声明时，derive 生成**全局 sink 声明与消费端访问器**
@@ -61,12 +59,12 @@ coherence 所迫）不变。
 - 异步边界：生产端同步（`try_send`，微秒级，写路径不 spawn）；消费端是
   `tokio::sync::mpsc`（默认无界——丢失容忍就是声明了的语义；有界+策略留作后续选项）。
   **核心保持同步。** Fjall 的阻塞 hook 是调用方的嵌入关切（`spawn_blocking` 属于嵌入
-  侧，不属于 okm-core）；slatedb 的 async 藏在 `KvEngine` 之后；全核心 async 化什么都买不到，
-  却让每个 API 付出代价。
+  侧，不属于 okm-core）；slatedb 的 async 藏在 okm-async 的 `VirtualStorageAsync` 之后；
+  全核心 async 化什么都买不到，却让每个 API 付出代价。
 
 ### 4. okm-stream：订阅之上的 FRP 组合子（新 crate）
 
-新 workspace crate `okm-stream` 消费核心发出的 receiver，提供 Rx 风格组合子——
+workspace crate `okm-stream` 消费核心发出的 receiver，提供 Rx 风格组合子——
 map/filter/merge/scan——以及推模式的多表 fan-in（多表流 merge 进一个 reduce）。它
 **零存储职责**、不加原语；拉模式的多表 fan-in（scan + RMW，不经事件流）留在
 `okm-query`。命名：crate 以它做的事（流处理）命名，不以字节来源命名；总线在核心。

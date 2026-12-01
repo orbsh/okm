@@ -1,19 +1,16 @@
 # ADR-0040：编解码的解码半边中止，而不是返回 `Result`
 
-- **状态**：接受
-- **日期**：2026-10-24
-- **取代**：无。它限定 ADR-0037 / ADR-0038 / ADR-0039 的范围——那三篇给了面向存储的动词错误面，编解码一直被留在外面。
+- **状态**：接受（2026-10-24）。限定 ADR-0037（写动词）、ADR-0038（读动词）、ADR-0039（存储 trait）的范围——那三篇给了面向存储的动词错误面，编解码一直被留在外面。
 
 ## 背景
 
-ADR-0037 让读动词返回 `Result`（"存储答不上来就是一个 `Err`"），ADR-0038 把读故障挂到 scan 的 item 上，ADR-0039 对写动词做了同样的事。三篇都没碰**编解码**。它的解码半边签名上是不会失败的：
+ADR-0037 让写动词返回 `Result`，ADR-0038 让读动词返回 `Result`（读故障挂在 scan 的 item 上），ADR-0039 打开了存储 trait 的写动词。三篇都没碰**编解码**。它的解码半边签名上是不会失败的：
 
 ```text
 DocumentEncode::decode_payload(&[u8]) -> Self      （derive 生成，每个行类型一份）
 VectorElem::decode_le(&[u8])          -> Self
 Vector::decode_payload(&[u8])         -> Self
 ReduceCodec::decode_acc(&[u8])        -> Self
-EdgeKey::decode(&[u8])                -> Self
 rev_decode / offset_decode / varint_decode / dec_wire  -> Self
 ```
 
@@ -36,20 +33,18 @@ rev_decode / offset_decode / varint_decode / dec_wire  -> Self
 | `okm-core/src/model.rs` | 模块（`model` 及其子模块） | 编解码本体——同一构建的编码/解码配对 |
 | derive 生成的 `decode_payload` | 生成的函数 | 编解码本体，落到消费方的 crate 里 |
 | `okm-lake/src/bridge.rs` | 整个文件 | 导出侧：我们自己的字节、我们自己拼的列 |
-| `okm-lake/src/delta.rs` | 函数 | 日志编码器从它读到的文件重建批次 schema，形状不符是它自己的 bug，不是存储的条件 |
-| `SlatedbSync::open_mem` | 函数 | 构造，只跑一次：起不了 runtime/线程就没有存储 |
-| `TestStore::slatedb_mem` | 函数 | 测试替身的构造 |
+| `okm-lake/src/snapshot.rs` | 整个文件 | 快照导出/导入半边：与 bridge 同一条理由——我们自己的字节、我们自己拼的列 |
+| `SlatedbSync::open_mem`（`okm-async/src/slatedb_backend.rs`） | 函数 | 构造，只跑一次：起不了 runtime/线程就没有存储 |
+| slatedb 测试臂（`okm-async/src/test_engine.rs`） | 函数 | 测试替身的构造 |
+| `TestStore::fjall_tmp` / `redb_tmp`（`okm-core/src/testing.rs`） | 函数 | 测试替身的构造：开不了临时引擎的机器没有东西可测 |
+| `Nest::serve`、`Nest::apply`（`okm-core/src/engine/nest.rs`） | 函数 | `serve` 被调用两次；scan 帧丢了它的 begin |
 | `okm-vector/src/codec.rs` | 整个文件 | 存下来的 code 是本构建自己写的字节；`Codec`/`Prepared` 配不上、或 code 比它自己的 norm 前缀还短，说明这行来自别处，而编出来的距离会被直接折回图的边里 |
-| `Nest::serve`、`Nest::apply` | 函数 | `serve` 被调用两次；scan 帧丢了它的 begin |
 
-**5. 什么仍然是 `Result`。** 凡是字节来自外部、或存储可能答不上来的地方：存储动词（ADR-0037 / 0039）、scan item（ADR-0038），以及**导入**路径——由别的生产者写出的 Parquet 文件属于输入，所以列的实际 arrow 类型与声明不符时返回 `Err`（`column_as`，`tooling.rs`）；变体元数据帧改用 `first_chunk` 读取，不再是"先查长度再 expect"。判据是字节的来源，不是调用的方向。动态侧几乎整片都属于这一类——它的
-schema 是以数据形式来的（走 JSON 往返）、字段名是运行时才出现的——所以冷字段没有 tag、
-字段 id 用尽宽度、写到引擎被拒，在那一边都是 `Err`，不是中止。
+**5. 什么仍然是 `Result`。** 凡是字节来自外部、输入是调用方自己的数据、或存储可能答不上来的地方：存储动词（ADR-0037 / 0039）、scan item（ADR-0038），以及**导入**路径——由别的生产者写出的 Parquet 文件属于输入，所以列的实际 arrow 类型与声明不符时返回 `Err`（`column_as`，`okm-lake/src/snapshot.rs`）；变体元数据帧改用 `first_chunk` 读取，不再是"先查长度再 expect"。判据是字节的来源，不是调用的方向。动态侧几乎整片都属于这一类——它的 schema 是以数据形式来的（走 JSON 往返）、字段名是运行时才出现的——所以冷字段没有 tag、字段 id 用尽宽度、写到引擎被拒，在那一边都是 `Err`，不是中止。
 
 ## 边界：什么时候 panic 仍然是对的
 
-本 ADR 只是下面这条规则的一个实例，规则不是「绝不 panic」，而是**「调用方对失败
-做不了事的场合不 panic」**；`Result` 留给能对失败作出反应的那部分：
+本 ADR 只是下面这条规则的一个实例，规则不是「绝不 panic」，而是**「调用方能对失败做事的场合不 panic」**；`Result` 留给能对失败作出反应的那部分：
 
 - **本来就要停的程序，`Result` 换不来任何东西。** 一次性运行——CLI 一次调用、
   迁移、批处理——编译期的过程宏、测试：它们本来就会停，panic 只是更早地停，还带
@@ -74,15 +69,14 @@ worker——把失败变成静默的错误数据（ADR-0038 的「`None` 即不�
 
 - **门禁写在 manifest 里，不写在评审者的习惯里**：`Cargo.toml` 拒绝
   `unwrap_used`、`expect_used`、`panic`、`unwrap_in_result`、`panic_in_result_fn`，
-  九个成员全部继承，测试目标按 crate 单独放行。全 workspace 的
-  `cargo clippy --all-targets` 干净；门禁也验过会咬人——临时插一处 `unwrap` 就会失败。
-
-- **`CodecError` 标了 `#[non_exhaustive]`**：动态侧之所以答错误而不中止，正是因为 schema 是调用方的数据，它的失败面会随着更多这类数据被校验而继续长。新变体不能打穿调用方，这就是该属性买到的东西——匹配它多写一个 `_ =>` 臂，而 `ColdFieldWithoutTag` 落地时谁都没被碰到。
-- **过程宏的中止本身是一条带位置的报错，所以值得把签名加宽。** `okm-derive` 原本要挂 crate 级 allow，理由是"没人能对一条被拒绝的声明做事"；漏掉的是：编译器**会显示**这条中止，而 `panic!` 把它显示在最糟的位置（derive 上的 "proc macro panicked"，消息缩在 help 行里），`syn::Error` → `compile_error!` 则显示在出错的那个 token 上。为这一点改了 116 处：每条解析/校验路径返回 `syn::Result`，五个入口用 `to_compile_error()` 渲染。仍有 35 处中止在 `quote!` 里——那不是宏的中止，是解码器的中止，发射进消费方的 crate。16 处内部不变量留在十一个窄 allow 后面，各带理由。
+  全部十三个 workspace 成员继承，测试目标按 crate 单独放行。全 workspace 的
+  `cargo clippy --all-targets` 干净；门禁会咬人——临时插一处 `unwrap` 就会失败。
+- **`CodecError` 标了 `#[non_exhaustive]`**：动态侧之所以答错误而不中止，正是因为 schema 是调用方的数据，它的失败面会随着更多这类数据被校验而继续长。新变体不能打穿调用方，这就是该属性买到的东西——匹配它多写一个 `_ =>` 臂。
+- **过程宏的中止本身是一条带位置的报错，所以加宽值得。** 编译器**会显示**这条中止，而 `panic!` 把它显示在最糟的位置（derive 上的 "proc macro panicked"，消息缩在 help 行里），`syn::Error` → `compile_error!` 则显示在出错的那个 token 上。所以 `okm-derive` 的每条解析/校验路径返回 `syn::Result`，每个入口用 `to_compile_error()` 渲染。`quote!` 里的中止不是宏的中止——是解码器的中止，发射进消费方的 crate；内部不变量留在带理由的窄 allow 后面。
 - **`okm-core/build.rs` 保留 crate 级 allow。** 构建脚本读不到输入、或写不出输出时，没有调用方可告知，也没有可退的输出；与诊断不同，那条中止不是给人看的消息。
-- **持有外来字节的存储，现在会让读者中止。** 这是接受的代价。也正因如此，协议 rev 校验属于缝的位置：边界应当在编解码被迫面对之前就拒绝外来 rev。
+- **持有外来字节的存储会让读者中止。** 这是接受的代价。也正因如此，协议 rev 校验属于缝的位置：边界应当在编解码被迫面对之前就拒绝外来 rev。
 - **"检测损坏字节"不是一个功能。** 若某个存储必须扛住外来字节，修法在边界（rev 校验、显式的完整性报告），永远不在解码器里。
-- **上面的 allow 清单就是"允许 panic 的地方"的登记表。** 增加第四处需要修改本篇——这条约束让门禁不会因为习惯而放宽。
+- **上面的 allow 清单就是"允许 panic 的地方"的登记表。** 登记表之外的任何一处都需要修改本篇——这条约束让门禁不会因为习惯而放宽。
 
 ## 否决的备选
 

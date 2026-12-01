@@ -32,15 +32,15 @@ slot u16 = [segment 4 bit][counter 12 bit]      (counting families)
 0x6nnn  lead face               counter = declaration order
 ```
 
-(These are the numbers of the current band; ADR-0030 kept the two-byte counting
-family and ADR-0033 widened the fixed-face band. Segment dispatch — `slot >> 12`
+(These are the numbers of the current band; ADR-0030 owns the two-byte counting
+family and the fixed-face band. Segment dispatch — `slot >> 12`
 — is exactly the decision this ADR records, and it is unchanged.)
 
 ADR-0030 owns the full assignment and the fixed-face table. A fixed face is not
 a slot with a counter: it is one byte, `0x00–0x1F`, its own number and no
 segment — primary `0x00`, the dynamic segment `0x01`, both vocabularies
 `0x02–0x05`, the graph's faces and the cluster band `0x06–0x0F`, the handle
-registry `0x10`/`0x11`,
+registry `0x10`/`0x11`, the node-cluster faces `0x12`/`0x13`,
 the Extension `0x1E`, the table meta `0x1F`.
 
 - **Segment extraction is structural**: `slot >> 12` on a counting family. A

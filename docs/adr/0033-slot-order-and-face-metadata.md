@@ -50,8 +50,9 @@ reads never use for face traversal (the one `None` in the tree is
 `NestStorage`'s host-key scan over its own prefix space).
 
 **2. Suffix length is the separator, and its cost is one comparison.**
-A face's real entries are either exactly `N` bytes (a vocabulary id face) or at
-least one byte (a graph face's `edge_id` tail); the metadata entry is zero bytes.
+A face's real entries are either exactly `N` bytes (a vocabulary id face) or a
+fixed-width tuple (a graph face's `[src_h 8][pred 2][dst_h 8]` tail); the metadata
+entry is zero bytes.
 The reader separates them by length, which is one integer compare against an
 in-memory length: no value read, no allocation, no per-byte walk, and at most one
 skipped entry per face. It shows up in three shapes:
@@ -73,8 +74,7 @@ engine cost that is key comparison plus value copy.
 **3. A face's metadata stays on that face.** The two ways of separating it were
 both rejected:
 
-- *Its own family* — a cursor family of its own (tried and reverted on
-  2026-10-20). It spends one family number on one value per vocabulary, pushes
+- *Its own family* — a cursor family of its own. It spends one family number on one value per vocabulary, pushes
   every family above it up by one, and turns a face's watermark into a numbered
   instance: the thing describes one face, yet it lives as a peer of families.
 - *Its own keyspace or prefix region* — the cursor stops being covered by the
@@ -92,9 +92,12 @@ would:
 - make the ns offset non-constant — the slot is one or two bytes, so every
   reader would have to decode the slot width before it can find the collection's
   identity;
-- displace the `0xFF` partition escape from the first byte. That escape is legal
-  precisely because a legal ns never starts with `0xFF` (the ns vocabulary is
-  `0x00–0xFE`); slot values `0x00–0x5F` would sit where it lives;
+- displace the `0xFF` partition escape from the first byte. That escape rests on
+  the ns vocabulary being constrained: a table's ns identity is below `0x8000`,
+  because the high bit of the first ns byte is reserved for the layout generation
+  (ADR-0075) — the stored address ORs the generation parity into that bit, so a
+  stored header's first byte can reach `0xFF`. Slot values `0x00–0x5F` would sit
+  where the escape lives;
 - stop a collection from being one contiguous region. Today "everything belonging
   to this collection" is the prefix `[part][ns]`; slot-first splits it into one
   region per face, so every whole-collection operation becomes an N-face loop or
