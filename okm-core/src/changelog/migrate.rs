@@ -230,7 +230,7 @@ fn compare_generations<S: VirtualStorage>(
                 }
             }
         }
-        new_fields.extend(to.keys().filter(|k| !from.contains_key(*k)).cloned());
+        new_fields.extend(to.keys().filter(|k| !from.contains_key(k)).cloned());
         rows += 1;
     }
 

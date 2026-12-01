@@ -53,7 +53,6 @@ const NS: u16 = 0x0190; // 400 — the same ns the byte-equality suite uses
 /// The graph's ADDRESS: its ns bytes with the layout generation's parity in the high bit
 /// (ADR-0075 §2). Every raw-byte check here asks for the header this way, so a generation bump
 /// moves the address and the check moves with it.
-
 fn ns_bytes() -> [u8; 2] {
     let prefix = <WorksAt as okm_core::Document>::NS_PREFIX;
     [prefix[0], prefix[1]]
