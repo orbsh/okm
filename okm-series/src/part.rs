@@ -573,7 +573,7 @@ fn last_ts_of(raw: &[u8], first_ts: u64) -> Result<Option<u64>, Error> {
     while pos < raw.len() {
         let (delta, _) = get_record(raw, &mut pos).ok_or(Error::BadFrame("record"))?;
         if !first {
-            ts += delta;
+            ts = ts.saturating_add(delta);
         }
         last = Some(ts);
         first = false;

@@ -91,6 +91,11 @@ pub fn get_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
         if shift >= 64 {
             return None;
         }
+        // At shift 63 (the tenth byte) only one payload bit fits; a larger one is an
+        // overlong form whose high bits would be silently dropped.
+        if shift == 63 && (byte & 0x7f) > 1 {
+            return None;
+        }
         value |= u64::from(byte & 0x7f) << shift;
         if byte & 0x80 == 0 {
             return Some(value);
