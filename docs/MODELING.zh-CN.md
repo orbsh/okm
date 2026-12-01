@@ -942,7 +942,7 @@ graph.incorporate(Fragment::new([Decl::Node(G::Nodes::User, key)]));
 
 ### 声明是数据时，同一批簇
 
-动态形态——`okm_core::model::dynamic_collection` 连同它的兄弟 `dynamic_cluster`、`dynamic_graph`、`dynamic_plan`——是「没有 Rust 声明类型」的存储用的那一形态：schema 以数据形式到达（`CollectionSchema`），端点是 `NodeRef`，载荷一律是 `Dict`。它带着**相同**的簇面——簇行（值以 `[parent_id u64 BE][载荷]` 开头）、边成员面（以边存下来的行做键）、节点成员面（以句柄做键）、派生子簇索引与两张镜像——因为键由同一批函数拼出，词汇也是同一套：一个簇仍然由 `(kind, hyper_id)` 命名。变的只是这一形态一贯变的那部分：没有 `#[ok_nodes]` 成员集要校验，没有声明类型，也没有节点声明——这一形态下节点就是端点或声明的成员，此外什么都不是，一个 `NodeRef`（ns + 裸键字节）就是它的全部地址。
+动态形态——`okm_core::model::dynamic_collection` 连同它的兄弟 `dynamic_cluster`、`dynamic_graph`、`dynamic_plan`——是「没有 Rust 声明类型」的存储用的那一形态：schema 以数据形式到达（`CollectionSchema`），端点是 `NodeRef`，载荷一律是 `Dict`。它带着**相同**的簇面——簇行（值以 `[parent_id u64 BE][载荷]` 开头）、边成员面（以边存下来的行做键）、节点成员面（以句柄做键）、派生子簇索引与两张镜像——因为键由同一批函数拼出，词汇也是同一套：一个簇仍然由 `(kind, cluster_id)` 命名。变的只是这一形态一贯变的那部分：没有 `#[ok_nodes]` 成员集要校验，没有声明类型，也没有节点声明——这一形态下节点就是端点或声明的成员，此外什么都不是，一个 `NodeRef`（ns + 裸键字节）就是它的全部地址。
 
 ```rust
 let mut fragment = okm_core::model::dynamic_cluster::DynFragment::new([
@@ -1410,7 +1410,7 @@ join 是**两个正交操作的复合原语**：匹配（哪些元组相关—�
 
 okm 把它显式拆开：**第一步是纯集合代数**（键集的交/差/并——merge 是 O(n+m)，gallop 求交每次追赶 O(log gap)——只碰索引条目，不取值），**第二步是纯按主键批量回表**（没有匹配逻辑）。这正是列存数据库的 late materialization 思路（C-Store / Vertica 验证过的价值）：选择率高时省掉大量无用回表，选择率低时第二步只读很少的行。
 
-簇（超边）的每一种运算都落在第一步，回表永远是同一个原语：
+簇的每一种运算都落在第一步，回表永远是同一个原语：
 
 ```
 取簇成员            {边元组}                → 回表

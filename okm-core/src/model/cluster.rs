@@ -25,14 +25,14 @@
 //! cluster id rather than overwriting one. `0x0E` and `0x0F` are derived and
 //! rebuildable — `0x0E` from `parent_id` in the cluster rows, `0x0F` from the
 //! member rows themselves — so a miss on either is a freshness problem, never a
-//! correctness one ([`Hyperedges::rebuild_derived`] is the repair verb).
+//! correctness one ([`Clusters::rebuild_derived`] is the repair verb).
 //!
 //! `0x0F` is the same fact as `0x0D` read the other way: `0x0D` is
 //! `[kind][cluster][edge]` ("who is in this cluster"), `0x0F` is
 //! `[edge][kind][cluster]` ("which clusters is this edge in"). It exists
 //! because a **traversal is ordered by the tuple** and so is this face — the
 //! edge leads, so both are in the same order and intersectable by key
-//! (`intersect_seek` over `Graph::out` and `Hyperedges::members`), which is what
+//! (`intersect_seek` over `Graph::out` and `Clusters::members`), which is what
 //! makes "the member edges of C that these nodes point at" one alignment instead
 //! of a hash set. Writing it costs one more entry per member row, in the same
 //! batch, on every add, remove and retract.
@@ -462,11 +462,11 @@ fn push_u64(buf: &mut Vec<u8>, value: u64) {
     buf.extend_from_slice(&value.to_be_bytes());
 }
 
-/// The cluster row — `[ns][CLUSTER_SLOT][kind][hyper_id]`, one key shorter than its
+/// The cluster row — `[ns][CLUSTER_SLOT][kind][cluster_id]`, one key shorter than its
 /// members.
 /// Intern a kind LABEL on the write path: the free-function twin of
-/// [`Hyperedges::kind_id`], because a fragment plans against a store rather than
-/// against a `&mut Hyperedges`. The vocabulary row lands in the batch that writes
+/// [`Clusters::kind_id`], because a fragment plans against a store rather than
+/// against a `&mut Clusters`. The vocabulary row lands in the batch that writes
 /// the cluster, so a declaration and its kind cannot drift apart.
 pub fn intern_kind<S: VirtualStorage + ?Sized>(
     store: &S,
@@ -531,7 +531,7 @@ pub fn children_prefix(ns: &[u8; 2], kind: Kind, parent: u64) -> Vec<u8> {
 /// way round.
 ///
 /// The row first: the face is ordered by edge, so it aligns with a traversal
-/// stream. `(kind, hyper_id)` after it, so the triple is one exact key.
+/// stream. `(kind, cluster_id)` after it, so the triple is one exact key.
 pub fn edge_cluster_key(ns: &[u8; 2], row: &HandleKey, cluster: ClusterRef) -> Vec<u8> {
     let mut key = edge_clusters_prefix(ns, row);
     cluster.kind.write(&mut key);
@@ -774,7 +774,7 @@ fn read_cluster<S: VirtualStorage + ?Sized>(
     Ok(state)
 }
 
-/// The next cluster id no row holds, for one kind: the highest `hyper_id` under
+/// The next cluster id no row holds, for one kind: the highest `cluster_id` under
 /// `[ns][0x0A][kind]` plus one. Ids start at **1**: `0` is the head's reserved
 /// "no parent" value (ADR-0066 §4), so a cluster that could never be a parent
 /// would be the one thing the numbering must not hand out.
@@ -796,7 +796,7 @@ fn next_free_cluster<S: VirtualStorage + ?Sized>(
 ///
 /// Every verb is one prefix scan or one point read; nothing here counts a face
 /// to learn a number the cluster row already states.
-pub struct Hyperedges<S> {
+pub struct Clusters<S> {
     store: S,
     ns: [u8; 2],
     /// The graph's width table: a member row holds an edge tuple, and a tuple is
@@ -804,7 +804,7 @@ pub struct Hyperedges<S> {
     members: Members,
 }
 
-impl<S: VirtualStorage> Hyperedges<S> {
+impl<S: VirtualStorage> Clusters<S> {
     /// A cluster reader over one ns, with the graph's member widths.
     pub fn new(store: S, ns: u16, members: Members) -> Self {
         Self {
@@ -1106,7 +1106,7 @@ impl<S: VirtualStorage> Hyperedges<S> {
         {
             let (key, _) = item?;
             let suffix = &key[prefix.len()..];
-            // `[kind][hyper_id]` then the fixed-width row identity.
+            // `[kind][cluster_id]` then the fixed-width row identity.
             if suffix.len() != CLUSTER_KIND_WIDTH + U64_WIDTH + HandleKey::WIDTH {
                 continue;
             }
@@ -1248,7 +1248,7 @@ impl ClusterSubject for &NodeRef {
 /// One subject, two shapes — and the shape is a field, not a second type:
 ///
 /// - **an edge** (`EdgeKey`): one prefix scan of `[ns][0x0D][src][pred][dst]`,
-///   whose suffixes are `[kind][hyper_id]`. One entry per cluster the edge is
+///   whose suffixes are `[kind][cluster_id]`. One entry per cluster the edge is
 ///   in.
 /// - **a node** (`NodeRef`): its incident edges (`0x06` then `0x07`, the same
 ///   [`EdgeStream`] a traversal walks) `flat_map`ed through the edge form —
@@ -1270,25 +1270,25 @@ impl ClusterSubject for &NodeRef {
 /// A hub is therefore cheap for the question a node cluster answers and
 /// expensive only for the question an edge cluster answers. A caller that needs
 /// one cluster's members the other way round takes
-/// [`members`](Hyperedges::members) or [`nodes`](Hyperedges::nodes) — those
+/// [`members`](Clusters::members) or [`nodes`](Clusters::nodes) — those
 /// faces are keyed by cluster, and each is one scan.
 ///
 /// Duplicates: only ADJACENT ones collapse. Within one edge there are none (the
 /// key is unique), and across edges the same cluster repeats only when two
 /// incident edges are in it — which is not necessarily adjacent, because the
-/// entries are ordered by edge id, not by `(kind, hyper_id)`. A caller that
+/// entries are ordered by edge id, not by `(kind, cluster_id)`. A caller that
 /// needs a set collects into one; the stream deliberately does not, because the
 /// set would have to be held for the whole walk and the walk is the point.
 ///
 /// Derived, not truth: an entry here is a copy of a `0x0B` row, so a missing one
-/// is a stale index (repair with [`Hyperedges::rebuild_derived`]) and never a
+/// is a stale index (repair with [`Clusters::rebuild_derived`]) and never a
 /// wrong answer about what the graph holds.
 pub struct ClusterStream<'a, S> {
     store: &'a S,
     ns: [u8; 2],
-    /// The cursor over the CURRENT key space: one edge's `[kind][hyper_id]` run.
+    /// The cursor over the CURRENT key space: one edge's `[kind][cluster_id]` run.
     scan: Option<ScanIter>,
-    /// Bytes of key before the `[kind][hyper_id]` pair.
+    /// Bytes of key before the `[kind][cluster_id]` pair.
     suffix_at: usize,
     /// The entry on top: its raw key (the [`Seekable`] position) and the cluster
     /// it names.
@@ -1399,7 +1399,7 @@ impl<'a, S: VirtualStorage> ClusterStream<'a, S> {
         self.inn.as_mut()?.next()
     }
 
-    /// One entry's cluster: `[kind][hyper_id]` after the scanned prefix, nothing
+    /// One entry's cluster: `[kind][cluster_id]` after the scanned prefix, nothing
     /// else. A suffix of another width is not this face's and is skipped.
     fn decode(&self, key: &[u8]) -> Option<ClusterRef> {
         let suffix = key.get(self.suffix_at..)?;
@@ -1583,8 +1583,8 @@ fn member_of_in<S: VirtualStorage + ?Sized>(
     Ok(store.get(&edge_cluster_key(ns, row, cluster))?.is_some())
 }
 
-impl<S: VirtualStorage> Hyperedges<S> {
-    /// The clusters one edge belongs to, in `(kind, hyper_id)` order — the
+impl<S: VirtualStorage> Clusters<S> {
+    /// The clusters one edge belongs to, in `(kind, cluster_id)` order — the
     /// derived face read by its leading segment.
     pub fn edge_sets_of(&self, edge: &EdgeKey) -> ClusterStream<'_, S> {
         ClusterStream::of_edge(&self.store, self.ns, row_of_key(&self.store, self.ns, edge))
@@ -2944,7 +2944,7 @@ impl<S: VirtualStorage, G: GraphEncode + Default> Graph<S, G> {
         selection: super::graph::Selection,
         kind: &str,
         payload: Dict,
-    ) -> Result<super::hyper::NodeSet> {
+    ) -> Result<super::cluster::NodeSet> {
         let members = self.resolve_selection(selection)?;
         let mut fragment: Fragment<G> = Fragment::new([]);
         fragment.cluster(Cluster::nodes(kind, payload, members));
@@ -3066,7 +3066,7 @@ mod tests {
         // ref-and-pkey tuple: a member table's key width never reaches this
         // face, so its width is the same eighteen bytes in every graph.
         let row = HandleKey::new(Handle::new(1), 3, Handle::new(2));
-        let head = 3 + CLUSTER_KIND_WIDTH + U64_WIDTH; // ns, slot, kind, hyper_id
+        let head = 3 + CLUSTER_KIND_WIDTH + U64_WIDTH; // ns, slot, kind, cluster_id
         assert_eq!(cluster_key(&ns, COMMUNITY, 7).len(), head);
         assert_eq!(HandleKey::WIDTH, 2 * HANDLE_WIDTH + CLUSTER_KIND_WIDTH);
         assert_eq!(

@@ -1,5 +1,5 @@
 //! Clusters on the dynamic form (ADR-0066 + ADR-0068), the counterpart of core's
-//! `model::hyper` — same faces, same key shapes, same rules, `Dict` payloads
+//! `model::cluster` — same faces, same key shapes, same rules, `Dict` payloads
 //! everywhere.
 //!
 //! The face numbers and widths come from `crate::model::layout` — one table
@@ -55,16 +55,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::graph::{
-    EdgeKey, Handle, HandleKey, NodeRef, in_prefix, out_prefix, parse_predicate_far,
-};
-use crate::model::handles::{HANDLE_WIDTH, Handles};
-use crate::model::hyper::{
+use crate::model::cluster::{
     CHILD_INDEX_SLOT, CLUSTER_SLOT, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT, NODE_CLUSTER_SLOT,
     NODE_MEMBER_SLOT, child_key, children_prefix, cluster_key, cluster_value, clusters_prefix,
     edge_cluster_key, edge_clusters_prefix, edge_member_key, members_prefix, node_cluster_key,
     node_clusters_prefix, node_member_key, node_members_prefix,
 };
+use crate::model::graph::{
+    EdgeKey, Handle, HandleKey, NodeRef, in_prefix, out_prefix, parse_predicate_far,
+};
+use crate::model::handles::{HANDLE_WIDTH, Handles};
 use crate::model::index::U64_WIDTH;
 use crate::model::layout::{CLUSTER_KIND_WIDTH, ClusterKindId};
 use crate::model::obj_vocab::{CLUSTER_KIND, FIELD_VOCAB, Faces, FieldNameId, Names, Vocabulary};
@@ -121,10 +121,10 @@ type Removal = (
 
 /// The cluster vocabulary, re-exported so a consumer of this crate names one
 /// package: `kind` is the same one-byte closed vocabulary the static form uses
-/// (`COMMUNITY` / `EVENT` / `SUBGRAPH` / `SCOPE`), `hyper_id` the same run-time
+/// (`COMMUNITY` / `EVENT` / `SUBGRAPH` / `SCOPE`), `cluster_id` the same run-time
 /// allocated id, and `MEMBER_COUNT` the same reserved payload name the write
 /// path stamps last.
-pub use crate::model::hyper::{
+pub use crate::model::cluster::{
     Cluster, ClusterRef, ClusterRow, DerivedReport, EdgeSet, Kind, MEMBER_COUNT, MemberEdges,
     NODE_COUNT, NodeSet, ReplaceReport, RetractReport, WriteReport,
 };
@@ -401,7 +401,7 @@ fn read_cluster<S: VirtualStorage + ?Sized>(
     Ok(state)
 }
 
-/// The next cluster id no row holds, for one kind: the highest `hyper_id` under
+/// The next cluster id no row holds, for one kind: the highest `cluster_id` under
 /// `[ns][0x0A][kind]` plus one. Ids start at **1**: `0` is the head's reserved
 /// "no parent" value, so a cluster that could never be a parent would be the
 /// one thing the numbering must not hand out.
@@ -621,7 +621,7 @@ impl<S: VirtualStorage> DynGraph<S> {
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .filter_map(|(suffix, _)| {
-                    // `[kind][hyper_id]` — anything else is a foreign entry.
+                    // `[kind][cluster_id]` — anything else is a foreign entry.
                     if suffix.len() != CLUSTER_KIND_WIDTH + U64_WIDTH {
                         return None;
                     }
@@ -753,7 +753,7 @@ impl<S: VirtualStorage> DynGraph<S> {
         for item in store.scan_range(&prefix, end.as_deref()) {
             let (key, _) = item.map_err(|e| e.to_string())?;
             let suffix = &key[prefix.len()..];
-            // `[kind][hyper_id]` then the fixed-width row identity.
+            // `[kind][cluster_id]` then the fixed-width row identity.
             if suffix.len() != CLUSTER_KIND_WIDTH + U64_WIDTH + HandleKey::WIDTH {
                 continue;
             }
@@ -1230,7 +1230,7 @@ impl DynFragment {
         for (cluster, kind) in self.clusters.iter().zip(&declared_kinds) {
             match cluster.id {
                 Some(0) => {
-                    return Err("hyper_id 0 is reserved: it is the head's \"no parent\"".into());
+                    return Err("cluster_id 0 is reserved: it is the head's \"no parent\"".into());
                 }
                 Some(id) => {
                     let slot = next_id.entry(kind.0).or_insert(1);
@@ -1349,7 +1349,7 @@ impl DynFragment {
                 // An op named a cluster that is not there and this batch does
                 // not create it: there is nothing to move members in or out of.
                 return Err(format!(
-                    "cluster (kind {kind}, hyper_id {id}) is not there, and this batch does not create it"
+                    "cluster (kind {kind}, cluster_id {id}) is not there, and this batch does not create it"
                 ));
             }
             // `add` wins over `remove` for the same edge: this write's claim is

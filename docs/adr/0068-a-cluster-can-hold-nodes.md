@@ -16,10 +16,10 @@ A set of entities is also not a worse spelling of a set of edges. Community dete
 **1. Two member faces, one cluster identity, one kind vocabulary.**
 
 ```text
-0x0D  edge member       [ns][kind][hyper_id][src_h][pred][dst_h]  → empty (authority)
-0x12  node member       [ns][kind][hyper_id][handle]              → empty (authority)
-0x0F  edge → cluster    [ns][src_h][pred][dst_h][kind][hyper_id]  → empty (derived from 0x0D)
-0x13  node → cluster    [ns][handle][kind][hyper_id]              → empty (derived from 0x12)
+0x0D  edge member       [ns][kind][cluster_id][src_h][pred][dst_h]  → empty (authority)
+0x12  node member       [ns][kind][cluster_id][handle]              → empty (authority)
+0x0F  edge → cluster    [ns][src_h][pred][dst_h][kind][cluster_id]  → empty (derived from 0x0D)
+0x13  node → cluster    [ns][handle][kind][cluster_id]              → empty (derived from 0x12)
 ```
 
 The face numbers are the layout module's; the module is the only place they are written down.

@@ -35,9 +35,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use okm_core::engine::storage::{ExternalScan, ScanIter};
 use okm_core::error::Result as CoreResult;
+use okm_core::model::cluster::intern_kind;
 use okm_core::model::dynamic_cluster::{Cluster, Decl, DynFragment, Kind};
 use okm_core::model::dynamic_graph::{DynEdge, DynGraph};
-use okm_core::model::hyper::intern_kind;
 use okm_core::schema::CollectionSchema;
 use okm_core::testing::TestStore;
 use okm_core::{
@@ -149,21 +149,21 @@ fn graph(store: &TestStore) -> DynGraph<TestStore> {
 
 // ---- the layout, spelled out by hand ----
 
-/// `[ns 2B][slot][kind][hyper_id][tail…]` — the face address the ADR states.
-fn row_key(kind: Kind, slot: u8, hyper_id: u64, tail: &[u8]) -> Vec<u8> {
+/// `[ns 2B][slot][kind][cluster_id][tail…]` — the face address the ADR states.
+fn row_key(kind: Kind, slot: u8, cluster_id: u64, tail: &[u8]) -> Vec<u8> {
     let mut k = Vec::with_capacity(3 + 1 + 8 + tail.len());
     k.extend_from_slice(&ns_bytes());
     k.push(slot);
     k.extend_from_slice(&kind.0.to_be_bytes());
-    k.extend_from_slice(&hyper_id.to_be_bytes());
+    k.extend_from_slice(&cluster_id.to_be_bytes());
     k.extend_from_slice(tail);
     k
 }
 
-/// The cluster row's key: `[ns][0x0A][kind][hyper_id]`, one segment shorter
+/// The cluster row's key: `[ns][0x0A][kind][cluster_id]`, one segment shorter
 /// than its members'.
-fn cluster_face(kind: Kind, hyper_id: u64, tail: &[u8]) -> Vec<u8> {
-    row_key(kind, 0x0C, hyper_id, tail)
+fn cluster_face(kind: Kind, cluster_id: u64, tail: &[u8]) -> Vec<u8> {
+    row_key(kind, 0x0C, cluster_id, tail)
 }
 
 /// The stored row identity of a caller's tuple — the registry read twice, which
@@ -183,16 +183,16 @@ fn row_of(store: &TestStore, edge: &EdgeKey) -> HandleKey {
     HandleKey::new(src, edge.predicate, dst)
 }
 
-/// `[ns 2B][0x0F][src_h][pred][dst_h][kind][hyper_id]` — the derived reverse
+/// `[ns 2B][0x0F][src_h][pred][dst_h][kind][cluster_id]` — the derived reverse
 /// index, keyed by the edge's stored handle row (eighteen bytes, whatever width
 /// the node tables' keys are).
-fn edge_cluster_face(row: &HandleKey, kind: Kind, hyper_id: u64) -> Vec<u8> {
+fn edge_cluster_face(row: &HandleKey, kind: Kind, cluster_id: u64) -> Vec<u8> {
     let mut k = Vec::with_capacity(3 + HandleKey::WIDTH + 1 + 8);
     k.extend_from_slice(&ns_bytes());
     k.push(0x0F);
     row.write(&mut k);
     k.extend_from_slice(&kind.id().to_be_bytes());
-    k.extend_from_slice(&hyper_id.to_be_bytes());
+    k.extend_from_slice(&cluster_id.to_be_bytes());
     k
 }
 

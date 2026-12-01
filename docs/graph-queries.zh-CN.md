@@ -172,8 +172,8 @@ walk 成为热路径时，把边 collection 的热谓词提升为声明的 `#[ok
 
 ```rust
 // 词是调用方的，号是集合的。intern 本身就是一次写，所以和读一样走同一个句柄。
-let mut hy = Hyperedges::of::<Employment>(&store);
-let community_kind = hy.kind_id("community")?;   // 首次出现领走下一个号
+let mut clusters = Clusters::of::<Employment>(&store);
+let community_kind = clusters.kind_id("community")?;   // 首次出现领走下一个号
 
 let mut fragment = Fragment::<Employment>::new([]);   // 边早就存在；这次运行不写任何断言
 let mut meta = Dict::new();
@@ -184,7 +184,7 @@ fragment.cluster(Cluster::nodes("community", meta, community.nodes.clone()));
 let report = graph.incorporate(fragment)?;   // report.edge_sets / report.node_sets = 这次运行分配的两类组
 ```
 
-因为重算是写一个**新的**簇号、而不是覆盖旧的，多次运行可以共存——换个算法、换个参数、上周的答案——并且可比：`hy.node_sets(community_kind)` 枚举它们，`lookup` 取回载荷，按 `payload["algorithm"]` 过滤就选中某次运行。比较本身是在成员面上做集合比较，而两张面说的是图本来就在说的同一套句柄行。
+因为重算是写一个**新的**簇号、而不是覆盖旧的，多次运行可以共存——换个算法、换个参数、上周的答案——并且可比：`clusters.node_sets(community_kind)` 枚举它们，`lookup` 取回载荷，按 `payload["algorithm"]` 过滤就选中某次运行。比较本身是在成员面上做集合比较，而两张面说的是图本来就在说的同一套句柄行。
 
 **查询侧：召回 100 个节点，然后数。** 应用从向量面召回一页——100 个 `NodeRef`，按相关度排序。它们的社区来自每个节点一次 `node_sets_of`：一次节点 → 簇面的扫描，加上——对于成员是边的那些簇——每条关联边一次 run。所以代价是这一页加上它涉及的边，与图的规模无关；而只要运行写的是顶点，枢纽就不再付它的度。
 
@@ -214,10 +214,10 @@ let top: Vec<ClusterRef> = ranked.iter().take(3).map(|(_, c)| *c).collect();
 **展开成整个社区。** 如果结果要的是社区本身、而不是被采样的节点，每个入选簇就是一次成员面的前缀扫描——`node_members` 答顶点，`edge_members` 答边——整个答案共用一次登记册批量解析：
 
 ```rust
-let hyperedges = Hyperedges::of::<Employment>(&store);
+let clusters = Clusters::of::<Employment>(&store);
 let communities: Vec<Vec<NodeRef>> = top
     .iter()
-    .map(|cluster| hyperedges.nodes(*cluster))
+    .map(|cluster| clusters.nodes(*cluster))
     .collect::<Result<_, _>>()?;
 ```
 

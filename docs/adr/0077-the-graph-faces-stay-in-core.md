@@ -1,12 +1,12 @@
 # ADR-0077: The graph faces stay in core, because the boundary is worth 3 KB
 
-**Status**: decided 2026-11-21. No code follows except one repair of where two modules read the slot band from: the plan and the change log asked `model::hyper`, which only re-exports the band that `model::layout` defines, and now ask `model::layout`. No PLAN phase — there is nothing to implement.
+**Status**: decided 2026-11-21. No code follows except one repair of where two modules read the slot band from: the plan and the change log asked `model::cluster`, which only re-exports the band that `model::layout` defines, and now ask `model::layout`. No PLAN phase — there is nothing to implement.
 
 Edges are one of okm's three primitives, and most applications declare none. That asymmetry is real: the graph half of `model/` is 8,456 of 21,235 lines, and a store that never writes an edge never touches a line of it. The question this ADR answers is therefore not "is the graph code big" — it is "does an application that ignores it pay for it, and if so, how much".
 
 ## Context
 
-What the half is: the typed graph (`model/graph.rs`, 2,304), the hyperedge/cluster layer (`model/hyper.rs`, 3,074), and the two schema-free forms (`model/dynamic_graph.rs` 1,094, `model/dynamic_cluster.rs` 1,984).
+What the half is: the typed graph (`model/graph.rs`, 2,304), the cluster layer (`model/cluster.rs`, 3,074), and the two schema-free forms (`model/dynamic_graph.rs` 1,094, `model/dynamic_cluster.rs` 1,984).
 
 Who references it, outside those five files: `okm-lake` (8 references — its `EdgeTable`/`EdgeRestore` implementations for snapshot and restore), and each binding (a full graph surface in Python and in steel). `okm-query`, `okm-ngram`, `okm-vector`, `okm-stream`, `okm-series`, `okm-log`, `okm-async` and `okm-wire` reference it zero times.
 
@@ -53,5 +53,5 @@ Debug builds move the same way: 4.23 s → 3.89 s, 11.43 MB → 9.50 MB.
 ## Consequences
 
 - Core keeps 8,456 lines it alone compiles, and a store that declares no edges cannot tell they are there.
-- One home for the band table (`model::layout`) and for key construction (`model::graph`, `model::hyper`), which is what ADR-0076 established; the plan and the log now read the band from the former instead of through the latter.
+- One home for the band table (`model::layout`) and for key construction (`model::graph`, `model::cluster`), which is what ADR-0076 established; the plan and the log now read the band from the former instead of through the latter.
 - The measurement is recorded, so this question is not re-opened from intuition: the next proposal must bring a number larger than 3 KB.

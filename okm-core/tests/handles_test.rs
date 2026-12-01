@@ -40,9 +40,9 @@ use okm_core::engine::storage::{ExternalScan, ScanIter, prefix_end};
 use okm_core::error::Result;
 use okm_core::testing::TestStore;
 use okm_core::{
-    Decl, Document, DocumentEncode, EdgeHead, EdgeStep, Error, FIRST_HANDLE, Fragment, Graph,
-    GraphEncode, HANDLE_NODE_SLOT, Handle, Handles, Hyperedges, KeyEncode, NODE_HANDLE_SLOT,
-    NodeRef, VirtualStorage, slot_len,
+    Clusters, Decl, Document, DocumentEncode, EdgeHead, EdgeStep, Error, FIRST_HANDLE, Fragment,
+    Graph, GraphEncode, HANDLE_NODE_SLOT, Handle, Handles, KeyEncode, NODE_HANDLE_SLOT, NodeRef,
+    VirtualStorage, slot_len,
 };
 
 // ---- the node collections and the graph that names them ----
@@ -591,7 +591,7 @@ fn verify_rebuild(store: &TestStore, engine: &str) {
         "{engine}: the reverse face is damaged"
     );
 
-    let report = Hyperedges::of::<Employment>(store.clone())
+    let report = Clusters::of::<Employment>(store.clone())
         .rebuild_derived(2)
         .unwrap_or_else(|e| panic!("{engine}: rebuild: {e}"));
     assert!(report.chunks >= 1, "{engine}: the rebuild committed");

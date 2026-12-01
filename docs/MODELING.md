@@ -982,12 +982,12 @@ A graph has a third way to organise itself: several things declared as one — a
 A cluster has two member kinds, and they are peers: an **edge cluster** groups assertions ("these facts belong together"), a **node cluster** groups entities ("these things belong together"). The member kind is carried by the FACE, not by a flag or by `kind` — so a cluster may hold edges, nodes, or both, and one cluster identity spans the two. Use the edge kind when what the caller has is a set of facts (a community found by detection, an event's evidence, a task's assertions); use the node kind when what it has is a list of things (a permission boundary, a skill pack, a vertex partition) — a list of things survives entities that have no edge yet, a fact set does not. A cluster that is genuinely both is one cluster with two declared halves, not two clusters kept in step.
 
 ```text
-the cluster row        [ns][kind][hyper_id]                 → [parent_id u64 BE][payload]
-edge member            [ns][kind][hyper_id][edge row]       → empty (authority)
-node member            [ns][kind][hyper_id][handle]         → empty (authority)
-edge → cluster         [ns][edge row][kind][hyper_id]       → empty (derived from the edge members)
-node → cluster         [ns][handle][kind][hyper_id]         → empty (derived from the node members)
-child index            [ns][kind][parent][hyper_id]         → empty (derived from parent_id)
+the cluster row        [ns][kind][cluster_id]                 → [parent_id u64 BE][payload]
+edge member            [ns][kind][cluster_id][edge row]       → empty (authority)
+node member            [ns][kind][cluster_id][handle]         → empty (authority)
+edge → cluster         [ns][edge row][kind][cluster_id]       → empty (derived from the edge members)
+node → cluster         [ns][handle][kind][cluster_id]         → empty (derived from the node members)
+child index            [ns][kind][parent][cluster_id]         → empty (derived from parent_id)
 ```
 
 A member is an edge, and an edge is its stored row identity, so an edge member row carries `[src_h 8][pred 2][dst_h 8]` — eighteen fixed bytes in every graph, with no width table and no length prefix. A node member row carries the node's eight-byte handle, which is what lets node kinds be as heterogeneous as they please: a member table's key width never reaches either face. The last three faces are Derived, rebuildable from the rows that carry the truth (the child index from the cluster rows, each mirror from its own member face).
@@ -1026,7 +1026,7 @@ A cluster is an assertion, so the cluster row and both member faces are Truth in
 
 ### The same clusters when the schema is data
 
-The dynamic form — `okm_core::model::dynamic_collection` and its siblings `dynamic_cluster`, `dynamic_graph`, `dynamic_plan` — is what a store without declared Rust types uses: the schema arrives as data (`CollectionSchema`), an endpoint is a `NodeRef` and every payload is a `Dict`. It carries the **same** cluster faces — the cluster row with its `[parent_id u64 BE][payload]` head, the edge member face (keyed by the edge's stored row), the node member face (keyed by the handle), the derived child index and both mirrors — because the keys are built by the same functions and the vocabulary is the same one: a cluster is still addressed by `(kind, hyper_id)`. What changes is only what this form always changes: no `#[ok_nodes]` member set to check, no declared payload type, and no node declarations at all — on this form a node is an endpoint or a declared member and nothing else, so a `NodeRef` (ns + bare key bytes) is the whole address.
+The dynamic form — `okm_core::model::dynamic_collection` and its siblings `dynamic_cluster`, `dynamic_graph`, `dynamic_plan` — is what a store without declared Rust types uses: the schema arrives as data (`CollectionSchema`), an endpoint is a `NodeRef` and every payload is a `Dict`. It carries the **same** cluster faces — the cluster row with its `[parent_id u64 BE][payload]` head, the edge member face (keyed by the edge's stored row), the node member face (keyed by the handle), the derived child index and both mirrors — because the keys are built by the same functions and the vocabulary is the same one: a cluster is still addressed by `(kind, cluster_id)`. What changes is only what this form always changes: no `#[ok_nodes]` member set to check, no declared payload type, and no node declarations at all — on this form a node is an endpoint or a declared member and nothing else, so a `NodeRef` (ns + bare key bytes) is the whole address.
 
 ```rust
 let mut fragment = okm_core::model::dynamic_cluster::DynFragment::new([
@@ -1487,7 +1487,7 @@ A join is a **compound primitive**: matching (which tuples are related — the s
 
 okm splits it explicitly: **step one is plain set algebra** (intersect, difference, union over keys — a merge is O(n+m), galloping intersection O(log gap) per catch-up — touching only index entries), **step two is a plain primary-key bulk fetch** (no matching logic at all). This is the column store's late materialisation, whose worth C-Store and Vertica already showed: a selective step one saves most of the fetch.
 
-Every cluster (hyperedge) operation lands in step one, and the fetch is always the same primitive:
+Every cluster operation lands in step one, and the fetch is always the same primitive:
 
 ```
 a cluster's members        {edge tuples}            → fetch

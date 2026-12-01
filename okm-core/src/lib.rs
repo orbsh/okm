@@ -82,6 +82,12 @@ pub use engine::nest::{NestStorage, RemoteStore, VirtualHandle};
 pub use engine::storage::{
     Batch, BatchStore, SharedVirtualStorage, VirtualStorage, scan_suffix_kv,
 };
+pub use model::cluster::{
+    CHILD_INDEX_SLOT, CLUSTER_SLOT, Cluster, ClusterConflict, ClusterRef, ClusterRow,
+    ClusterStream, Clusters, Decl, DerivedReport, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT, EdgeSet,
+    Fragment, Kind, MEMBER_COUNT, NodeSet, ReplaceReport, RetractReport, WriteReport,
+    edge_cluster_key, edge_clusters_prefix,
+};
 pub use model::document::{Collection, SeekScan};
 pub use model::field::{FieldDesc, FieldType};
 pub use model::graph::{
@@ -89,12 +95,6 @@ pub use model::graph::{
     HalfEdge, Handle, HandleKey, HopHead, Members, NodeKinds, NodeRef, Selection,
 };
 pub use model::handles::{FIRST_HANDLE, HANDLE_NODE_SLOT, Handles, NODE_HANDLE_SLOT};
-pub use model::hyper::{
-    CHILD_INDEX_SLOT, CLUSTER_SLOT, Cluster, ClusterConflict, ClusterRef, ClusterRow,
-    ClusterStream, Decl, DerivedReport, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT, EdgeSet, Fragment,
-    Hyperedges, Kind, MEMBER_COUNT, NodeSet, ReplaceReport, RetractReport, WriteReport,
-    edge_cluster_key, edge_clusters_prefix,
-};
 pub use model::index::{
     DecodeIndexFields, Document, IndexFuncResult, KvIndex, LEAD_SLOT_BASE, META_SLOT, PRIMARY_SLOT,
     RawFields, RawHit, result_segments, scan_index, scan_index_exact, scan_raw, slot_len,

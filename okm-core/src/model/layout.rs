@@ -5,7 +5,7 @@
 //! clock, a hyper id. Those widths are the thing a reader gets wrong once and
 //! never notices: a one-byte-vs-two-byte disagreement does not fail, it reads the
 //! wrong row. So they live here, named, and every key builder in `model::graph`,
-//! `model::hyper`, `model::handles` and `model::obj_vocab` asks this module
+//! `model::cluster`, `model::handles` and `model::obj_vocab` asks this module
 //! instead of spelling a number.
 //!
 //! **Changing a width is a change to this file.** Everything else that has to
@@ -28,14 +28,14 @@
 //! 0x09  graph predicate+in         [pred][dst_h][src_h]  → empty, derived
 //! 0x0A  cluster-kind vocabulary    id → name
 //! 0x0B  cluster-kind vocabulary    name → id
-//! 0x0C  cluster                    [kind][hyper_id]      → [parent 8B][payload]
-//! 0x0D  edge member                [kind][hyper_id][src_h][pred][dst_h] → empty
+//! 0x0C  cluster                    [kind][cluster_id]      → [parent 8B][payload]
+//! 0x0D  edge member                [kind][cluster_id][src_h][pred][dst_h] → empty
 //! 0x0E  child cluster index        [kind][parent][child] → empty, derived
-//! 0x0F  edge → cluster index       [src_h][pred][dst_h][kind][hyper_id] → empty
+//! 0x0F  edge → cluster index       [src_h][pred][dst_h][kind][cluster_id] → empty
 //! 0x10  handle → node              [handle] → [node_ns 2B][pkey]
 //! 0x11  node → handle              [node_ns 2B][pkey] → [handle]
-//! 0x12  node member                [kind][hyper_id][handle] → empty
-//! 0x13  node → cluster index       [handle][kind][hyper_id] → empty, derived
+//! 0x12  node member                [kind][cluster_id][handle] → empty
+//! 0x13  node → cluster index       [handle][kind][cluster_id] → empty, derived
 //! 0x14–0x1D  unassigned            the band's only reserve, one contiguous block
 //! 0x1E  Extension                  [subkind]… each subkind owns its contract
 //! 0x1F  table meta                 → name → bytes map
@@ -113,13 +113,13 @@ pub const CLUSTER_KIND_ID_SLOT: Slot = 0x0A;
 /// Cluster-kind vocabulary, name → id.
 pub const CLUSTER_KIND_NAME_SLOT: Slot = 0x0B;
 
-/// The cluster row: `[kind][hyper_id]` → `[parent u64 BE][dynamic payload]`.
+/// The cluster row: `[kind][cluster_id]` → `[parent u64 BE][dynamic payload]`.
 pub const CLUSTER_SLOT: Slot = 0x0C;
 /// One row per member EDGE — the authority for membership.
 pub const EDGE_MEMBER_SLOT: Slot = 0x0D;
 /// The derived child index `[kind][parent][child]`.
 pub const CHILD_INDEX_SLOT: Slot = 0x0E;
-/// The derived EDGE → CLUSTER index `[src_h][pred][dst_h][kind][hyper_id]`.
+/// The derived EDGE → CLUSTER index `[src_h][pred][dst_h][kind][cluster_id]`.
 pub const EDGE_CLUSTER_SLOT: Slot = 0x0F;
 
 /// The handle registry's forward face: `[handle]` → `[node_ns][pkey]`.
@@ -129,7 +129,7 @@ pub const NODE_HANDLE_SLOT: Slot = 0x11;
 
 /// One row per member NODE — the authority for a cluster of entities.
 pub const NODE_MEMBER_SLOT: Slot = 0x12;
-/// The derived NODE → CLUSTER index `[handle][kind][hyper_id]`.
+/// The derived NODE → CLUSTER index `[handle][kind][cluster_id]`.
 pub const NODE_CLUSTER_SLOT: Slot = 0x13;
 
 /// The Extension face: each subkind owns its own contract (ADR-0030).

@@ -5,7 +5,7 @@
 //! Every assertion is about BYTES or about an answer a read verb gives — no mock
 //! store, no parallel implementation of the layout. Keys are built by hand in
 //! the helper below on purpose: the test states the layout the ADR states, so a
-//! drift in `model::hyper` fails here instead of agreeing with itself.
+//! drift in `model::cluster` fails here instead of agreeing with itself.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,9 +18,9 @@
 use okm_core::engine::storage::prefix_end;
 use okm_core::testing::TestStore;
 use okm_core::{
-    Cluster, ClusterRef, Decl, Document, DocumentEncode, EdgeHead, EdgeKey, EdgeSet, Error,
-    Fragment, Graph, GraphEncode, HandleKey, Hyperedges, KeyEncode, Kind, NodeRef, NodeSet,
-    Seekable, Selection, VirtualStorage, edge_cluster_key,
+    Cluster, ClusterRef, Clusters, Decl, Document, DocumentEncode, EdgeHead, EdgeKey, EdgeSet,
+    Error, Fragment, Graph, GraphEncode, HandleKey, KeyEncode, Kind, NodeRef, NodeSet, Seekable,
+    Selection, VirtualStorage, edge_cluster_key,
 };
 use okm_query::intersect_seek;
 use okm_value::{Dict, Variant};
@@ -81,7 +81,7 @@ const FLOW: &str = "flow";
 /// name kinds by WORD; a number is only ever what the vocabulary answers, never
 /// an input — so nothing here spells a kind as `Kind(n)`.
 fn kid(store: &TestStore, label: &str) -> Kind {
-    let hy = hyper(store);
+    let hy = clusters(store);
     if let Some(kind) = hy.kind_of(label).expect("kind_of") {
         return kind;
     }
@@ -117,14 +117,14 @@ fn attrs(label: &str) -> Dict {
     map
 }
 
-/// The face address, spelled out: `[ns 2B][slot][kind 2B][hyper_id][tail…]` —
+/// The face address, spelled out: `[ns 2B][slot][kind 2B][cluster_id][tail…]` —
 /// the kind is an interned id, so it is two bytes, exactly like a predicate.
-fn key(kind: Kind, slot: u8, hyper_id: u64, tail: &[u8]) -> Vec<u8> {
+fn key(kind: Kind, slot: u8, cluster_id: u64, tail: &[u8]) -> Vec<u8> {
     let mut k = Vec::with_capacity(3 + 2 + 8 + tail.len());
     k.extend_from_slice(&ns_bytes());
     k.push(slot);
     k.extend_from_slice(&kind.0.to_be_bytes());
-    k.extend_from_slice(&hyper_id.to_be_bytes());
+    k.extend_from_slice(&cluster_id.to_be_bytes());
     k.extend_from_slice(tail);
     k
 }
@@ -144,12 +144,12 @@ fn graph(store: &TestStore) -> Graph<TestStore, Employment> {
     Graph::open(store.clone()).unwrap()
 }
 
-fn hyper(store: &TestStore) -> Hyperedges<TestStore> {
-    Hyperedges::of::<Employment>(store.clone())
+fn clusters(store: &TestStore) -> Clusters<TestStore> {
+    Clusters::of::<Employment>(store.clone())
 }
 
 fn members(store: &TestStore, engine: &str, set: EdgeSet) -> Vec<EdgeKey> {
-    hyper(store)
+    clusters(store)
         .edge_members(set)
         .unwrap_or_else(|e| panic!("{engine}: members: {e}"))
 }
@@ -236,7 +236,10 @@ fn every_row_kind_round_trips_at_the_layout_the_adr_states() {
             None,
             "{engine}: the cluster row is the only row of its face"
         );
-        let stored = hyper(&store).lookup(cluster).expect("lookup").expect("row");
+        let stored = clusters(&store)
+            .lookup(cluster)
+            .expect("lookup")
+            .expect("row");
         assert_eq!(stored.parent, 0);
         assert_eq!(
             stored.payload.get("label"),
@@ -305,7 +308,7 @@ fn derived_face_rebuilds_to_exactly_what_the_write_path_wrote() {
         let children_before = face(&store, 0x0E);
         assert_eq!(children_before.len(), 1, "{engine}: one child row");
 
-        let report = hyper(&store)
+        let report = clusters(&store)
             .rebuild_derived(usize::MAX)
             .unwrap_or_else(|e| panic!("{engine}: rebuild: {e}"));
         assert_eq!(report.clusters, 2, "{engine}: two cluster rows were walked");
@@ -451,7 +454,7 @@ fn a_refused_batch_leaves_nothing() {
         );
         let one = report.edge_sets[0];
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .lookup(one)
                 .expect("lookup")
                 .expect("row")
@@ -460,7 +463,7 @@ fn a_refused_batch_leaves_nothing() {
             "{engine}: the row states the count it has"
         );
         assert_eq!(
-            hyper(&store).edge_members(one).expect("members").len(),
+            clusters(&store).edge_members(one).expect("members").len(),
             1,
             "{engine}: one member row, written in the same batch"
         );
@@ -491,7 +494,10 @@ fn a_cluster_created_with_no_members_at_all_is_a_scope() {
         assert!(report.edges.is_empty(), "{engine}: no edge declared");
         let scope = report.edge_sets[0];
 
-        let row = hyper(&store).lookup(scope).expect("lookup").expect("row");
+        let row = clusters(&store)
+            .lookup(scope)
+            .expect("lookup")
+            .expect("row");
         assert_eq!(row.edge_count(), 0, "{engine}: zero is the honest count");
         assert_eq!(
             row.payload.get("label"),
@@ -499,14 +505,14 @@ fn a_cluster_created_with_no_members_at_all_is_a_scope() {
             "{engine}: the payload is the statement the scope makes"
         );
         assert!(
-            hyper(&store)
+            clusters(&store)
                 .edge_members(scope)
                 .expect("members")
                 .is_empty(),
             "{engine}: an empty member list, not an error"
         );
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .edge_sets(SCOPE)
                 .expect("sets")
                 .iter()
@@ -536,24 +542,26 @@ fn an_explicitly_declared_empty_cluster_survives_a_rebuild() {
         fragment.cluster(Cluster::edges(SCOPE, attrs("child")).under(parent));
         let child = g.incorporate(fragment).expect("child").edge_sets[0].id;
         assert_eq!(
-            hyper(&store).children(SCOPE, parent).expect("children"),
+            clusters(&store).children(SCOPE, parent).expect("children"),
             vec![child],
             "{engine}: the child index was written with the rows"
         );
 
-        let report = hyper(&store).rebuild_derived(usize::MAX).expect("rebuild");
+        let report = clusters(&store)
+            .rebuild_derived(usize::MAX)
+            .expect("rebuild");
         assert_eq!(report.clusters, 2, "{engine}: both rows walked");
         assert_eq!(report.members, 0, "{engine}: and no member row exists");
 
         for (id, label) in [(parent, "parent"), (child, "child")] {
-            let row = hyper(&store)
+            let row = clusters(&store)
                 .lookup(EdgeSet::new(kid(&store, SCOPE), id))
                 .expect("lookup")
                 .unwrap_or_else(|| panic!("{engine}: {label} survived the rebuild"));
             assert_eq!(row.edge_count(), 0, "{engine}: {label} still says zero");
         }
         assert_eq!(
-            hyper(&store).children(SCOPE, parent).expect("children"),
+            clusters(&store).children(SCOPE, parent).expect("children"),
             vec![child],
             "{engine}: the derived child index rebuilt from the rows alone"
         );
@@ -633,7 +641,9 @@ fn an_edge_delete_takes_exactly_its_rows() {
         // `0` is the head's "no parent" value, so it is nobody's id.
         let mut fragment = Fragment::<Employment>::new([]);
         fragment.cluster(Cluster::edges(COMMUNITY, Dict::new()).at(0));
-        let err = g.incorporate(fragment).expect_err("hyper_id 0 is reserved");
+        let err = g
+            .incorporate(fragment)
+            .expect_err("cluster_id 0 is reserved");
         assert!(
             matches!(err, Error::ReservedClusterId),
             "{engine}: unexpected error: {err:?}"
@@ -654,7 +664,7 @@ fn an_edge_delete_takes_exactly_its_rows() {
         // A lost two members and kept one — and it KEEPS ITS ROW: a scope is not
         // an alias for the edges inside it. The count is the honest one, and the
         // payload (the scope's own statement) is still there.
-        let kept = hyper(&store)
+        let kept = clusters(&store)
             .lookup(a)
             .expect("lookup")
             .expect("a cluster outlives its members");
@@ -669,12 +679,12 @@ fn an_edge_delete_takes_exactly_its_rows() {
             "{engine}: the scope's payload stayed with it"
         );
         assert_eq!(
-            hyper(&store).edge_members(a).expect("members").len(),
+            clusters(&store).edge_members(a).expect("members").len(),
             1,
             "{engine}: exactly the member it kept"
         );
         assert_eq!(
-            hyper(&store).edge_members(b).expect("members").len(),
+            clusters(&store).edge_members(b).expect("members").len(),
             3,
             "{engine}: b holds the moved edges"
         );
@@ -704,7 +714,7 @@ fn an_edge_delete_takes_exactly_its_rows() {
             "{engine}: exactly one member row left"
         );
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .lookup(b)
                 .expect("lookup")
                 .expect("row")
@@ -800,7 +810,10 @@ fn the_three_conflict_hooks_run_in_the_write_fragment() {
             "{engine}: no hook, no row"
         );
 
-        let row = hyper(&store).lookup(cluster).expect("lookup").expect("row");
+        let row = clusters(&store)
+            .lookup(cluster)
+            .expect("lookup")
+            .expect("row");
         assert_eq!(
             row.payload.get("weight"),
             Some(&Variant::U64(2)),
@@ -869,7 +882,7 @@ fn a_cluster_hook_keeps_the_stored_payload_when_the_declared_one_is_older() {
         let report = g.incorporate(fragment).expect("first write");
         let cluster = report.edge_sets[0];
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .lookup(cluster)
                 .expect("lookup")
                 .expect("row")
@@ -889,7 +902,10 @@ fn a_cluster_hook_keeps_the_stored_payload_when_the_declared_one_is_older() {
             .on_edge_set_conflict(newest);
         g.incorporate(fragment).expect("second write");
 
-        let row = hyper(&store).lookup(cluster).expect("lookup").expect("row");
+        let row = clusters(&store)
+            .lookup(cluster)
+            .expect("lookup")
+            .expect("row");
         assert_eq!(
             row.payload.get("ts"),
             Some(&Variant::U64(10)),
@@ -940,7 +956,7 @@ fn merge_is_a_verb_and_a_split_is_the_same_fragment_composed() {
         g.incorporate(fragment).expect("merge");
         assert_eq!(members(&store, engine, a).len(), 4, "{engine}: the union");
         assert!(
-            hyper(&store).lookup(b).expect("lookup").is_none(),
+            clusters(&store).lookup(b).expect("lookup").is_none(),
             "{engine}: the source cluster is removed"
         );
 
@@ -961,7 +977,7 @@ fn merge_is_a_verb_and_a_split_is_the_same_fragment_composed() {
         assert_eq!(members(&store, engine, c), taken, "{engine}: moved");
         assert_eq!(members(&store, engine, a).len(), 2, "{engine}: left behind");
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .lookup(c)
                 .expect("lookup")
                 .expect("row")
@@ -998,7 +1014,7 @@ fn a_kinds_cluster_scan_returns_clusters_and_nothing_else() {
         fragment.cluster(Cluster::edges(COMMUNITY, attrs("child")).under(parent));
         let child = g.incorporate(fragment).expect("child").edge_sets[0].id;
 
-        let listed = hyper(&store)
+        let listed = clusters(&store)
             .edge_sets(COMMUNITY)
             .expect("sets")
             .iter()
@@ -1014,12 +1030,14 @@ fn a_kinds_cluster_scan_returns_clusters_and_nothing_else() {
         assert_eq!(face(&store, 0x0D).len(), 4, "{engine}: member rows exist");
         assert_eq!(face(&store, 0x0E).len(), 1, "{engine}: child rows exist");
         assert_eq!(
-            hyper(&store).children(COMMUNITY, parent).expect("children"),
+            clusters(&store)
+                .children(COMMUNITY, parent)
+                .expect("children"),
             vec![child],
             "{engine}: one scan of 0x0C"
         );
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .parent(EdgeSet::new(kid(&store, COMMUNITY), child))
                 .expect("parent"),
             parent,
@@ -1039,21 +1057,23 @@ fn a_kinds_cluster_scan_returns_clusters_and_nothing_else() {
         );
         g.incorporate(fragment).expect("reparent");
         assert!(
-            hyper(&store)
+            clusters(&store)
                 .children(COMMUNITY, parent)
                 .expect("children")
                 .is_empty(),
             "{engine}: the old child row is gone"
         );
         assert_eq!(
-            hyper(&store).children(COMMUNITY, other).expect("children"),
+            clusters(&store)
+                .children(COMMUNITY, other)
+                .expect("children"),
             vec![child],
             "{engine}: the new child row is there"
         );
         // The merged declaration kept the payload: an empty Dict merges in
         // nothing (a name both carry would be overwritten).
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .lookup(EdgeSet::new(kid(&store, COMMUNITY), child))
                 .expect("lookup")
                 .expect("row")
@@ -1152,7 +1172,7 @@ fn deleting_a_node_takes_every_edge_incident_to_it() {
             "{engine}: the cluster kept the members that still exist"
         );
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .lookup(cluster)
                 .expect("lookup")
                 .expect("row")
@@ -1310,7 +1330,10 @@ fn retracting_what_is_absent_reports_zero() {
             "{engine}: memberships intact"
         );
         assert_eq!(
-            hyper(&store).edge_members(cluster).expect("members").len(),
+            clusters(&store)
+                .edge_members(cluster)
+                .expect("members")
+                .len(),
             2,
             "{engine}: the cluster that WAS there kept its members"
         );
@@ -1547,7 +1570,7 @@ fn the_edge_index_answers_membership_and_leaves_with_the_member_rows() {
             "{engine}: the same id under another kind is a different cluster"
         );
 
-        // The stream answers the same fact, ordered by (kind, hyper_id).
+        // The stream answers the same fact, ordered by (kind, cluster_id).
         assert_eq!(
             g.edge_sets_of(&keys[1]).collect::<Vec<_>>(),
             vec![okm_core::ClusterRef::from(cluster)],
@@ -1615,7 +1638,7 @@ fn the_edge_index_rebuilds_from_the_member_rows_alone() {
             "{engine}: the face really is gone"
         );
 
-        let report = hyper(&store)
+        let report = clusters(&store)
             .rebuild_derived(usize::MAX)
             .unwrap_or_else(|e| panic!("{engine}: rebuild: {e}"));
         assert_eq!(
@@ -1790,7 +1813,7 @@ fn one_edge_belongs_to_a_community_and_a_flow_at_once() {
             "{engine}: the point form agrees"
         );
         assert_eq!(
-            hyper(&store)
+            clusters(&store)
                 .lookup(flow)
                 .expect("read")
                 .map(|row| row.edge_count()),
@@ -1811,7 +1834,7 @@ fn one_edge_belongs_to_a_community_and_a_flow_at_once() {
 #[test]
 fn a_kind_is_interned_once_and_read_back_by_number() {
     for (engine, store) in TestStore::matrix() {
-        let mut hyper = hyper(&store);
+        let mut hyper = clusters(&store);
 
         let community = hyper.kind_id("community").expect("intern");
         let flow = hyper.kind_id("flow").expect("intern");
@@ -1877,7 +1900,7 @@ fn a_node_cluster_holds_an_entity_that_has_no_edge() {
             .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
         let cluster = report.node_sets[0];
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         assert_eq!(
             hy.node_members(cluster).expect("nodes"),
             vec![lonely.clone()],
@@ -1918,7 +1941,7 @@ fn retracting_a_node_takes_its_own_memberships() {
             "{engine}: a node whose only trace is a membership still counts"
         );
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         assert!(
             !hy.node_member_of(cluster, &member).expect("point read"),
             "{engine}: the membership went with the entity"
@@ -1949,14 +1972,17 @@ fn retracting_an_edge_leaves_every_node_cluster_alone() {
         let mut g = graph(&store);
         let report = g.incorporate(fragment).expect("commit");
         let cluster = report.node_sets[0];
-        let row = hyper(&store).lookup(cluster).expect("lookup").expect("row");
+        let row = clusters(&store)
+            .lookup(cluster)
+            .expect("lookup")
+            .expect("row");
         assert_eq!((row.edge_count(), row.node_count()), (0, 1), "{engine}");
 
         let mut retract = Fragment::<Employment>::new([]);
         retract.delete_edge(head_of(&mut g, &report.edges[0]));
         g.retract(retract).expect("retract");
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         assert!(
             hy.node_member_of(cluster, &src).expect("point read"),
             "{engine}: deleting an assertion does not remove an entity from a group"
@@ -1986,7 +2012,7 @@ fn the_node_index_rebuilds_from_the_node_member_rows_alone() {
             store.del(key).expect("wipe");
         }
         assert_eq!(face(&store, 0x13).len(), 0, "{engine}: the mirror is gone");
-        let report = hyper(&store).rebuild_derived(64).expect("rebuild");
+        let report = clusters(&store).rebuild_derived(64).expect("rebuild");
         assert_eq!(report.node_members, 3, "{engine}: three member rows walked");
         assert_eq!(
             face(&store, 0x13),
@@ -2012,7 +2038,7 @@ fn removing_a_declared_member_leaves_the_entity_alone() {
         removal.remove_nodes(cluster, [a.clone()]);
         graph(&store).incorporate(removal).expect("removal");
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         assert_eq!(
             hy.node_members(cluster).expect("nodes"),
             vec![b.clone()],
@@ -2050,7 +2076,7 @@ fn a_removed_declaration_leaves_the_assertion_alone() {
         removal.remove_nodes(cluster, [src.clone()]);
         g.incorporate(removal).expect("removal");
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         assert!(
             !hy.node_member_of(cluster, &src).expect("point read"),
             "{engine}: the declaration is what the verb speaks for"
@@ -2088,7 +2114,7 @@ fn a_declaration_wins_over_a_removal_in_one_fragment() {
             .incorporate(fragment)
             .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         assert!(
             hy.node_member_of(NodeSet::new(kid(&store, SCOPE), 1), &a)
                 .expect("point read"),
@@ -2127,7 +2153,7 @@ fn incorporating_entity_sets_carries_the_declared_members() {
         g.incorporate(merge)
             .unwrap_or_else(|e| panic!("{engine}: merge: {e}"));
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         assert!(
             hy.lookup(source).expect("lookup").is_none(),
             "{engine}: the source row goes"
@@ -2179,7 +2205,7 @@ fn each_spelling_answers_its_own_conflict_hook() {
         g.incorporate(again)
             .unwrap_or_else(|e| panic!("{engine}: second commit: {e}"));
 
-        let row = hyper(&store)
+        let row = clusters(&store)
             .lookup(set)
             .expect("lookup")
             .expect("the row is still there");
@@ -2304,7 +2330,7 @@ fn a_replacement_counts_its_two_halves_against_one_base() {
         assert_eq!(report.edges, 2, "{engine}: 1-2 and 2-9 are the cascade");
         assert_eq!(report.written.edges.len(), 1, "{engine}: one asserted edge");
 
-        let hy = hyper(&store);
+        let hy = clusters(&store);
         let row = hy
             .lookup(scope)
             .expect("lookup")
@@ -2613,10 +2639,8 @@ fn a_repoint_without_a_node_delete_does_not_duplicate() {
 fn a_replacement_written_into_a_caller_batch_lands_only_on_commit() {
     for (engine, store) in TestStore::matrix() {
         let mut g = graph(&store);
-        let mut facts = Fragment::<Employment>::new([
-            edge(person(1), person(2)),
-            edge(person(2), org(9)),
-        ]);
+        let mut facts =
+            Fragment::<Employment>::new([edge(person(1), person(2)), edge(person(2), org(9))]);
         facts.on_edge_conflict(|_stored, _declared| Employment { weight: 1 });
         g.incorporate(facts)
             .unwrap_or_else(|e| panic!("{engine}: facts: {e}"));
@@ -2633,7 +2657,10 @@ fn a_replacement_written_into_a_caller_batch_lands_only_on_commit() {
         let report = g
             .replace_fragment_into(&mut batch, replacement)
             .unwrap_or_else(|e| panic!("{engine}: encode: {e}"));
-        assert!(report.edges > 0, "{engine}: the plan names the rows it retracts");
+        assert!(
+            report.edges > 0,
+            "{engine}: the plan names the rows it retracts"
+        );
         assert!(
             !batch.is_empty(),
             "{engine}: the ops are in the caller's batch, not in the store"

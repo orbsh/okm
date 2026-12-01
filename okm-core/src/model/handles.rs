@@ -39,7 +39,7 @@
 //! waste, because the alternative is reference counting, a resource the model
 //! does not otherwise have. Waste is bounded by the number of nodes that have
 //! ever had an edge, and `2^64` makes it a space question, not a correctness
-//! one. [`crate::model::hyper::Hyperedges::rebuild_derived`] rewrites the
+//! one. [`crate::model::cluster::Clusters::rebuild_derived`] rewrites the
 //! reverse face from the forward one; nothing reissues handles (a compaction,
 //! when it exists, would reissue from zero, ADR-0067).
 //!

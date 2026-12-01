@@ -177,8 +177,8 @@ A real design, written down because the shape is not obvious: the graph stores a
 ```rust
 // The label is the caller's; the number is the collection's. Interning is a
 // write of its own, so it goes through the same handle every read does.
-let mut hy = Hyperedges::of::<Employment>(&store);
-let community_kind = hy.kind_id("community")?;   // first sight claims the next id
+let mut clusters = Clusters::of::<Employment>(&store);
+let community_kind = clusters.kind_id("community")?;   // first sight claims the next id
 
 let mut fragment = Fragment::<Employment>::new([]);   // the edges already exist; this run writes no assertions
 let mut meta = Dict::new();
@@ -189,7 +189,7 @@ fragment.cluster(Cluster::nodes("community", meta, community.nodes.clone()));
 let report = graph.incorporate(fragment)?;   // report.edge_sets / report.node_sets = the sets this run allocated
 ```
 
-Because a recompute writes a NEW cluster id rather than overwriting one, several runs coexist — a different algorithm, a different parameter, last week's answer — and they are comparable: `hy.node_sets(community_kind)` enumerates them, `lookup` hands back the payload, and filtering on `payload["algorithm"]` selects the run. The comparison itself is a set comparison over the member faces, which speak the same handle rows the graph already speaks.
+Because a recompute writes a NEW cluster id rather than overwriting one, several runs coexist — a different algorithm, a different parameter, last week's answer — and they are comparable: `clusters.node_sets(community_kind)` enumerates them, `lookup` hands back the payload, and filtering on `payload["algorithm"]` selects the run. The comparison itself is a set comparison over the member faces, which speak the same handle rows the graph already speaks.
 
 **Query side: 100 recalled nodes, then count.** The application recalls a page from a vector face — 100 node refs, best first. Their communities come from one `node_sets_of` call per node: one scan of the node → cluster face, plus, for any cluster whose members are edges, one run per incident edge. So the cost is the page plus its edges, and nothing about the graph's size — and a hub no longer costs its degree when the run wrote vertices.
 
@@ -219,10 +219,10 @@ In the story this run lands as 30 of the 100 in community A, 20 in B, 10 in C, a
 **Expanding to whole communities.** If the result wants the communities rather than the sampled nodes, each top cluster is one prefix scan of its member face — `nodes` answers the vertices, `members` the edges — with one registry batch for the whole answer:
 
 ```rust
-let hyperedges = Hyperedges::of::<Employment>(&store);
+let clusters = Clusters::of::<Employment>(&store);
 let communities: Vec<Vec<NodeRef>> = top
     .iter()
-    .map(|cluster| hyperedges.nodes(*cluster))
+    .map(|cluster| clusters.nodes(*cluster))
     .collect::<Result<_, _>>()?;
 ```
 

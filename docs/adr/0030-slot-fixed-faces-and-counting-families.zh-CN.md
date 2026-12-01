@@ -45,14 +45,14 @@ slot 的首字节自己说明后面还跟不跟计数字节：
 0x09  EDGE_PREDICATE_IN_SLOT  0x08 的反向，派生
 0x0A  CLUSTER_KIND_ID_SLOT    簇种类词汇表 id → 名字（游标在 [ns][0x0A]）
 0x0B  CLUSTER_KIND_NAME_SLOT  簇种类词汇表 名字 → id
-0x0C  CLUSTER_SLOT            簇行 [kind][hyper_id] → [parent u64 BE][动态载荷]
+0x0C  CLUSTER_SLOT            簇行 [kind][cluster_id] → [parent u64 BE][动态载荷]
 0x0D  EDGE_MEMBER_SLOT        每条成员边一行（成员关系的权威）
 0x0E  CHILD_INDEX_SLOT        派生子簇索引 [kind][parent][child]
 0x0F  EDGE_CLUSTER_SLOT       派生 边 → 簇 索引
 0x10  HANDLE_NODE_SLOT        句柄登记册正向 [handle] → [node_ns][pkey]（权威）
 0x11  NODE_HANDLE_SLOT        句柄登记册反向，由 0x10 派生
 0x12  NODE_MEMBER_SLOT        每个成员节点一行（实体簇的权威，ADR-0068）
-0x13  NODE_CLUSTER_SLOT       派生 节点 → 簇 索引 [handle][kind][hyper_id]
+0x13  NODE_CLUSTER_SLOT       派生 节点 → 簇 索引 [handle][kind][cluster_id]
 0x14–0x1D                     未分配——一整块储备（10 个号）
 0x1E  EXTENSION_SLOT          Extension 面；每个子类自定契约（0x01 = 向量快照）
 0x1F  META_SLOT               表元信息——名字 → 字节的映射（ADR-0043）

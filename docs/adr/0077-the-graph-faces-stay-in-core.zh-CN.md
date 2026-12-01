@@ -1,12 +1,12 @@
 # ADR-0077：图的面留在 core，因为这条边界只值 3 KB
 
-**Status**：2026-11-21 裁决。除一处读取位置修正外无代码：plan 与变更日志原本从 `model::hyper` 取槽位带，而带定义在 `model::layout`（`hyper` 只是转发），现在直接问 `layout`。PLAN 无对应阶段——没有要实现的。
+**Status**：2026-11-21 裁决。除一处读取位置修正外无代码：plan 与变更日志原本从 `model::cluster` 取槽位带，而带定义在 `model::layout`（`hyper` 只是转发），现在直接问 `layout`。PLAN 无对应阶段——没有要实现的。
 
 边是 okm 的三个原语之一，而绝大多数应用一条都不声明。这个不对称是真的：`model/` 里图的半边是 8,456 行（总共 21,235），从不写边的 store 一行也不碰。所以这篇 ADR 回答的不是"图代码大不大"，而是"不用它的应用是否为它付账，付多少"。
 
 ## 背景
 
-这半边包括：typed graph（`model/graph.rs`，2,304）、超边/簇层（`model/hyper.rs`，3,074），以及两种 schema-free 形态（`model/dynamic_graph.rs` 1,094、`model/dynamic_cluster.rs` 1,984）。
+这半边包括：typed graph（`model/graph.rs`，2,304）、簇层（`model/cluster.rs`，3,074），以及两种 schema-free 形态（`model/dynamic_graph.rs` 1,094、`model/dynamic_cluster.rs` 1,984）。
 
 这五个文件之外谁引用它：`okm-lake`（8 处——给快照与恢复实现的 `EdgeTable`/`EdgeRestore`），以及各 binding（Python 与 steel 各有整套图表面）。`okm-query`、`okm-ngram`、`okm-vector`、`okm-stream`、`okm-series`、`okm-log`、`okm-async`、`okm-wire` 都是零引用。
 
@@ -53,5 +53,5 @@ debug 同向：4.23 s → 3.89 s，11.43 MB → 9.50 MB。
 ## 后果
 
 - core 保留那 8,456 行（只有它自己编译），不声明边的 store 看不出它们的存在。
-- 槽位带只有一个家（`model::layout`），key 构造只有一个家（`model::graph`、`model::hyper`），这就是 ADR-0076 立下的；plan 与日志现在从前者读带，不再绕经后者。
+- 槽位带只有一个家（`model::layout`），key 构造只有一个家（`model::graph`、`model::cluster`），这就是 ADR-0076 立下的；plan 与日志现在从前者读带，不再绕经后者。
 - 测量被记下来了，这个问题不再靠直觉重开：下一个提案必须拿出比 3 KB 更大的数字。

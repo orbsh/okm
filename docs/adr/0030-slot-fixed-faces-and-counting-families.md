@@ -69,14 +69,14 @@ builder asks it for the width it adds, so a renumbering is one edit and a compil
 0x09  EDGE_PREDICATE_IN_SLOT  reverse of 0x08, derived
 0x0A  CLUSTER_KIND_ID_SLOT    cluster-kind vocabulary, id → name (cursor at [ns][0x0A])
 0x0B  CLUSTER_KIND_NAME_SLOT  cluster-kind vocabulary, name → id
-0x0C  CLUSTER_SLOT            cluster row [kind][hyper_id] → [parent u64 BE][dynamic payload]
+0x0C  CLUSTER_SLOT            cluster row [kind][cluster_id] → [parent u64 BE][dynamic payload]
 0x0D  EDGE_MEMBER_SLOT        one row per member EDGE (authority for membership)
 0x0E  CHILD_INDEX_SLOT        derived child index [kind][parent][child]
 0x0F  EDGE_CLUSTER_SLOT       derived edge → cluster index
 0x10  HANDLE_NODE_SLOT        handle registry forward [handle] → [node_ns][pkey] (authority)
 0x11  NODE_HANDLE_SLOT        handle registry reverse, derived from 0x10
 0x12  NODE_MEMBER_SLOT        one row per member NODE (authority for a cluster of entities, ADR-0068)
-0x13  NODE_CLUSTER_SLOT       derived node → cluster index [handle][kind][hyper_id]
+0x13  NODE_CLUSTER_SLOT       derived node → cluster index [handle][kind][cluster_id]
 0x14–0x1D                     unassigned — one contiguous reserve (10 numbers)
 0x1E  EXTENSION_SLOT          extension face; each subkind owns its contract (0x01 = vector snapshot)
 0x1F  META_SLOT               table meta — name → bytes map (ADR-0043)

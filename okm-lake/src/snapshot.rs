@@ -11,8 +11,8 @@
 //! the `EdgeRestore` trait, for the same cross-crate reason.
 
 use crate::bridge::ToRecordBatch;
+use okm_core::model::cluster::{Decl, Fragment};
 use okm_core::model::field::FieldType;
-use okm_core::model::hyper::{Decl, Fragment};
 use okm_core::model::index::Document;
 use okm_core::model::key::KeyEncode;
 use okm_value::{Dict, Variant};

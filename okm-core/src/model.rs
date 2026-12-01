@@ -21,6 +21,7 @@
 
 pub mod access_method;
 pub mod byte_reduce;
+pub mod cluster;
 pub mod dict_write;
 pub mod document;
 pub mod dynamic_cluster;
@@ -34,7 +35,6 @@ pub mod faces;
 pub mod field;
 pub mod graph;
 pub mod handles;
-pub mod hyper;
 pub mod index;
 pub mod key;
 pub mod layout;

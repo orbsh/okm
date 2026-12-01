@@ -22,7 +22,7 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 - [x] Phase 10 — edge keys via slots: retire the direction-bit niche — ADR-0001
 - [x] Slot shapes: fixed face / counting family — ADR-0030
 - [x] Graph edge: one declaration, a handle, a predicate vocabulary — ADR-0010, ADR-0017
-- [x] 2026-11-14 — a grouping of edges is a set of rows, not a node (the cluster is the hyperedge) — ADR-0066, ADR-0067
+- [x] 2026-11-14 — a grouping of edges is a set of rows, not a node — ADR-0066, ADR-0067
 - [x] 2026-11-17 — a cluster can hold nodes (faces `0x12`/`0x13`) — ADR-0068
 - [x] Embedded documents (2026-09-17, shipped)
 - [x] Terminology (2026-09-17, decided)

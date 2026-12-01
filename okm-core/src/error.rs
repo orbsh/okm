@@ -147,10 +147,10 @@ pub enum Error {
         kind: crate::model::layout::ClusterKindId,
         id: u64,
     },
-    /// `hyper_id` 0 named explicitly. The cluster row's parent head reserves `0`
+    /// `cluster_id` 0 named explicitly. The cluster row's parent head reserves `0`
     /// for "no parent" (ADR-0066 §4), so no cluster may BE that number — the
     /// runtime allocation starts at 1 for the same reason.
-    #[error("hyper_id 0 is reserved for \"no parent\" (ADR-0066 §4); cluster ids start at 1")]
+    #[error("cluster_id 0 is reserved for \"no parent\" (ADR-0066 §4); cluster ids start at 1")]
     ReservedClusterId,
     /// Stored bytes that the declaration says cannot exist (a primary entry
     /// shorter than its own key). The store is broken, not the caller — but a

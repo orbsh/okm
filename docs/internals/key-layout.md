@@ -69,7 +69,7 @@ The fixed-face table is not repeated here. Every face's number, key shape and va
 
 An endpoint inside a graph key is a **handle**, eight bytes of the graph's own numbering — not a reference. Every traversal row is therefore fixed width: `[src_h 8][pred 2][dst_h 8]`, eighteen bytes per edge on every graph, whether a member table's key is four bytes or sixteen. The `(ns, pkey)` pair a handle stands for lives on the registry's two faces `0x10`/`0x11`, read back only where a caller asks for it (see [the graph's own handle space](#the-graphs-own-handle-space-two-faces)), so no traversal key carries a variable-width segment and no member table's declared width is consulted to parse one. An endpoint whose ns the graph does not declare is still `Error::ForeignEndpoint` at write time — the check moved to where the handle is issued, not away.
 
-`0x0D` and `0x0F` carry the same eighteen-byte row after their own segment: `0x0D` leads with `(kind, hyper_id)` and puts the row second, `0x0F` leads with the row and puts the pair second, so one face is ordered by cluster and the other by edge. That is the whole reason the pair exists twice.
+`0x0D` and `0x0F` carry the same eighteen-byte row after their own segment: `0x0D` leads with `(kind, cluster_id)` and puts the row second, `0x0F` leads with the row and puts the pair second, so one face is ordered by cluster and the other by edge. That is the whole reason the pair exists twice.
 
 An edge has **no number** (ADR-0067). Its identity is the tuple
 `(src, predicate, dst)`, `0x06` IS the edge row — its value is the payload — and
@@ -195,7 +195,7 @@ level.
 ```text
 [ns][0x02]              → vocabulary allocation cursor (entries at [ns][0x02][id])
 [ns][0x04]              → predicate cursor (same shape)
-[ns][0x0C][kind][hyper_id] → cluster row (members live on 0x0D, children on 0x0E)
+[ns][0x0C][kind][cluster_id] → cluster row (members live on 0x0D, children on 0x0E)
 [ns][0x10]              → graph handle cursor (entries at [ns][0x10][handle 8])
 [ns][0x1F]              → table metadata (no children)
 ```
