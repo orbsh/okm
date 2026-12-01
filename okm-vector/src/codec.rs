@@ -303,11 +303,14 @@ impl Codec {
             TAG_PQ => {
                 let m = r.u32()? as usize;
                 let ksub = r.u32()? as usize;
-                if m == 0 || ksub == 0 || !dim.is_multiple_of(m) {
+                // ksub is written as a u8 (codec.rs encode), so anything above 256 would
+                // have wrapped; refuse it rather than decode a table the writer never had.
+                if m == 0 || ksub == 0 || ksub > 256 || !dim.is_multiple_of(m) {
                     return None;
                 }
-                let n = m * ksub * (dim / m);
-                let mut centroids = Vec::with_capacity(n);
+                let n = m.checked_mul(ksub).and_then(|x| x.checked_mul(dim / m))?;
+                // The count is from the blob: cap the pre-allocation, let the read fail.
+                let mut centroids = Vec::with_capacity(n.min(4096));
                 for _ in 0..n {
                     centroids.push(r.f32()?);
                 }

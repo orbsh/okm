@@ -367,8 +367,10 @@ impl Hnsw {
         let top = r.u16()? as usize;
         let live = r.u32()? as usize;
         let count = r.u32()? as usize;
-        let mut nodes = Vec::with_capacity(count);
-        let mut by_key = HashMap::with_capacity(count);
+        // Cap the pre-allocation: `count` comes straight from the blob, and a 12-byte
+        // payload that says 4 billion must not ask for gigabytes before a byte is read.
+        let mut nodes = Vec::with_capacity(count.min(4096));
+        let mut by_key = HashMap::with_capacity(count.min(4096));
         for id in 0..count {
             let klen = r.u16()? as usize;
             let key = r.bytes(klen)?.to_vec();
@@ -393,7 +395,7 @@ impl Hnsw {
                 levels,
             });
         }
-        Some(Hnsw {
+        let graph = Hnsw {
             codec,
             params: HnswParams {
                 m,
@@ -407,7 +409,36 @@ impl Hnsw {
             top,
             live,
             rng: SplitMix64::new(seed),
-        })
+        };
+        graph.validate()?;
+        Some(graph)
+    }
+
+    /// Referential integrity of a decoded graph: every id it names must exist, and the
+    /// entry node must actually carry the top level. A snapshot that fails this would
+    /// panic on the first search, so decode refuses it instead of deferring the abort.
+    fn validate(&self) -> Option<()> {
+        let count = self.nodes.len();
+        if self.live > count {
+            return None;
+        }
+        if let Some(entry) = self.entry {
+            let entry = entry as usize;
+            if entry >= count || self.nodes[entry].levels.len() <= self.top {
+                return None;
+            }
+        }
+        for node in &self.nodes {
+            if node.levels.is_empty() {
+                return None;
+            }
+            for level in &node.levels {
+                if level.iter().any(|&n| n as usize >= count) {
+                    return None;
+                }
+            }
+        }
+        Some(())
     }
 }
 
