@@ -103,18 +103,26 @@ impl LakeStore for LocalFs {
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        // `create_new` is the atomic claim: it fails rather than overwrite.
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&full)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(bytes)
-                    .map_err(|e| format!("{}: {e}", full.display()))?;
-                Ok(true)
-            }
+        // Write the bytes under a unique scratch name first, then claim the final
+        // name with an atomic no-replace link. A reader listing the version never
+        // sees a half-written commit, and a failed write leaves no truncated file
+        // at the final name to wedge the version forever. The link is the
+        // create-only claim: it fails rather than overwrite (AlreadyExists).
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let scratch = full.with_extension(format!(
+            "{}.{}.{}.tmp",
+            full.extension().and_then(|e| e.to_str()).unwrap_or("part"),
+            std::process::id(),
+            nanos
+        ));
+        std::fs::write(&scratch, bytes).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        let claimed = std::fs::hard_link(&scratch, &full);
+        let _ = std::fs::remove_file(&scratch);
+        match claimed {
+            Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
             Err(e) => Err(format!("{}: {e}", full.display())),
         }

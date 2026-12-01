@@ -126,7 +126,7 @@ fn ns_of(name: &str) -> Option<u16> {
 fn an_edge_table_restores_into_a_fresh_graph() {
     let dir = tempfile::tempdir().unwrap();
     let src = TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(src.clone());
+    let mut g: Graph<_, Employment> = Graph::open(src.clone()).unwrap();
     link(
         &mut g,
         head(user(1), org(9), "employs"),
@@ -161,7 +161,7 @@ fn an_edge_table_restores_into_a_fresh_graph() {
     let file = dir.path().join("facts.parquet");
     parquet_io::write_batch(&table, &file).unwrap();
     let restored = TestStore::slatedb_mem();
-    let mut r: Graph<_, Employment> = Graph::new(restored.clone());
+    let mut r: Graph<_, Employment> = Graph::open(restored.clone()).unwrap();
     let n = r.import_table(&table, ns_of).unwrap();
     assert_eq!(n, 2);
 
@@ -208,7 +208,7 @@ fn an_edge_table_restores_into_a_fresh_graph() {
 fn a_restore_writes_the_handle_registry_it_can_rebuild() {
     let dir = tempfile::tempdir().unwrap();
     let src = TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(src.clone());
+    let mut g: Graph<_, Employment> = Graph::open(src.clone()).unwrap();
     link(
         &mut g,
         head(user(1), org(9), "employs"),
@@ -234,7 +234,7 @@ fn a_restore_writes_the_handle_registry_it_can_rebuild() {
     // A restore over an EMPTY store: no registry rows existed, so every handle
     // the edges name was issued here.
     let restored = TestStore::slatedb_mem();
-    let mut r: Graph<_, Employment> = Graph::new(restored.clone());
+    let mut r: Graph<_, Employment> = Graph::open(restored.clone()).unwrap();
     r.import_file(&file, ns_of).unwrap();
 
     let registry = r.handles();
@@ -298,7 +298,7 @@ fn a_restore_writes_the_handle_registry_it_can_rebuild() {
 #[test]
 fn an_unknown_endpoint_collection_is_refused_by_name() {
     let store = TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     link(
         &mut g,
         head(user(1), org(9), "employs"),
@@ -308,7 +308,7 @@ fn an_unknown_endpoint_collection_is_refused_by_name() {
     let table = g.to_record_batch_table(name_of).unwrap();
 
     let fresh = TestStore::slatedb_mem();
-    let mut r: Graph<_, Employment> = Graph::new(fresh);
+    let mut r: Graph<_, Employment> = Graph::open(fresh).unwrap();
     let err = r
         .import_table(&table, |_| None)
         .expect_err("an unknown collection is a refusal");
@@ -332,7 +332,7 @@ fn a_column_set_that_is_not_an_edge_table_is_refused() {
     parquet_io::write_batch(&wrong, &file).unwrap();
 
     let fresh = TestStore::slatedb_mem();
-    let mut r: Graph<_, Employment> = Graph::new(fresh);
+    let mut r: Graph<_, Employment> = Graph::open(fresh).unwrap();
     let err = r
         .import_table(&wrong, ns_of)
         .expect_err("a document table is not an edge table");

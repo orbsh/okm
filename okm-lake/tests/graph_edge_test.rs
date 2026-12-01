@@ -156,7 +156,7 @@ fn head(src: NodeRef, dst: NodeRef, predicate: &str) -> EdgeHead {
 #[test]
 fn the_edge_set_is_the_identities_in_handle_order() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store);
+    let mut g: Graph<_, Employment> = Graph::open(store).unwrap();
     assert!(g.edges().unwrap().is_empty(), "an empty graph has no edges");
 
     // Linked dst 9, 11, 7: the answer is the HANDLE order the faces are keyed
@@ -194,7 +194,7 @@ fn the_edge_set_is_the_identities_in_handle_order() {
 #[test]
 fn link_traverse_and_fetch_back_with_attributes() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
 
     let attrs = Employment {
         since_year: 2020,
@@ -242,7 +242,7 @@ fn link_traverse_and_fetch_back_with_attributes() {
 #[test]
 fn predicates_are_listed_from_the_predicate_vocabulary() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
 
     link(
         &mut g,
@@ -291,7 +291,7 @@ fn the_predicate_cursor_is_the_id_faces_bare_prefix() {
         okm_core::write_slot(&mut k, s);
         k
     };
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     link(
         &mut g,
         head(user(1), org(9), "employs"),
@@ -317,7 +317,7 @@ fn the_predicate_cursor_is_the_id_faces_bare_prefix() {
     // A second handle is a fresh cache — the process-boundary case the cursor
     // exists for. Numbering resumes past the allocated predicate instead of
     // restarting at zero.
-    let mut g2: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g2: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     assert_eq!(
         g2.predicate_vocab_name(0).unwrap().as_deref(),
         Some("employs")
@@ -347,7 +347,7 @@ fn the_predicate_cursor_is_the_id_faces_bare_prefix() {
 #[test]
 fn unlink_and_relabeled_parallel_edges() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
 
     let employs = link(
         &mut g,
@@ -396,7 +396,7 @@ fn unlink_and_relabeled_parallel_edges() {
 #[test]
 fn unlink_deletes_the_declared_face_entry_exactly() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     let a = Employment {
         since_year: 2020,
         weight: 1,
@@ -439,7 +439,7 @@ fn a_different_head_is_a_different_edge() {
     // head is not an in-place edit — it is a SECOND edge. The first row, its
     // faces and its declared entry all stay where they are.
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     let a = Employment {
         since_year: 2020,
         weight: 1,
@@ -491,7 +491,7 @@ fn same_head_reassert_retires_the_old_face_entry() {
     // the new entries without retiring the old ones leaves the id on the face
     // twice — and a range read over that face serves the row twice.
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     let before = Employment {
         since_year: 100,
         weight: 1,
@@ -575,7 +575,7 @@ fn same_head_reassert_retires_the_old_face_entry() {
 #[test]
 fn member_set_is_checked_at_write() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     // ns 12 is nobody's collection in this graph.
     let stranger = NodeRef::new(&12u16.to_be_bytes(), &1u64.to_be_bytes());
     let err = link(
@@ -601,7 +601,7 @@ fn member_set_is_checked_at_write() {
 #[test]
 fn a_fragment_is_one_commit_and_a_document_is_another() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     let nodes = okm_core::Collection::open(store.clone()).unwrap();
 
     // The fragment IS the unit of atomicity (ADR-0066 §7): there is no
@@ -634,7 +634,7 @@ fn node_kind_filter_intersects_typed_traversal() {
     // face, intersected in memory — two cheap faces, one convergence.
     let store = okm_async::TestStore::slatedb_mem();
     let orgs = okm_core::Collection::open(store.clone()).unwrap();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
 
     // Org 9 kind=2, Org 10 kind=3.
     orgs.put(&OrgId { id: 9 }, &Org { kind: 2, active: 1 })
@@ -723,7 +723,7 @@ fn hex_lock_one_link() {
     // row is FIXED WIDTH — `[src_h 8][pred 2][dst_h 8]` — so every face of the
     // edge is the same eighteen bytes and no face needs a width to cut it.
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     let attrs = Employment {
         since_year: 2020,
         weight: 0,
@@ -942,7 +942,7 @@ fn hex_lock_one_link() {
 #[test]
 fn neighbor_nodes_resolve_to_node_refs() {
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
 
     let a1 = Employment {
         since_year: 2020,
@@ -999,7 +999,7 @@ fn the_edge_set_exports_as_a_table_with_named_endpoints() {
     use arrow::array::{Array, BinaryArray};
 
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     let k = link(
         &mut g,
         head(user(1), org(9), "employs"),
@@ -1083,7 +1083,7 @@ fn reindex_rebuilds_the_derived_faces_one_chunk_at_a_time() {
     // the tuple AND the payload) — with the ops split across commits, so a large
     // edge set costs one chunk of memory instead of one batch of every entry.
     let store = okm_async::TestStore::slatedb_mem();
-    let mut g: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     for id in 1..=5u64 {
         link(
             &mut g,
@@ -1135,7 +1135,7 @@ fn reindex_rebuilds_the_derived_faces_one_chunk_at_a_time() {
     assert_eq!(g.in_edges(&org(9)).unwrap().len(), 5);
 
     // One commit instead of many answers the same question about the same rows.
-    let mut g2: Graph<_, Employment> = Graph::new(store.clone());
+    let mut g2: Graph<_, Employment> = Graph::open(store.clone()).unwrap();
     assert_eq!(g2.reindex(usize::MAX).unwrap(), 5);
     assert_eq!(g2.out_edges(&user(3)).unwrap().len(), 1);
     assert_eq!(g2.in_edges(&org(9)).unwrap().len(), 5);

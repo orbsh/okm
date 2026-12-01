@@ -501,12 +501,8 @@ fn drain_one(
     }
 
     // Only now: the files that cover the window exist, and so do their manifests.
-    write_position(store, &cfg.consumer, &win.table, &format!("{last}.segment"))
-        .map_err(DrainError::new)?;
-
     // The Delta view: this window is one more `add` per file in the log, not a rebuild of
-    // everything before it. Committed after the position moves, because a log entry
-    // describes a file that exists. Every file under `data/` is offered so a deleted or
+    // everything before it. Every file under `data/` is offered so a deleted or
     // never-written log heals itself; the ones already recorded are skipped.
     let files = scan_data(store, &win.table)?;
     // The key columns travel into the log's schema metadata (`okm.key`): a reader that
@@ -514,6 +510,15 @@ fn drain_one(
     // that is (ADR-0058 § Amendment).
     delta::commit_files(store, &win.table, &files, &key_names)
         .map_err(|e| DrainError::new(format!("delta: {e}")))?;
+
+    // The watermark IS the lake's commit (drain-contract): it moves only after the version
+    // naming this window's files is claimed. A crash between the two leaves the position
+    // behind a committed window, and the next pass re-takes it — `commit_files` skips files
+    // already recorded, so the retry is idempotent. The reverse order strands the last
+    // window: a position past a commit that never landed, and a quiet table never drains
+    // again to heal it.
+    write_position(store, &cfg.consumer, &win.table, &format!("{last}.segment"))
+        .map_err(DrainError::new)?;
     report.metadata += 1;
 
     report.segments += win.segments.len();
