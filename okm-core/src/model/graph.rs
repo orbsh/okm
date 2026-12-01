@@ -786,11 +786,12 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     pub fn has_edges(&self) -> crate::error::Result<bool> {
         let prefix = self.face_key(EDGE_OUT_SLOT, &[]);
         let end = crate::engine::storage::prefix_end(&prefix);
-        Ok(self
-            .store
-            .scan_range(&prefix, end.as_deref())
-            .next()
-            .is_some())
+        // A read fault is not evidence of edges: propagate it instead of counting it.
+        match self.store.scan_range(&prefix, end.as_deref()).next() {
+            Some(Ok(_)) => Ok(true),
+            Some(Err(e)) => Err(e),
+            None => Ok(false),
+        }
     }
 
     /// Does an edge sit at this row identity? One point read of 0x06 — the delete
