@@ -265,13 +265,17 @@ fn human(bytes: u64) -> String {
 }
 
 fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
-    if !hex.len().is_multiple_of(2) {
+    let bytes = hex.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
         return Err(format!("`{hex}`: odd-length hex header"));
     }
-    (0..hex.len())
+    // Slice the BYTES: a `&str` slice by byte index panics when the input is not ASCII.
+    (0..bytes.len())
         .step_by(2)
         .map(|i| {
-            u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| format!("`{hex}`: not a hex header"))
+            let pair = std::str::from_utf8(&bytes[i..i + 2])
+                .map_err(|_| format!("`{hex}`: not a hex header"))?;
+            u8::from_str_radix(pair, 16).map_err(|_| format!("`{hex}`: not a hex header"))
         })
         .collect()
 }
