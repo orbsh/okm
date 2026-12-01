@@ -259,6 +259,11 @@ impl<T: WireTransport> WireClient<T> {
             .await?;
         debug_assert!(resp.tail.is_some(), "stream answer is a chunk");
         st.done = resp.tail != Some(TAIL_MORE);
+        // A non-final chunk with no hits would leave the cursor where it was and re-request
+        // the same page forever; refuse rather than spin.
+        if resp.hits.is_empty() && !st.done {
+            return Err("scan stream: an empty chunk that is not final".into());
+        }
         st.buf.extend(resp.hits);
         // The eager walk never CONSUMES the buffer, so the cursor must
         // advance here — the last key of the latest chunk. (The sync
