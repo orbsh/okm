@@ -349,7 +349,8 @@ impl<'a, S: VirtualStorage> Handles<'a, S> {
                 continue;
             };
             if handle > last {
-                continue;
+                // Keys are handle-ordered, so nothing past `last` can match.
+                break;
             }
             found.push((handle, node));
         }
