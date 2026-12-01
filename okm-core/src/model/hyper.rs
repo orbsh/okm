@@ -2985,19 +2985,42 @@ impl<S: VirtualStorage, G: GraphEncode + Default> Graph<S, G> {
     /// Refusals are the caller's to ignore, exactly as in [`Graph::retract`]: a
     /// head no row holds is nothing to do.
     pub fn replace(&mut self, fragment: Fragment<G>) -> Result<ReplaceReport> {
-        self.check_cut_is_stated(&fragment)?;
         let mut batch = Batch::default();
+        let report = self.replace_fragment_into(&mut batch, fragment)?;
+        self.store().commit_batch(&batch)?;
+        Ok(report)
+    }
+
+    /// The same replacement, encoded into a batch the CALLER owns and commits.
+    ///
+    /// This is the seam for a store whose own documents have to die with the graph
+    /// change: k10r purges the loser entity row and its vector beside a merge, and
+    /// two commits there leave a window in which the rows outlive the edges it moved
+    /// (a name that no edge reaches, and that the next write would adopt). With one
+    /// batch the window closes: either the whole replacement lands or none of it.
+    ///
+    /// The caller's ops must be appended AFTER this call — the plan is computed
+    /// against committed state, so a document written into `batch` beforehand is not
+    /// an input to it (the documented order of ADR-0003: plan, then commit).
+    ///
+    /// Named for its object, not for its carrier: `replace_into` on this type is the
+    /// EDGE-attribute replace, and one name would be two verbs.
+    pub fn replace_fragment_into(
+        &mut self,
+        batch: &mut Batch,
+        fragment: Fragment<G>,
+    ) -> Result<ReplaceReport> {
+        self.check_cut_is_stated(&fragment)?;
         let (doomed, nodes, plan) = self.retract_plan(&fragment)?;
         let mut edges = 0;
         for row in &doomed {
             if !self.has_row(row)? {
                 continue;
             }
-            self.purge_into(&mut batch, row)?;
+            self.purge_into(batch, row)?;
             edges += 1;
         }
-        let written = fragment.write_into(self, &mut batch, plan)?;
-        self.store().commit_batch(&batch)?;
+        let written = fragment.write_into(self, batch, plan)?;
         Ok(ReplaceReport {
             nodes: nodes.len(),
             edges,

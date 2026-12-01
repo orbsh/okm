@@ -2600,3 +2600,67 @@ fn a_repoint_without_a_node_delete_does_not_duplicate() {
         );
     }
 }
+
+/// The CALLER owns the commit boundary: `replace_fragment_into` plans and encodes the
+/// replacement, and nothing is visible until the caller commits the batch it was handed.
+///
+/// That is the seam a store needs when its own documents must live or die with the graph
+/// change — k10r purges a merged-away entity row and its vector beside the edge move, and
+/// two commits there leave a window where the rows outlive the edges. Here it is asserted
+/// the only way a unit test can: the replacement answers its report, the store has NOT
+/// moved, and one commit moves everything.
+#[test]
+fn a_replacement_written_into_a_caller_batch_lands_only_on_commit() {
+    for (engine, store) in TestStore::matrix() {
+        let mut g = graph(&store);
+        let mut facts = Fragment::<Employment>::new([
+            edge(person(1), person(2)),
+            edge(person(2), org(9)),
+        ]);
+        facts.on_edge_conflict(|_stored, _declared| Employment { weight: 1 });
+        g.incorporate(facts)
+            .unwrap_or_else(|e| panic!("{engine}: facts: {e}"));
+
+        let mut replacement = Fragment::<Employment>::new([]);
+        replacement
+            .repoint(head(person(2), org(9)), head(person(1), org(9)))
+            // Every half-edge the deleted entity leaves behind is stated (okm's rule):
+            // the edge it shares with person(1) becomes a self-loop, so it goes.
+            .delete_edge(head(person(1), person(2)))
+            .delete_node(person(2));
+
+        let mut batch = okm_core::Batch::default();
+        let report = g
+            .replace_fragment_into(&mut batch, replacement)
+            .unwrap_or_else(|e| panic!("{engine}: encode: {e}"));
+        assert!(report.edges > 0, "{engine}: the plan names the rows it retracts");
+        assert!(
+            !batch.is_empty(),
+            "{engine}: the ops are in the caller's batch, not in the store"
+        );
+        let killed = g
+            .key_of(&head(person(2), org(9)))
+            .expect("lookup")
+            .expect("interned");
+        assert!(
+            g.get_edge(&killed).expect("read").is_some(),
+            "{engine}: nothing has landed before the commit"
+        );
+
+        g.store()
+            .commit_batch(&batch)
+            .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
+        assert!(
+            g.get_edge(&killed).expect("read").is_none(),
+            "{engine}: the retracted head is gone"
+        );
+        let moved = g
+            .key_of(&head(person(1), org(9)))
+            .expect("lookup")
+            .expect("interned");
+        assert!(
+            g.get_edge(&moved).expect("read").is_some(),
+            "{engine}: and the re-pointed head stands"
+        );
+    }
+}
