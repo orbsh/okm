@@ -90,8 +90,23 @@ fn steel_to_value(name: &str, kind: okm_core::FieldType, v: &SteelVal) -> Result
             {
                 match kind {
                     FieldType::Quant(_) => Value::F64(*f),
-                    FieldType::Offset(_) => Value::I64(*f as i64),
-                    _ => Value::U64(*f as u64),
+                    FieldType::Offset(_) => {
+                        if !f.is_finite()
+                            || f.fract() != 0.0
+                            || *f < i64::MIN as f64
+                            || *f > i64::MAX as f64
+                        {
+                            return Err(bad("integer-valued f64"));
+                        }
+                        Value::I64(*f as i64)
+                    }
+                    _ => {
+                        // A fractional or negative value would truncate silently.
+                        if !f.is_finite() || f.fract() != 0.0 || *f < 0.0 || *f > u64::MAX as f64 {
+                            return Err(bad("non-negative integer-valued f64"));
+                        }
+                        Value::U64(*f as u64)
+                    }
                 }
             }
             BoolV(b) => Value::Bool(*b),
