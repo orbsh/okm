@@ -119,7 +119,7 @@ The cost is duplication: a string repeated every hour is stored once per hour. T
 
 ### 7. The escalation chain, kept inside the part
 
-Dictionary #0 sits at a fixed offset in `part-<n>.dict` (straight after its header) so the common case needs no indirection. Each block header holds `width`, `count` and `prev_offset`; when a block's id space is exhausted (65,535 at u16) a new block is appended with double the width and its `prev_offset` names the block before it.
+Dictionary #0 sits at a fixed offset in `part-<n>.dict` (straight after its header) so the common case needs no indirection. Each block header holds `width`, `count` and `prev_offset`; when a block's id space is exhausted (65,535 at u16) a new block is appended with double the width and its `prev_offset` names the block before it. A tier may be more than one block — a durability flush closes the open block and continues at the same width — so the kind byte names the tier and the id is global within it: a block boundary is not an identity boundary, and only the width's id space running out moves the code.
 
 The chain is walked BACKWARDS from the newest block, and here is why that matters: the newest block is named by `<bucket>/part-<n>.dict.tail`, a four-byte file replaced by rename. Rename is atomic, so growing the dictionary — the only event that used to require patching a header in place — becomes another append plus a rename. **A part therefore has no in-place mutation at all**, which is what makes §2's claim true: the only thing a crash can damage is the tail of a file, and the only tail that matters is the one being appended to. A reader that meets `n = 3` before any `n = 2` walks `prev_offset` twice. The chain is per part, so "widen" happens at most twice in the life of a file.
 

@@ -114,7 +114,7 @@ fn the_first_nine_copies_stay_inline_and_the_tenth_is_coded() {
 }
 
 #[test]
-fn a_full_block_widens_the_chain_and_the_reader_still_resolves_old_codes() {
+fn a_full_page_continues_at_the_same_width_and_the_reader_still_resolves() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = config();
     config.dict = Some(DictConfig {
@@ -142,6 +142,42 @@ fn a_full_block_widens_the_chain_and_the_reader_still_resolves_old_codes() {
     assert!(
         count_blocks(&dict) >= 2,
         "eight strings with three slots per block need more than one block"
+    );
+}
+
+#[test]
+fn many_pages_share_one_code_and_every_row_still_resolves() {
+    // Pages are unbounded, codes are three: a page that fills continues at the same width,
+    // so it shares the tier's code and its ids carry on. Past the old u8 page limit (240)
+    // the codes must still resolve — the defect this guards is a kind byte that collides
+    // once the pages outrun the byte, which silently decoded one string as another.
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config();
+    config.dict = Some(DictConfig {
+        tiers: DictConfig::default().tiers,
+        block_entries: 1,
+    });
+    let mut log = Log::open(dir.path(), config).unwrap();
+    let mut texts = Vec::new();
+    for index in 0..300u64 {
+        let text = format!("a message long enough to earn a code, number {index:04}");
+        texts.push(text.clone());
+        log.append(&one_string(&text)).unwrap();
+        log.append(&one_string(&text)).unwrap();
+    }
+    log.seal().unwrap();
+
+    let rows = log.read(0, 1000).unwrap();
+    assert_eq!(rows.len(), 600);
+    for row in &rows {
+        let expected = &texts[row.1 as usize / 2];
+        assert_eq!(row.2.get(1).unwrap().as_str().unwrap(), expected);
+    }
+    let part = log.parts().unwrap().remove(0);
+    let dict = std::fs::read(part.path.with_extension("dict")).unwrap();
+    assert!(
+        count_blocks(&dict) > 240,
+        "the point: more pages than the old one-byte code could name"
     );
 }
 

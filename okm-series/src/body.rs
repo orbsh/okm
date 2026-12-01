@@ -17,7 +17,8 @@ pub const KIND_U64: u8 = 2;
 pub const KIND_I64: u8 = 3;
 pub const KIND_F64: u8 = 4;
 
-/// The first kind code that means "a code in dictionary block `kind - DICT_BASE`".
+/// The first kind code that means "a code in dictionary tier `kind - DICT_BASE`" (0 → u16
+/// ids, 1 → u32, 2 → u64). The code names the tier, not a page; ids are global within it.
 pub const DICT_BASE: u8 = 16;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,8 +104,8 @@ impl Body {
     }
 
     /// Encode with a dictionary in hand: a string the dictionary has settled becomes a
-    /// code (`kind = DICT_BASE + block`, then that block's width in bytes), and
-    /// everything else stays inline.
+    /// code (`kind = DICT_BASE + tier`, then that tier's width in bytes), and everything
+    /// else stays inline.
     pub fn encode_with(&self, dict: Option<&mut Dict>) -> Vec<u8> {
         let mut dict = dict;
         let mut out = Vec::with_capacity(16 * self.items.len());
