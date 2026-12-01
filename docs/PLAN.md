@@ -99,6 +99,18 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
+- [ ] Audit leftovers (2026-12-01) — reviewed, not fixed; each line names the decision that unblocks it:
+  - [ ] Cluster allocation has no per-kind watermark: `next_free_cluster` scans `[ns][0x0A][kind]` per issue, so k clusters cost O(k²) reads — a cursor row per kind presumes ONE writer per ns, and that contract is not stated anywhere yet
+  - [ ] `publish` puts its data files with overwrite before claiming the version, so two publishers sharing a file name can leave bytes the log's size and stats do not describe — the fix is an order (claim, then write) or a `put_new` refusal, not a retry
+  - [ ] `SlatedbSync` scan streams the whole range into an unbounded channel inside the driver loop, so no other command runs until it ends; a bounded channel would block the driver instead — the fix is a pull-shaped command
+  - [ ] The series LOCK is read-then-write (`acquire_lock`): two processes can both pass the check and both write it, so both believe they own the log, and the liveness rule is `/proc`-only — needs an atomic claim (O_EXCL) plus a portable stale rule
+  - [ ] Cross-stream reads pick rows in offset order and sort by time afterwards, so a later-offset part holding earlier timestamps is truncated away before the sort — needs a k-way merge over parts, not a wider window
+  - [ ] `vacuum` cannot reclaim a file removed before the newest checkpoint (an unbounded leak): the checkpoint carries no remove, so pre-checkpoint deletions leave state entirely — needs tombstones in the checkpoint
+  - [ ] `okm-series` writes a `.dict.tail` (fsync + rename) on every dictionary flush and never reads it: ADR-0046 §5's backwards chain from the tail is not what the code does — either the write goes or the read arrives, and that is an ADR-0046 decision
+  - [ ] `status`/`maybe_fold` read a store error, and a missing live file, as zero bytes (the `okm_op` half of this finding is fixed) — the honest answer is "unknown", which the status shape has no room for
+  - [ ] Encoding is infallible by signature (`ByteReduce::seed`, `encode_payload`, the Python reduce seed): a value nested too deep and a seed that raises are both silently dropped — a fallible encode is an ADR-0012 decision, not a patch
+  - [ ] `includes(Secret)` is accepted where `fields(Secret)` is refused, so ciphertext is copied into index values — ADR-0069 surface decision
+  - [ ] Binding leftovers, each a small surface fix with no decision behind it: steel decodes u64/i64 through `as isize` while its encode side is range-checked; steel's codec-schema `thread_local` has no release path; entry drops non-string map names silently; `F23` is dead code from the retired spaced-type arms
 
 ## Closed — decided against
 
