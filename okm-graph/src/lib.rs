@@ -23,9 +23,11 @@
 )]
 
 /// One label-propagation iteration: every node adopts the most common
-/// label among its neighbors (ties → keep current). `labels` maps node
-/// identity → current label; `neighbors` supplies each node's neighbor
-/// set (the caller's per-node prefix scan over the edge entry space).
+/// label among its neighbors, ties broken by the SMALLEST label (synchronous
+/// propagation with "keep current" never converges on symmetric structures —
+/// a perfect triangle ties forever). `labels` maps node identity → current
+/// label; `neighbors` supplies each node's neighbor set (the caller's
+/// per-node prefix scan over the edge entry space).
 /// Returns the next generation. Convergence check belongs to the
 /// caller — compare generations and stop when unchanged.
 pub fn label_propagation_step<N, L>(
