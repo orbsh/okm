@@ -194,7 +194,17 @@ pub fn file_summary(bytes: &[u8]) -> Result<FileSummary, String> {
 /// strings lexicographically — which is what the Parquet statistics were built from.
 fn pick(a: serde_json::Value, b: serde_json::Value, want_min: bool) -> serde_json::Value {
     let less = match (&a, &b) {
-        (serde_json::Value::Number(x), serde_json::Value::Number(y)) => x.as_f64() <= y.as_f64(),
+        // Integers compare exactly: f64 rounds past 2^53, which would keep the wrong
+        // extreme in a folded bound.
+        (serde_json::Value::Number(x), serde_json::Value::Number(y)) => {
+            match (x.as_i64(), y.as_i64()) {
+                (Some(x), Some(y)) => x <= y,
+                _ => match (x.as_u64(), y.as_u64()) {
+                    (Some(x), Some(y)) => x <= y,
+                    _ => x.as_f64() <= y.as_f64(),
+                },
+            }
+        }
         (serde_json::Value::String(x), serde_json::Value::String(y)) => x <= y,
         (serde_json::Value::Bool(x), serde_json::Value::Bool(y)) => x <= y,
         _ => true,
@@ -303,15 +313,21 @@ fn delta_type(field: &ArrowField) -> Option<String> {
 /// A commit describes a table, not the file that happened to trigger it: dropping a field
 /// because this window did not carry it would hand a reader a table that quietly lost a
 /// column (and the Delta metadata would disagree with the files already in `data/`).
-fn union_columns(existing_schema: &str, file: &[(String, String)]) -> Vec<(String, String)> {
+fn union_columns(
+    existing_schema: &str,
+    file: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
     let mut out: Vec<(String, String)> = Vec::new();
-    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(existing_schema)
-        && let Some(fields) = parsed["fields"].as_array()
-    {
-        for field in fields {
-            if let (Some(name), Some(ty)) = (field["name"].as_str(), field["type"].as_str()) {
-                out.push((name.to_string(), ty.to_string()));
-            }
+    // The stored schema is the table's declaration, not a hint: a string that does not
+    // parse must refuse the commit, never narrow the table to this window's columns.
+    let parsed = serde_json::from_str::<serde_json::Value>(existing_schema)
+        .map_err(|e| format!("the log's schemaString does not parse: {e}"))?;
+    let fields = parsed["fields"]
+        .as_array()
+        .ok_or_else(|| "the log's schemaString has no `fields` array".to_string())?;
+    for field in fields {
+        if let (Some(name), Some(ty)) = (field["name"].as_str(), field["type"].as_str()) {
+            out.push((name.to_string(), ty.to_string()));
         }
     }
     for (name, ty) in file {
@@ -319,7 +335,7 @@ fn union_columns(existing_schema: &str, file: &[(String, String)]) -> Vec<(Strin
             out.push((name.clone(), ty.clone()));
         }
     }
-    out
+    Ok(out)
 }
 
 /// The partition values that place a file in the table's key space, by column.
@@ -637,7 +653,7 @@ pub fn commit_files(
     // window without them must not retract the column from a table that already declared
     // it — a reader would lose the file's other half (ADR-0058 § Amendment).
     let columns = match state.schema.as_deref() {
-        Some(existing) => union_columns(existing, &summary.columns),
+        Some(existing) => union_columns(existing, &summary.columns)?,
         None => summary.columns.clone(),
     };
     let schema = schema_json(&columns, keys);
@@ -944,11 +960,8 @@ pub fn commit_compaction(
     for addition in adds {
         let relative = addition.path.clone();
         let summary = file_summary(&store.get(&crate::store::table_key(table, &relative))?)?;
-        if schema_json(
-            &union_columns(&state.schema.clone().unwrap_or_default(), &summary.columns),
-            keys,
-        ) != state.schema.clone().unwrap_or_default()
-        {
+        let union = union_columns(&state.schema.clone().unwrap_or_default(), &summary.columns)?;
+        if schema_json(&union, keys) != state.schema.clone().unwrap_or_default() {
             return Err(format!(
                 "{}: the folded file does not carry the table's schema",
                 addition.path
