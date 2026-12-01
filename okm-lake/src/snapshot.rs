@@ -553,8 +553,20 @@ pub mod parquet_io {
             .fields()
             .iter()
             .position(|f| f.name() == "variant");
+        // The row's payload columns are the DECLARED fields — not the change table's log
+        // columns (`okm_op`/`okm_slot`/`okm_seq`, ADR-0058) and not the `variant` segment.
+        // A segment-only row has every declared column null but `okm_op` present, so
+        // counting the log columns would make it look like a real (all-null → default)
+        // payload and fabricate a document the export never had.
+        let schema = batch.schema();
         let payload_cols: Vec<usize> = (nkey..batch.num_columns())
-            .filter(|i| Some(*i) != variant_idx)
+            .filter(|i| {
+                let name = schema.field(*i).name().as_str();
+                Some(*i) != variant_idx
+                    && name != "okm_op"
+                    && name != "okm_slot"
+                    && name != "okm_seq"
+            })
             .collect();
         for document in 0..n {
             let key = K::decode(&keys[document]);
