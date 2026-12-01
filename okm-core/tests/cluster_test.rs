@@ -2691,3 +2691,71 @@ fn a_replacement_written_into_a_caller_batch_lands_only_on_commit() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// A refused fragment leaves no kind behind
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_refused_fragment_leaves_no_kind_in_the_vocabulary() {
+    for (engine, store) in TestStore::matrix() {
+        let mut g = graph(&store);
+        // The kind is interned on the way in; step 3 then refuses id 0. If the
+        // vocabulary row went straight to the store, the label would survive a
+        // fragment that wrote nothing, and the refusal would be a lie.
+        let mut fragment = Fragment::<Employment>::new([]);
+        fragment.cluster(Cluster::edges("refused-kind", Dict::new()).at(0));
+        let err = g
+            .incorporate(fragment)
+            .expect_err("cluster_id 0 is reserved");
+        assert!(
+            matches!(err, Error::ReservedClusterId),
+            "{engine}: unexpected error: {err:?}"
+        );
+        assert_eq!(
+            clusters(&store)
+                .kind_of("refused-kind")
+                .expect("kind probe"),
+            None,
+            "{engine}: a refused fragment interned its kind"
+        );
+
+        // The predicate takes the same door: an edge's vocabulary row is part of the
+        // batch, not a commit of its own.
+        let mut fragment = Fragment::<Employment>::new([Decl::edge(EdgeHead {
+            src: person(1),
+            dst: org(1),
+            predicate: "refused-predicate".to_string(),
+        })]);
+        fragment.cluster(Cluster::edges("refused-kind", Dict::new()).at(0));
+        let err = g
+            .incorporate(fragment)
+            .expect_err("cluster_id 0 is reserved");
+        assert!(
+            matches!(err, Error::ReservedClusterId),
+            "{engine}: unexpected error: {err:?}"
+        );
+        let names: Vec<String> = g
+            .predicates()
+            .expect("predicates")
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        assert!(
+            !names.iter().any(|n| n == "refused-predicate"),
+            "{engine}: a refused fragment interned its predicate: {names:?}"
+        );
+
+        // And the id space is untouched: the next declaration takes the first id.
+        let mut fragment = Fragment::<Employment>::new([]);
+        fragment.cluster(Cluster::edges("after-the-refusal", Dict::new()));
+        g.incorporate(fragment).expect("a real declaration");
+        assert_eq!(
+            clusters(&store)
+                .kind_of("after-the-refusal")
+                .expect("kind probe"),
+            Some(Kind(0)),
+            "{engine}: the refused fragment consumed a kind id"
+        );
+    }
+}

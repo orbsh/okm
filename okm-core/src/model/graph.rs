@@ -1014,9 +1014,19 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     /// same discipline as every other vocabulary in OKM. Separate from the
     /// payload's field-name vocabulary (0x02/0x03): two allocators in one
     /// id space would hand the same id to two names.
-    fn predicate_vocab_id(&mut self, predicate: &str) -> crate::error::Result<u16> {
-        let Self { store, vocab, .. } = self;
-        let mut door = Faces::<_, PredicateId>::new(&*store, &self.ns, PREDICATE_VOCAB);
+    /// The batch-aware spelling: the vocabulary row rides the caller's batch, so
+    /// a fragment that is refused later leaves no predicate behind (ADR-0069's
+    /// rule, which the typed write path is here to honour).
+    fn predicate_vocab_into(
+        &mut self,
+        batch: &mut Batch,
+        predicate: &str,
+    ) -> crate::error::Result<u16> {
+        let Self {
+            store, vocab, ns, ..
+        } = self;
+        let adapter = BatchStore::new(&*store, batch);
+        let mut door = Faces::<_, PredicateId>::new(&adapter, &*ns, PREDICATE_VOCAB);
         vocab.ensure(&mut door, predicate)
     }
 
@@ -1076,10 +1086,14 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     ///
     /// Two heads that name the same predicate answer the same key, which is what
     /// makes a second write of an edge a re-assertion rather than a second row.
-    pub(crate) fn write_key(&mut self, head: &EdgeHead) -> crate::error::Result<EdgeKey> {
+    pub(crate) fn write_key(
+        &mut self,
+        batch: &mut Batch,
+        head: &EdgeHead,
+    ) -> crate::error::Result<EdgeKey> {
         self.check_endpoint("src", &head.src)?;
         self.check_endpoint("dst", &head.dst)?;
-        let predicate = self.predicate_vocab_id(&head.predicate)?;
+        let predicate = self.predicate_vocab_into(batch, &head.predicate)?;
         Ok(EdgeKey {
             src: head.src.clone(),
             predicate,
@@ -1168,7 +1182,8 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     /// whatever widths the member tables declare.
     pub fn rows(&self) -> crate::error::Result<Vec<HandleKey>> {
         let mut rows = Vec::new();
-        for (suffix, _) in scan_suffix_kv(&self.store, &face_key(&self.ns, EDGE_OUT_SLOT))? {
+        // Keys only: the value is the edge payload and the row is the key's suffix.
+        for suffix in self.store.scan_suffix(&face_key(&self.ns, EDGE_OUT_SLOT))? {
             if let Some(row) = HandleKey::parse(&suffix) {
                 rows.push(row);
             }
@@ -1271,7 +1286,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     ) -> crate::error::Result<(EdgeKey, HandleKey)> {
         self.check_endpoint("src", &head.src)?;
         self.check_endpoint("dst", &head.dst)?;
-        let predicate = self.predicate_vocab_id(&head.predicate)?;
+        let predicate = self.predicate_vocab_into(batch, &head.predicate)?;
         let key = EdgeKey {
             src: head.src.clone(),
             predicate,

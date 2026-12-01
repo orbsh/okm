@@ -411,8 +411,10 @@ fn next_free_cluster<S: VirtualStorage + ?Sized>(
     kind: Kind,
 ) -> Result<u64, String> {
     let mut next = 1u64;
-    for (suffix, _) in
-        scan_suffix_kv(store, &clusters_prefix(ns, kind)).map_err(|e| e.to_string())?
+    // Keys only: each value here is a cluster payload, and this walk reads one u64.
+    for suffix in store
+        .scan_suffix(&clusters_prefix(ns, kind))
+        .map_err(|e| e.to_string())?
     {
         if let Some(id) = be_u64(&suffix) {
             next = next.max(id.saturating_add(1));

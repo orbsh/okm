@@ -784,7 +784,8 @@ fn next_free_cluster<S: VirtualStorage + ?Sized>(
     kind: Kind,
 ) -> Result<u64> {
     let mut next = 1u64;
-    for (suffix, _) in scan_suffix_kv(store, &clusters_prefix(ns, kind))? {
+    // Keys only: each value here is a cluster payload, and this walk reads one u64.
+    for suffix in store.scan_suffix(&clusters_prefix(ns, kind))? {
         if let Some(id) = be_u64(&suffix) {
             next = next.max(id.saturating_add(1));
         }
@@ -2204,7 +2205,7 @@ impl<G: GraphEncode + Default> Fragment<G> {
             let Some(body) = graph.get_edge(&from_key)? else {
                 continue;
             };
-            let to_key = graph.write_key(&to)?;
+            let to_key = graph.write_key(batch, &to)?;
             let moved = G::decode_payload(&body.payload);
             let stored = graph.get_edge(&to_key)?.map(|row| row.payload);
             let payload = match (stored.as_deref(), self.edge_conflict.as_ref()) {
@@ -2237,7 +2238,7 @@ impl<G: GraphEncode + Default> Fragment<G> {
             };
             // The vocabulary id is part of the row, so the predicate is interned
             // before the existence probe — the write would intern it anyway.
-            let key = graph.write_key(head)?;
+            let key = graph.write_key(batch, head)?;
             // A moved assertion: the prepass resolved its payload, and the row it
             // replaces is already queued for retraction.
             if let Some(payload) = carried.remove(&(
@@ -2327,15 +2328,16 @@ impl<G: GraphEncode + Default> Fragment<G> {
         let batch_edges: Vec<HandleKey> = batch_rows;
 
         // ---- 3. Cluster ids: allocated at run time, per kind ----
-        // A declaration speaks a LABEL and this is where it becomes an id, in the
-        // same batch that writes the row — exactly what an edge's predicate does.
-        // The vocabulary row lands with the cluster (0x0A/0x0B), so a caller never
-        // mints a kind before naming one, and the two cannot drift.
         // A declaration speaks a LABEL; this is where it becomes an id, in the
-        // batch that writes the row — the same door a predicate comes through.
+        // batch that writes the row — the same door the predicate comes through.
+        // The vocabulary row (0x0A/0x0B) lands inside `batch`, so a fragment
+        // refused in step 4 or 5 leaves no kind behind.
         let mut declared_kinds: Vec<Kind> = Vec::with_capacity(self.clusters.len());
-        for cluster in &self.clusters {
-            declared_kinds.push(intern_kind(graph.store(), &ns, &cluster.kind)?);
+        {
+            let adapter = BatchStore::new(graph.store(), &mut *batch);
+            for cluster in &self.clusters {
+                declared_kinds.push(intern_kind(&adapter, &ns, &cluster.kind)?);
+            }
         }
         let mut kinds: BTreeSet<ClusterKindId> = BTreeSet::new();
         for kind in &declared_kinds {
