@@ -744,7 +744,12 @@ impl<S: VirtualStorage, E: GraphEncode> EdgeTable for Graph<S, E> {
             };
             let predicate = self
                 .predicate_vocab_name(body.predicate_vocab_id)?
-                .unwrap_or_default();
+                .ok_or_else(|| okm_core::error::Error::Corrupt {
+                    what: format!(
+                        "edge predicate id {} has no label; the export cannot name it",
+                        body.predicate_vocab_id
+                    ),
+                })?;
             // An endpoint carries an ADDRESS (the node's own header bytes); `name_of` maps
             // a TABLE to its name, so the generation bit comes off here — the caller never
             // has to know which range the node sits in (ADR-0075 §2).
