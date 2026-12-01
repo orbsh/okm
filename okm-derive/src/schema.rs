@@ -929,7 +929,7 @@ fn field_encoders(named: &syn::FieldsNamed, ctx: &str) -> syn::Result<Vec<FieldS
                         let count = u32::from_be_bytes(count_bytes) as usize;
                         offset += 4;
                         let payload = &b[offset..offset + len - 4];
-                        let mut elems = Vec::with_capacity(count);
+                        let mut elems = Vec::with_capacity(count.min(4096));
                         let mut p = 0usize;
                         for _ in 0..count { #elem_dec }
                         offset += len - 4;
@@ -1015,7 +1015,7 @@ fn field_encoders(named: &syn::FieldsNamed, ctx: &str) -> syn::Result<Vec<FieldS
                         let n = u32::from_be_bytes(b[offset..offset+4].try_into().unwrap()) as usize;
                         offset += 4;
                         let kl = <#k_parsed as ::okm_core::KeyEncode>::KEY_LEN;
-                        let mut keys = ::std::vec::Vec::with_capacity(n);
+                        let mut keys = ::std::vec::Vec::with_capacity(n.min(4096));
                         for _ in 0..n {
                             keys.push(<#k_parsed as ::okm_core::KeyEncode>::decode(&b[offset..offset+kl]));
                             offset += kl;
