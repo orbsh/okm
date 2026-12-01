@@ -245,9 +245,10 @@ fn emit_payload_encode(schema: &DocumentSchema) -> TS2 {
 }
 
 /// ---- decode: hot walk, cold TLV walk, defaults ----
-/// Each field becomes `let <name> = if <present> { <dec_val> } else {
-/// <default> };` — dec blocks read from b[offset..], advance offset, and
-/// yield the value.
+/// A hot field becomes `let <name> = <dec_val>;` — fixed width, so it is always
+/// present (ADR-0075 re-encodes rows before a new generation reads them). Cold
+/// fields are matches on their TLV tag, defaulting when the tag is absent. A dec
+/// block reads from b[offset..], advances offset, and yields the value.
 // reason: same as `emit_payload_encode` — the tag is the field's position in
 // `schema.fields`, which the iterator just yielded it from.
 #[allow(clippy::unwrap_used)]
@@ -259,20 +260,16 @@ fn emit_payload_decode(schema: &DocumentSchema) -> TS2 {
     for f in &hot_fields {
         let id = &f.ident;
         let dec = &f.dec;
-        let dflt = &f.default_expr;
-        let w = &f.width;
         // Hygiene (ADR-0053): these arms live in the same scope as the
         // `let <field> = …` bindings, so the template's own names are
-        // definition-site; `#id` / `#dflt` are interpolated and keep their
-        // call-site spans.
+        // definition-site; `#id` is interpolated and keeps its call-site span.
+        //
+        // Every hot field is fixed-width, so `offset + w` never exceeds `hot_end`:
+        // there is no defaulting arm, because a field cannot be missing from a hot
+        // segment (ADR-0075 re-encodes rows before a new generation reads them). The
+        // guard this replaced could never fire.
         hot_dec.extend(quote_spanned! { crate::hyg::mixed()=>
-            let #id = if offset + #w < hot_end + 1 {
-                #dec
-            } else {
-                // Truncated tail: field appended after this payload's
-                // hot segment was written → declared default.
-                #dflt
-            };
+            let #id = #dec;
         });
     }
     let mut cold_dec = quote! {};
@@ -1693,10 +1690,8 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         let t: syn::Type = syn::parse_str(ty_str).map_err(|e| {
             syn::Error::new_spanned(id, format!("bridge: bad type `{}`: {e}", ty_str))
         })?;
-        // Signed integers: widen to i64, store as UInt of the two's-
-        // complement bits? No — the map view has no signed kind yet;
-        // negative values round-trip through the typed path, and the map
-        // view lifts only unsigned/Str/Bytes/Bool for now. Documented.
+        // Signed integers lift as Int (two's complement preserved) so a signed field
+        // round-trips through the map view; the typed path stays the exact one.
         let is_signed = ty_str.starts_with('i');
         let is_bool = ty_str == "bool";
         let is_string = ty_str.starts_with("String");
