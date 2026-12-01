@@ -751,16 +751,17 @@ impl Inner {
             .record(leaf.prefix_off + keep, leaf.prefix_len - keep)
             .to_vec();
         let mut rewritten = Vec::with_capacity(leaf.n as usize);
+        let mut abandoned = 0usize;
         for old in leaf.slots[..leaf.n as usize].iter().copied() {
+            // The abandoned bytes are the OLD slot's records, not the new tails.
+            abandoned += old.suf_len as usize + old.val_len as usize;
             let mut tail = Vec::with_capacity(grow.len() + old.suf_len as usize);
             tail.extend_from_slice(&grow);
             tail.extend_from_slice(self.suffix(old));
             rewritten.push((tail, self.value(old).to_vec()));
         }
         self.waste += leaf.prefix_len as usize;
-        for (tail, value) in &rewritten {
-            self.waste += tail.len() + value.len();
-        }
+        self.waste += abandoned;
         let prefix_off = self.append(prefix, &[]).ok_or_else(too_big)?;
         let mut slots = [Slot::default(); LEAF_SLOTS];
         for (at, (tail, value)) in rewritten.iter().enumerate() {
