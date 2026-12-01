@@ -35,14 +35,27 @@ pub struct VacuumReport {
 ///
 /// `keep_versions` counts VERSIONS, not days: the log is the clock here, and a table that
 /// folds once a week has a different calendar from one that folds hourly.
+///
+/// `protect` is a live pin — the Delta version a `LakeBaseline` promised a reader. Retention
+/// is not allowed to drop below it: the effective floor is the lower of the retention window
+/// and the pin, so a file the pinned version still reads is never deleted, however far past
+/// the window that version now sits (ADR-0071 §4).
 pub fn vacuum(
     store: &dyn LakeStore,
     table: &str,
     keep_versions: u64,
+    protect: Option<u64>,
     dry_run: bool,
 ) -> Result<VacuumReport, String> {
     let (gone, latest) = delta::removed_files(store, table)?;
-    let floor = latest.saturating_sub(keep_versions);
+    let window_floor = latest.saturating_sub(keep_versions);
+    // A live baseline is a promise to a reader: a version the lake must stay readable at
+    // keeps its files even when the window has slid past it. The effective floor is the
+    // lower of the two, so the pin never loses a byte.
+    let floor = match protect {
+        Some(pin) => window_floor.min(pin),
+        None => window_floor,
+    };
     let live = delta::files_in_order(store, table)?.len();
     let mut report = VacuumReport {
         kept: live,
@@ -78,8 +91,9 @@ pub fn vacuum(
 pub fn vacuum_at(
     table_dir: &Path,
     keep_versions: u64,
+    protect: Option<u64>,
     dry_run: bool,
 ) -> Result<VacuumReport, String> {
     let (store, table) = delta::lake_of(table_dir)?;
-    vacuum(&store, &table, keep_versions, dry_run)
+    vacuum(&store, &table, keep_versions, protect, dry_run)
 }

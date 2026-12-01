@@ -29,7 +29,7 @@ One measured defect has to be fixed with it. The lake's parquet writer sets no `
 - **App disk**: the log directory becomes ≤ 1 GiB of deltas plus one small pointer. The permanent 1× table term is gone; the whole-host accounting moves from ~2× table to ~1× table plus a bounded window.
 - **Cross-host cutover**: the bulk comes from object storage, the tail is one shipped blob. A shared POSIX mount stops being required for the bulk; it is still required for the fence, or replaced by an object-store lease — which is a separate decision, not taken here.
 - **Restore**: lake@V plus segments, through the existing export/import path. Vocabulary ids re-intern (ADR-0032) and indexes rebuild, exactly as they do for an export today.
-- **Backup**: for an exported table the lake becomes the archive of record, so its retention (`vacuum` by `keep_versions`) *is* the backup retention and must be stated as such. Tables nobody exports still have no archive but their own.
+- **Backup**: for an exported table the lake becomes the archive of record, so its retention (`vacuum` by `keep_versions`) *is* the backup retention and must be stated as such. Retention also never drops below the live baseline: `okm-lake vacuum --log-root <dir>` reads each table's pin and keeps every file that pinned version reads, so the promise the pointer makes survives the next sweep. Tables nobody exports still have no archive but their own.
 - **Not decided here**: putting the fence itself on object storage. Condition-put leases would reintroduce the per-provider argument ADR-0056 §6 rejected.
 
 ## Rejected

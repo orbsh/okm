@@ -145,18 +145,37 @@ fn status(parsed: &cli::StatusArgs) -> Result<i32, String> {
     Ok(0)
 }
 
-/// `vacuum --out <lake> --keep-versions N [--table <hex header>] [--dry-run]`
+/// `vacuum --out <lake> --keep-versions N [--table <hex header>] [--log-root <dir>] [--dry-run]`
 ///
 /// Delete the files NO kept version references — the bytes a fold leaves behind. `N` counts
-/// versions, not days, and `0` keeps only the current version.
+/// versions, not days, and `0` keeps only the current version. `--log-root` names the log the
+/// lake was drained from: each table's live baseline there pins a version the lake must stay
+/// readable at, and retention never drops below it.
 fn vacuum(parsed: &cli::VacuumArgs) -> Result<i32, String> {
     let lake = open(&parsed.lake)?;
     let mut deleted = 0usize;
     let mut bytes = 0u64;
     let mut kept = 0usize;
     for table in lake_tables(&*lake, parsed.table.as_deref())? {
-        let report =
-            okm_lake::vacuum::vacuum(&*lake, &table, parsed.keep_versions, parsed.dry_run)?;
+        // A live baseline in the named log directory is a promise to a reader: retention
+        // must not drop below the version it pins. The lake's table key IS the header in
+        // hex, so the same header finds its pin in the log.
+        let protect = match &parsed.log_root {
+            Some(root) => {
+                let header = decode_hex(&table)?;
+                okm_core::changelog::lake_baseline(root, &header)
+                    .map_err(|e| format!("{e}"))?
+                    .map(|pin| pin.version)
+            }
+            None => None,
+        };
+        let report = okm_lake::vacuum::vacuum(
+            &*lake,
+            &table,
+            parsed.keep_versions,
+            protect,
+            parsed.dry_run,
+        )?;
         println!(
             "{}: {} file(s), {} byte(s) {}; {} kept from v{} on",
             table,

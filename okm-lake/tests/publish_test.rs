@@ -15,7 +15,9 @@
 
 use arrow::array::{Int64Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Schema};
-use okm_lake::publish::{PublishedFile, replace_files, replace_table};
+use okm_lake::publish::{
+    PublishOptions, PublishedFile, replace_files, replace_files_with, replace_table,
+};
 use okm_lake::store::{LakeStore, LocalFs};
 use okm_lake::{delta, read, status};
 
@@ -378,4 +380,45 @@ fn a_published_partition_has_to_refine_the_key_space() {
         "a refused version leaves no file"
     );
     assert_eq!(delta::next_version(&lake, table).unwrap(), 0);
+}
+
+/// A pin is a promise to a reader: a replace deletes the files it replaces, but not one a
+/// pinned version still reads (ADR-0071 §4).
+#[test]
+fn a_pin_keeps_the_files_a_replace_would_delete() {
+    let root = tempfile::tempdir().unwrap();
+    let lake = LocalFs::new(root.path());
+    let table = "pub";
+    let keys = vec!["id".to_string()];
+
+    // Version 0 states "a".
+    replace_table(&lake, table, "a.parquet", &parquet(&[1, 2]), &keys).unwrap();
+
+    // Version 1 replaces it and, with the default options, would delete "a". A pin at
+    // version 0 says that version must stay readable, so "a" stays.
+    let published = replace_files_with(
+        &lake,
+        table,
+        &[PublishedFile::plain("b.parquet", &parquet(&[3, 4]))],
+        &keys,
+        &PublishOptions {
+            checkpoint_every: 0,
+            protect: Some(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(published.replaced, 1);
+
+    let pinned = okm_lake::store::table_key(table, "data/a.parquet");
+    assert!(
+        lake.head(&pinned).unwrap().is_some(),
+        "the pinned version's file survives the replace"
+    );
+    // The latest version still names only the new file; the pinned one is history, not live.
+    assert_eq!(
+        delta::files_in_order(&lake, table).unwrap(),
+        vec!["data/b.parquet".to_string()]
+    );
+    // And the table answers its latest state.
+    assert_eq!(read::current_state(&lake, table).unwrap().num_rows(), 2);
 }

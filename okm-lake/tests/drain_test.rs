@@ -1041,16 +1041,25 @@ fn a_vacuum_deletes_only_files_no_kept_version_references() {
     );
 
     // Keeping one version still covers the version the fold replaced: nothing goes.
-    let kept = okm_lake::vacuum::vacuum_at(&table_dir, 1, false).expect("vacuum");
+    let kept = okm_lake::vacuum::vacuum_at(&table_dir, 1, None, false).expect("vacuum");
     assert_eq!(kept.deleted, 0, "the previous version is still readable");
     assert_eq!(files(&table_dir).len(), 3);
 
+    // A live pin at the version the fold replaced keeps the same files a window would: the
+    // pin promised that version stays readable, so retention may not drop below it even at
+    // keep_versions = 0 (ADR-0071 §4).
+    let latest = okm_lake::delta::next_version_at(&table_dir).expect("next version") - 1;
+    let pinned =
+        okm_lake::vacuum::vacuum_at(&table_dir, 0, Some(latest - 1), false).expect("pinned vacuum");
+    assert_eq!(pinned.deleted, 0, "the pinned version still reads them");
+    assert_eq!(files(&table_dir).len(), 3, "the pin kept every file");
+
     // Keeping only the current version reclaims them.
-    let dry = okm_lake::vacuum::vacuum_at(&table_dir, 0, true).expect("dry run");
+    let dry = okm_lake::vacuum::vacuum_at(&table_dir, 0, None, true).expect("dry run");
     assert_eq!(dry.deleted, 2, "would delete both");
     assert_eq!(files(&table_dir).len(), 3, "and deleted nothing");
 
-    let swept = okm_lake::vacuum::vacuum_at(&table_dir, 0, false).expect("vacuum");
+    let swept = okm_lake::vacuum::vacuum_at(&table_dir, 0, None, false).expect("vacuum");
     assert_eq!(swept.deleted, 2);
     assert!(swept.bytes > 0, "bytes are counted: {swept:?}");
     let left = entries(&table_dir);
@@ -1069,7 +1078,7 @@ fn a_vacuum_deletes_only_files_no_kept_version_references() {
     let state = okm_lake::read::current_state_at(&table_dir).expect("current state");
     assert_eq!(state.num_rows(), 1);
     // And a second sweep has nothing to do.
-    let again = okm_lake::vacuum::vacuum_at(&table_dir, 0, false).expect("vacuum again");
+    let again = okm_lake::vacuum::vacuum_at(&table_dir, 0, None, false).expect("vacuum again");
     assert_eq!(again.deleted, 0);
 }
 
@@ -1551,7 +1560,7 @@ fn a_status_reads_the_lake_without_opening_a_payload() {
     );
     assert!(folded.stale_bytes > 0);
 
-    okm_lake::vacuum::vacuum_at(&table_dir, 0, false).expect("vacuum");
+    okm_lake::vacuum::vacuum_at(&table_dir, 0, None, false).expect("vacuum");
     let swept = okm_lake::status::status_at(&table_dir, false).expect("status");
     assert_eq!(swept.stale_files, 0, "nothing left to reclaim");
     assert_eq!(swept.live_files, 1);

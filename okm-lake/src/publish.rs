@@ -79,6 +79,12 @@ pub struct PublishOptions {
     /// between checkpoints, and it is the caller's cost trade — the checkpoint is written
     /// once per N publishes and read once per reader.
     pub checkpoint_every: usize,
+    /// Keep the files a pinned version still reads (`None`, the default: replace everything).
+    ///
+    /// A publisher mirrors a live service, so it deletes the files it replaces — unless a
+    /// `LakeBaseline` promised a reader that version (ADR-0071 §4). A pinned version's files
+    /// stay, so a replace never strands the reader the pin was written for.
+    pub protect: Option<u64>,
 }
 
 impl PublishOptions {
@@ -86,6 +92,7 @@ impl PublishOptions {
     pub fn every(n: usize) -> Self {
         Self {
             checkpoint_every: n,
+            protect: None,
         }
     }
 
@@ -197,9 +204,19 @@ pub fn replace_files_with(
     } else {
         delta::commit_compaction(store, table, &live, &additions, keys)?
     };
+    // A pinned version is a promise to a reader: the files it reads are never deleted by a
+    // replace, even though a publisher normally keeps no history (ADR-0071 §4).
+    let protected = match options.protect {
+        Some(version) => delta::files_in_order_at_version(store, table, version)?,
+        None => Vec::new(),
+    };
     for old in &live {
         // A file the new version states again at the same path was overwritten in place.
         if !placed.iter().any(|file| &file.relative == old) {
+            // Still read by the pinned version: keep it and its manifest.
+            if protected.iter().any(|kept| kept == old) {
+                continue;
+            }
             store.delete(&table_key(table, old))?;
             // The manifest described that file and nothing else, so it goes with it.
             store.delete(&table_key(table, &status::manifest_key(old)))?;

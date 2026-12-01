@@ -56,6 +56,8 @@ pub struct VacuumArgs {
     pub lake: LakeUrl,
     pub table: Option<String>,
     pub keep_versions: u64,
+    /// The log directory whose live baseline pins the lake: retention never drops below it.
+    pub log_root: Option<PathBuf>,
     pub dry_run: bool,
 }
 
@@ -74,7 +76,7 @@ okm-lake [--root <log dir> --out <lake>] | <verb>
            [--table <hex header>] [--partition COLUMN] [--max-rows-per-file N]
            [--fold-after-files N] [--fold-after-bytes B]
 condense   --out <lake> [--table <hex header>]
-vacuum     --out <lake> --keep-versions N [--table <hex header>] [--dry-run]
+vacuum     --out <lake> --keep-versions N [--table <hex header>] [--log-root <dir>] [--dry-run]
 status     --out <lake> [--table <hex header>] [--rows]
 
 A lake is a directory, a `file://` path, or `s3://bucket/prefix` (credentials from the
@@ -188,6 +190,7 @@ fn vacuum_args(args: &[String]) -> Result<VacuumArgs, String> {
     let mut lake: Option<LakeUrl> = None;
     let mut table: Option<String> = None;
     let mut keep: Option<u64> = None;
+    let mut log_root: Option<PathBuf> = None;
     let mut dry_run = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -200,11 +203,14 @@ fn vacuum_args(args: &[String]) -> Result<VacuumArgs, String> {
             "--out" | "--lake" | "--store" => lake = Some(parse_lake(&value()?)?),
             "--table" => table = Some(value()?),
             "--keep-versions" => keep = Some(number(&value()?, "--keep-versions takes a number")?),
+            // A live baseline in this log directory pins the lake: retention must not drop
+            // below it, so the operator names the log and vacuum reads each table's pin.
+            "--log-root" => log_root = Some(PathBuf::from(value()?)),
             "--dry-run" => dry_run = true,
             "-h" | "--help" => {
                 return Err(
                     "okm-lake vacuum --out <lake> --keep-versions N [--table <hex header>] \
-                     [--dry-run]"
+                     [--log-root <dir>] [--dry-run]"
                         .to_string(),
                 );
             }
@@ -218,6 +224,7 @@ fn vacuum_args(args: &[String]) -> Result<VacuumArgs, String> {
         // default here would be a guess about someone else's readers.
         keep_versions: keep
             .ok_or("--keep-versions is required: the number of versions to keep readable")?,
+        log_root,
         dry_run,
     })
 }
