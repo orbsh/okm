@@ -158,10 +158,12 @@ pub fn plain_access_method(v: &serde_json::Value) -> Result<AccessMethod, String
     let obj = v
         .as_object()
         .ok_or_else(|| "index entry must be an object".to_string())?;
-    let slot = obj
-        .get("slot")
-        .and_then(|x| x.as_u64())
-        .ok_or_else(|| "index missing slot".to_string())? as u16;
+    let slot = u16::try_from(
+        obj.get("slot")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| "index missing slot".to_string())?,
+    )
+    .map_err(|_| "index slot does not fit u16".to_string())?;
     let strings = |arr: &serde_json::Value| -> Vec<String> {
         arr.as_array()
             .map(|a| {
@@ -200,10 +202,12 @@ pub fn preset_reduce(v: &serde_json::Value) -> Result<okm_core::model::byte_redu
     let obj = v
         .as_object()
         .ok_or_else(|| "reduce entry must be an object".to_string())?;
-    let slot = obj
-        .get("slot")
-        .and_then(|x| x.as_u64())
-        .ok_or_else(|| "reduce missing slot".to_string())? as u16;
+    let slot = u16::try_from(
+        obj.get("slot")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| "reduce missing slot".to_string())?,
+    )
+    .map_err(|_| "reduce slot does not fit u16".to_string())?;
     let group_fields = obj
         .get("group")
         .and_then(|x| x.as_array())
