@@ -807,7 +807,9 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         Self {
             store: self.store.clone(),
             vocab: Vocabulary::new(),
-            ns: ns.to_be_bytes(),
+            // Same address rule as `with_ns`: the header carries the layout generation in
+            // its high bit (ADR-0075 §2), so a rebase must not drop it.
+            ns: crate::model::document::ns_bytes::<E>(ns),
             members: self.members.clone(),
             _pd: std::marker::PhantomData,
         }
