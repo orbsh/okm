@@ -50,7 +50,7 @@ pub mod pyo3_impl {
                 Value::U64(x) => x.into_pyobject(py)?.unbind().into_any(),
                 Value::I64(x) => x.into_pyobject(py)?.unbind().into_any(),
                 Value::F64(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::Bool(x) => (*x as u8).into_pyobject(py)?.unbind().into_any(),
+                Value::Bool(x) => x.into_pyobject(py)?.unbind().into_any(),
                 Value::Null => py.None(),
                 Value::Str(s) => s.into_pyobject(py)?.unbind().into_any(),
                 Value::Bytes(b) => b.into_pyobject(py)?.unbind().into_any(),
