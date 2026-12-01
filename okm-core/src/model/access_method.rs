@@ -777,7 +777,7 @@ fn entry_scan_prefix(
             .and_then(|n| find_field(schema, n))
             .map(|f| f.width == 0)
             .unwrap_or(false);
-        if encoded_prefix.len() > head && !(trailing_variable && index.fields.len() == 1) {
+        if encoded_prefix.len() > head && !trailing_variable {
             return Err("scan prefix exceeds the index-field segment".into());
         }
     }
