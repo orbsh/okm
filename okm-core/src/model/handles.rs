@@ -243,15 +243,19 @@ impl<'a, S: VirtualStorage> Handles<'a, S> {
     }
 
     /// The next handle the cursor names — the allocation watermark, without
-    /// allocating. Absent (or zero) means nothing has been issued yet.
+    /// allocating. A missing (or short, or zero) cursor is answered from the
+    /// registry's rows: a store written before cursors existed still has live
+    /// handles, and restarting at the first one would overwrite them.
     pub fn next_handle(&self) -> Result<Handle> {
-        Ok(match self.store.get(&cursor_key(&self.ns))? {
+        match self.store.get(&cursor_key(&self.ns))? {
             Some(raw) => match be_u64(&raw) {
-                Some(next) if next >= FIRST_HANDLE => Handle(next),
-                _ => Handle(FIRST_HANDLE),
+                Some(next) if next >= FIRST_HANDLE => Ok(Handle(next)),
+                // A cursor that is short or zero says nothing reliable: the rows
+                // say where allocation stands.
+                _ => self.max_plus_one(),
             },
-            None => self.max_plus_one()?,
-        })
+            None => self.max_plus_one(),
+        }
     }
 
     /// The one-time fallback for a registry whose cursor is missing: the highest
@@ -291,9 +295,14 @@ impl<'a, S: VirtualStorage> Handles<'a, S> {
                 None => match pending.get(&cursor_key(&self.ns))? {
                     Some(raw) => match be_u64(&raw) {
                         Some(next) if next >= FIRST_HANDLE => Handle(next),
-                        _ => Handle(FIRST_HANDLE),
+                        // Short or zero: the rows, not the row, say where
+                        // allocation stands. `max_plus_one` reads the committed
+                        // store, which is enough here — an earlier issue in this
+                        // same batch would have written the cursor, so this arm
+                        // is unreachable for a batch that issued.
+                        _ => self.max_plus_one()?,
                     },
-                    None => Handle(FIRST_HANDLE),
+                    None => self.max_plus_one()?,
                 },
             }
         };

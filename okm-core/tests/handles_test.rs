@@ -694,3 +694,65 @@ fn a_counting_store_proves_a_hop_reads_no_row() {
         verify_hop_reads_no_row(&store, engine);
     }
 }
+
+// ============ 7. a registry without a cursor still numbers forward ============
+
+/// A store written before the cursor existed holds live handles and no
+/// watermark. Allocation that restarts at the first handle overwrites a live
+/// forward row — and the overwritten node's reverse row still points at it, so
+/// two nodes share one handle. Resume above the highest handle the rows name.
+fn verify_a_missing_cursor_does_not_reissue(store: &TestStore, engine: &str) {
+    let registry = Handles::new(store, ns_bytes());
+    let mut batch = okm_core::engine::storage::Batch::default();
+    let one = registry
+        .issue_into(&mut batch, &person(1))
+        .unwrap_or_else(|e| panic!("{engine}: issue: {e}"));
+    let two = registry
+        .issue_into(&mut batch, &org(1))
+        .unwrap_or_else(|e| panic!("{engine}: issue: {e}"));
+    store
+        .commit_batch(&batch)
+        .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
+    assert_eq!(
+        (one.id(), two.id()),
+        (FIRST_HANDLE, FIRST_HANDLE + 1),
+        "{engine}: issue order"
+    );
+
+    // The pre-cursor shape: rows, no watermark.
+    store
+        .del(&face_prefix(HANDLE_NODE_SLOT))
+        .unwrap_or_else(|e| panic!("{engine}: erase the cursor: {e}"));
+    assert_eq!(cursor(store), None, "{engine}: no watermark left");
+
+    let fresh = Handles::new(store, ns_bytes());
+    let mut batch = okm_core::engine::storage::Batch::default();
+    let three = fresh
+        .issue_into(&mut batch, &person(3))
+        .unwrap_or_else(|e| panic!("{engine}: issue: {e}"));
+    store
+        .commit_batch(&batch)
+        .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
+    assert_eq!(
+        three.id(),
+        FIRST_HANDLE + 2,
+        "{engine}: allocation resumes above the rows, never over them"
+    );
+    assert_eq!(
+        store.get(&forward_key(FIRST_HANDLE)).unwrap(),
+        Some(person(1).wire()),
+        "{engine}: the live forward row still names p1"
+    );
+    assert_eq!(
+        store.get(&reverse_key(&person(1))).unwrap(),
+        Some(one.wire()),
+        "{engine}: and p1 still resolves to its handle"
+    );
+}
+
+#[test]
+fn a_registry_without_a_cursor_does_not_reissue_live_handles() {
+    for (engine, store) in TestStore::matrix() {
+        verify_a_missing_cursor_does_not_reissue(&store, engine);
+    }
+}
