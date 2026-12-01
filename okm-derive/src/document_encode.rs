@@ -2051,8 +2051,11 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 },
             });
         } else if ty_str.starts_with("Reverse<") || ty_str.starts_with("Reverse <") {
-            // Reverse<T>(pub T): wire is bit-flipped T; lift the inner.
-            // from_map: build the inner T from UInt, wrap Reverse(.0).
+            // Reverse<T>(pub T): the WIRE flips bits so the bytes sort descending; the
+            // document map carries the LOGICAL value, which is also what
+            // `Reverse::from_dyn` and the dynamic codec read. Emitting the flipped form
+            // here made the map disagree with both (and broke every signed inner, whose
+            // wire transform is bias-then-flip, not a bare NOT).
             let inner = ty_str
                 .trim_start_matches("Reverse <")
                 .trim_start_matches("Reverse<")
@@ -2065,30 +2068,54 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                     format!("bridge: bad Reverse inner type `{inner}`: {e}"),
                 )
             })?;
-            to_map_arms.extend(quote! {
-                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::U64(
-                    (!self.#id.0) as u64
-                ));
-            });
-            from_map_arms.extend(quote! {
-                #id: match map.get(#name) {
-                    // The map carries the LOGICAL value; Reverse's wire flips
-                    // bits — construct the wrapper by flipping back.
-                    Some(::okm_core::okm_value::Variant::U64(v)) => {
-                        let logical = <#inner_ty as ::core::convert::TryFrom<u64>>::try_from(*v)
-                            .map_err(|_| ::okm_core::error::Error::bad_value(
-                                #name,
-                                stringify!(#inner_ty),
-                                *v,
-                            ))?;
-                        ::okm_core::Reverse(!logical)
-                    }
-                    None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
-                    }
-                },
-            });
+            let signed = inner.starts_with('i');
+            if signed {
+                to_map_arms.extend(quote! {
+                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::I64(
+                        self.#id.0 as i64
+                    ));
+                });
+                from_map_arms.extend(quote! {
+                    #id: match map.get(#name) {
+                        Some(::okm_core::okm_value::Variant::I64(v)) => {
+                            let logical = <#inner_ty as ::core::convert::TryFrom<i64>>::try_from(*v)
+                                .map_err(|_| ::okm_core::error::Error::bad_value(
+                                    #name,
+                                    stringify!(#inner_ty),
+                                    *v,
+                                ))?;
+                            ::okm_core::Reverse(logical)
+                        }
+                        None => #dflt,
+                        Some(__okm_got) => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
+                        }
+                    },
+                });
+            } else {
+                to_map_arms.extend(quote! {
+                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::U64(
+                        self.#id.0 as u64
+                    ));
+                });
+                from_map_arms.extend(quote! {
+                    #id: match map.get(#name) {
+                        Some(::okm_core::okm_value::Variant::U64(v)) => {
+                            let logical = <#inner_ty as ::core::convert::TryFrom<u64>>::try_from(*v)
+                                .map_err(|_| ::okm_core::error::Error::bad_value(
+                                    #name,
+                                    stringify!(#inner_ty),
+                                    *v,
+                                ))?;
+                            ::okm_core::Reverse(logical)
+                        }
+                        None => #dflt,
+                        Some(__okm_got) => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
+                        }
+                    },
+                });
+            }
         } else if is_embed && (ty_str.starts_with("Ref<") || ty_str.starts_with("Ref <")) {
             // Ref field: map view = the child key bytes (the wire
             // truth). The child VALUE is a document relation, not data in

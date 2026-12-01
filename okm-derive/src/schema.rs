@@ -740,7 +740,7 @@ fn field_encoders(named: &syn::FieldsNamed, ctx: &str) -> syn::Result<Vec<FieldS
                 let kind = inner_kind(&inner, ty)?;
                 (
                     quote! { buf.extend_from_slice(&self.#id.encode()); },
-                    quote! {{ let v = ::okm_core::Reverse(#inner_ty::rev_decode(&b[offset..offset+#w])); offset += #w; v }},
+                    quote! {{ let v = ::okm_core::Reverse(<#inner_ty as ::okm_core::Reversible>::rev_decode(&b[offset..offset+#w])); offset += #w; v }},
                     quote! { #w },
                     quote! { #w },
                     Some(kind),
