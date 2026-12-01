@@ -8,12 +8,14 @@
 //!
 //! Correlation model (inherited from ADR-0010 §6, made byte-visible by
 //! the absence of any request id):
-//! - QUERY frames (get/scan/scan-stream) enqueue exactly one waiter;
-//!   the client answers waiters IN FIFO order. Legal because the
-//!   receiver applies a connection's frames sequentially (answer order
-//!   = send order) and mutating frames never enqueue a waiter (the
-//!   write answer is the transport's delivery, not the bytes).
-//! - WRITE frames are fire-and-forget: no waiter, no response consumed.
+//! - EVERY frame — query (get/scan/scan-stream) and write (put/del/
+//!   commit_batch) alike — enqueues exactly one waiter and consumes one
+//!   response; a write's answer is the empty ack (ADR-0021/0039). The
+//!   client answers waiters IN FIFO order. Legal because the receiver
+//!   applies a connection's frames sequentially (answer order = send
+//!   order).
+//! - A receiver-reported fault is the transport's `Err`: a failed write
+//!   or read on the far side never arrives as success or an absent row.
 //! - Transport failure surfaces as explicit `Err` to every outstanding
 //!   waiter — a hung await is the failure mode the mudra panel paid
 //!   for; never reproduce it.

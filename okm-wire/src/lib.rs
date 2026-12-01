@@ -52,7 +52,7 @@
     )
 )]
 
-/// Op tags: 3 used, 1 reserved (high nibble of the op header byte).
+/// Op tags 0–4: put / delete / get / scan / scan-stream (all five used).
 pub const OP_PUT: u8 = 0;
 pub const OP_DELETE: u8 = 1;
 pub const OP_GET: u8 = 2;
@@ -160,11 +160,11 @@ pub fn take(frame: &[u8], pos: &mut usize, n: usize) -> Option<Vec<u8>> {
 /// carry `value = Vec::new()` (LV = 0) except OP_SCAN_STREAM, whose
 /// value segment carries its request grammar (bounds + page size,
 /// encoded sender-side). Tags: put / delete / get / scan / scan-stream
-/// (3 used, 1 reserved).
+/// (all five used).
 pub type Op = (u8, Vec<u8>, Vec<u8>);
 
 /// A request frame: `[op_count len-enc] per op: [tag u8][key LK][value LV][key][value]`.
-/// All four ops in one shape — a frame is a batch of ops, each op either
+/// All five ops in one shape — a frame is a batch of ops, each op either
 /// mutates (put/delete) or queries (get/scan). One frame = one receiver
 /// execution pass; mutating ops accumulate and commit together (one WAL
 /// write, the sender's batch atomicity, ADR-0010 §2). A query commits what
