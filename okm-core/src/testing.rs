@@ -152,9 +152,9 @@ impl VirtualStorage for TestStore {
         match self {
             Self::Ephemeral(store) => store.put(key, value),
             #[cfg(feature = "fjall")]
-            Self::Fjall { store, .. } => store.clone().put(key, value),
+            Self::Fjall { store, .. } => store.put(key, value),
             #[cfg(feature = "redb")]
-            Self::Redb { store, .. } => store.clone().put(key, value),
+            Self::Redb { store, .. } => store.put(key, value),
         }
     }
 
@@ -172,9 +172,42 @@ impl VirtualStorage for TestStore {
         match self {
             Self::Ephemeral(store) => store.del(key),
             #[cfg(feature = "fjall")]
-            Self::Fjall { store, .. } => store.clone().del(key),
+            Self::Fjall { store, .. } => store.del(key),
             #[cfg(feature = "redb")]
-            Self::Redb { store, .. } => store.clone().del(key),
+            Self::Redb { store, .. } => store.del(key),
+        }
+    }
+
+    fn put_bytes(&self, key: &[u8], value: &[u8]) -> crate::error::Result<()> {
+        match self {
+            Self::Ephemeral(store) => store.put_bytes(key, value),
+            #[cfg(feature = "fjall")]
+            Self::Fjall { store, .. } => store.put_bytes(key, value),
+            #[cfg(feature = "redb")]
+            Self::Redb { store, .. } => store.put_bytes(key, value),
+        }
+    }
+
+    /// Forward the engine's own batch commit: the default replay would give every arm
+    /// per-op transactions, so an atomicity test through the matrix would test weaker
+    /// semantics than production. The matrix owes the real contract, not a drifted one.
+    fn commit_batch(&self, batch: &crate::engine::storage::Batch) -> crate::error::Result<()> {
+        match self {
+            Self::Ephemeral(store) => store.commit_batch(batch),
+            #[cfg(feature = "fjall")]
+            Self::Fjall { store, .. } => store.commit_batch(batch),
+            #[cfg(feature = "redb")]
+            Self::Redb { store, .. } => store.commit_batch(batch),
+        }
+    }
+
+    fn note_table(&self, plan: &'static crate::model::table_plan::TablePlan) {
+        match self {
+            Self::Ephemeral(store) => store.note_table(plan),
+            #[cfg(feature = "fjall")]
+            Self::Fjall { store, .. } => store.note_table(plan),
+            #[cfg(feature = "redb")]
+            Self::Redb { store, .. } => store.note_table(plan),
         }
     }
 

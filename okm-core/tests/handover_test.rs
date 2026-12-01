@@ -172,3 +172,44 @@ fn capture_off_opens_nothing_and_writes_nothing() {
         "one"
     );
 }
+
+#[test]
+fn a_caught_up_successor_claims_with_after_at_the_handed_position() {
+    // The shape-change cutover the take_over doc names: the caller already replayed
+    // the tail through its own write path, so nothing is left to apply and `after`
+    // names the handed position. The claim is the whole of the step — applying
+    // nothing must not be mistaken for "has not caught up".
+    let log = tempfile::tempdir().unwrap();
+    let header = <Row as Document>::NS_PREFIX.to_vec();
+    let dir = table_dir(log.path(), &header);
+    let timeout = Duration::from_secs(5);
+
+    let mut holder_store = store(log.path());
+    let _: Collection<_, RowKey, Row> = Collection::open(&holder_store).expect("attach");
+    holder_store
+        .take_over("A", "/data/a", None, timeout)
+        .unwrap();
+    let holder = Collection::<_, RowKey, Row>::open(holder_store).unwrap();
+    write(&holder, 1, "one");
+    write(&holder, 2, "two");
+
+    owner::announce_drain(&dir, "B", "/data/b").unwrap();
+    let drained = holder.store().drain_and_hand_over("A", "/data/a").unwrap();
+    let position = drained[0].1.sealed.clone().expect("the tail was sealed");
+
+    // B is already caught up: it passes the handed position as `after`. Every
+    // segment is <= after, so apply_log applies nothing — and the claim still lands.
+    let mut successor_store = store(log.path());
+    let _: Collection<_, RowKey, Row> = Collection::open(&successor_store).expect("attach");
+    let roles = successor_store
+        .take_over("B", "/data/b", Some(&position), timeout)
+        .unwrap();
+    assert!(
+        matches!(roles[0].1, Role::HandedOver { .. }),
+        "{:?}",
+        roles[0].1
+    );
+    let claim = owner::read(&dir).unwrap().unwrap();
+    assert_eq!(claim.holder, "B");
+    assert_eq!(claim.state, State::Writing);
+}

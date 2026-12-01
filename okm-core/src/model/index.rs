@@ -41,8 +41,9 @@ pub type Slot = u16;
 ///
 /// The numbers below run in DECLARATION ORDER, upward from the bottom of the
 /// family space: a family's number is its place in the layout, not a
-/// compatibility artifact. A layout change is a cutover (export, re-import), so
-/// there is never an older numbering to stay clear of.
+/// compatibility artifact. A layout change is a per-table migration to a new
+/// generation (ADR-0075), so a declaration's numbering is its own — there is no
+/// older numbering within a generation to stay clear of.
 pub mod segment {
     /// Declared vocabularies (ADR-0032), the label → id direction: the key is
     /// the label, the value the id. Counter = the vocabulary's own number

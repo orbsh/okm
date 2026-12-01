@@ -678,18 +678,14 @@ pub struct Graph<S, E: GraphEncode> {
 }
 
 impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
-    /// The handle takes the engine and nothing else: the ns comes from the
-    /// declaration (`E::NS_PREFIX`), the member set from `E::Nodes`.
-    pub fn new(store: S) -> Self {
-        Self::with_ns(store, E::NS)
-    }
-
     /// The same graph rooted at ANOTHER ns — the restore's mapping (ADR-0062).
     ///
     /// One ns for the whole graph, not one per table: an edge's endpoints are
     /// ns refs, so an edge restored next to nodes that stayed behind would
     /// point at nothing. What moves is the graph, and the node table moves with it
-    /// because the caller builds that collection under the same ns.
+    /// because the caller builds that collection under the same ns. This builds the
+    /// handle only; [`open`](Self::open) is the constructor that also attaches the
+    /// declaration to the store (ADR-0074).
     pub fn with_ns(store: S, ns: u16) -> Self {
         Self {
             store,
@@ -700,6 +696,88 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
             members: Members::of::<E::Nodes>(),
             _pd: std::marker::PhantomData,
         }
+    }
+
+    /// Open a graph over a store, attaching its declaration to the meta row first
+    /// (the Document principle, ADR-0074): the store describes the graph — member
+    /// set and widths included (`CollectionSchema::of_graph`) — so a reader with no
+    /// compiled declaration (`DynGraph::open`, the change log, replay) can compile a
+    /// plan from those bytes and capture the graph's truth half. Fallible, like
+    /// `Collection::open`: a store of another generation or shape is refused, not
+    /// silently opened.
+    pub fn open(store: S) -> crate::error::Result<Self> {
+        let this = Self::with_ns(store, E::NS);
+        this.attach()?;
+        Ok(this)
+    }
+
+    /// Seed or verify the graph's meta row, then register its plan so the log learns
+    /// the table. Mirrors `Collection::attach`, with `of_graph` as the declaration:
+    /// the member set rides the schema as data, the runtime half of `NodeKinds`.
+    fn attach(&self) -> crate::error::Result<()> {
+        use crate::model::meta;
+        let header = self.ns;
+        let decl = std::any::type_name::<E>();
+        // Fast path (ADR-0078): this store attested this graph earlier in this process,
+        // so the row is already there and the plan already registered.
+        if self.store.attached(&header, decl) {
+            return Ok(());
+        }
+        let derived = crate::model::schema::CollectionSchema::of_graph::<E>();
+        let mut meta = match meta::current(&self.store, &header, E::LAYOUT_VERSION)? {
+            Some((version, _, _)) if version != E::LAYOUT_VERSION => {
+                return Err(crate::error::Error::LayoutMismatch {
+                    stored: version,
+                    current: E::LAYOUT_VERSION,
+                });
+            }
+            Some((_, _, meta)) => meta,
+            None => meta::ensure_layout(&self.store, &header, E::LAYOUT_VERSION, E::FACES)?,
+        };
+        let mut dirty = false;
+        match meta.get(meta::SCHEMA) {
+            Some(stored) => {
+                let stored = crate::model::schema::CollectionSchema::decode(stored);
+                if let Some(what) = crate::model::schema::shape_difference(&stored, &derived) {
+                    return Err(crate::error::Error::SchemaMismatch { what });
+                }
+            }
+            None => {
+                meta.set(meta::SCHEMA, derived.encode());
+                dirty = true;
+            }
+        }
+        match meta.get(meta::CAPTURE) {
+            Some(stored) => {
+                let opted_out = stored == b"0";
+                if !opted_out != E::CAPTURED {
+                    return Err(crate::error::Error::SchemaMismatch {
+                        what: format!(
+                            "capture: the store says {}, this declaration says {}",
+                            if opted_out { "off" } else { "on" },
+                            if E::CAPTURED { "on" } else { "off" }
+                        ),
+                    });
+                }
+            }
+            None if !E::CAPTURED => {
+                meta.set(meta::CAPTURE, b"0".to_vec());
+                dirty = true;
+            }
+            None => {}
+        }
+        if dirty {
+            meta::write(&self.store, &header, &meta)?;
+        }
+        // Register the plan compiled from the declaration attach just verified. A
+        // runtime-compiled plan is leaked to a `&'static`, the shape `okm-log` uses;
+        // the typed graph executes through `E`, so it keeps no plan handle of its own.
+        let plan: &'static crate::model::table_plan::TablePlan = Box::leak(Box::new(
+            crate::model::table_plan::TablePlan::compile(&derived),
+        ));
+        self.store.note_table(plan);
+        self.store.mark_attached(&header, decl);
+        Ok(())
     }
 
     /// Whether the edge table holds no edge at all — the restore's emptiness

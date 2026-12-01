@@ -10,7 +10,7 @@
 )]
 
 use okm_core::testing::TestStore;
-use okm_core::{Collection, DocumentEncode, KeyEncode, Vector, VectorElem};
+use okm_core::{Collection, Document, DocumentEncode, KeyEncode, Vector, VectorElem};
 
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
 pub struct DocKey {
@@ -152,4 +152,72 @@ fn schema_export_field_desc() {
         okm_core::field::FieldType::Vector(okm_core::field::Elem::F32)
     );
     assert_eq!(fd.width, 0);
+}
+
+// ---- Vector<String>: varint-LV elements, no VectorElem impl (the derive is the only writer) ----
+
+#[derive(DocumentEncode, Clone, PartialEq, Debug)]
+#[ok_ref(DocKey)]
+#[ok_ns(33)]
+pub struct StringVecDoc {
+    pub id: u64,
+    pub tags: Vector<String>,
+    // A later cold field: a frame length that overshoots the varint widths
+    // would mis-decode everything after `tags`.
+    pub note: String,
+}
+
+#[test]
+fn string_vector_payload_roundtrip() {
+    let t: Collection<TestStore, DocKey, StringVecDoc> =
+        Collection::open(TestStore::default()).unwrap();
+    let k = DocKey { id: 1 };
+    let r = StringVecDoc {
+        id: 1,
+        tags: Vector::new(vec!["ab".into(), "hello".into(), "".into()]),
+        note: "after".into(),
+    };
+    t.put(&k, &r).unwrap();
+    assert_eq!(t.get_row(&k).unwrap().unwrap(), r);
+}
+
+#[test]
+fn string_vector_long_element_roundtrip() {
+    // 300 bytes needs a 2-byte varint prefix: the width boundary the 4-byte
+    // assumption got wrong in both directions.
+    let t: Collection<TestStore, DocKey, StringVecDoc> =
+        Collection::open(TestStore::default()).unwrap();
+    let k = DocKey { id: 2 };
+    let r = StringVecDoc {
+        id: 2,
+        tags: Vector::new(vec!["x".repeat(300), "y".into()]),
+        note: String::new(),
+    };
+    t.put(&k, &r).unwrap();
+    assert_eq!(t.get_row(&k).unwrap().unwrap(), r);
+}
+
+#[test]
+fn string_vector_empty_roundtrip() {
+    let t: Collection<TestStore, DocKey, StringVecDoc> =
+        Collection::open(TestStore::default()).unwrap();
+    let k = DocKey { id: 3 };
+    let r = StringVecDoc {
+        id: 3,
+        tags: Vector::default(),
+        note: "n".into(),
+    };
+    t.put(&k, &r).unwrap();
+    assert_eq!(t.get_row(&k).unwrap().unwrap(), r);
+}
+
+#[test]
+fn string_vector_map_bridge_roundtrip() {
+    let r = StringVecDoc {
+        id: 9,
+        tags: Vector::new(vec!["ab".into(), "hello".into()]),
+        note: "n".into(),
+    };
+    let m = r.to_map();
+    assert_eq!(StringVecDoc::try_from_map(&m).unwrap(), r);
 }

@@ -282,7 +282,7 @@ fn byte_equality_with_fixed_ontology_form() {
     .unwrap();
 
     let store_fix = TestStore::default();
-    let mut gf: StaticGraph<_, WorksAt> = StaticGraph::new(store_fix.clone());
+    let mut gf: StaticGraph<_, WorksAt> = StaticGraph::open(store_fix.clone()).unwrap();
     let fragment = Fragment::<WorksAt>::new([Decl::edge(EdgeHead {
         src: person(1),
         dst: org(9),
@@ -339,4 +339,87 @@ fn link_promotes_its_vocabulary_allocations() {
     let back = g.get_edge(&first).unwrap().unwrap();
     assert_eq!(back.predicate, "works_at");
     assert_eq!(back.attrs.get("since"), Some(&Variant::U64(2021)));
+}
+
+// ---- open from the store's meta row: the Document principle for graphs (ADR-0074) ----
+
+#[test]
+fn open_reads_the_member_set_from_meta_and_registers_capture() {
+    use okm_core::changelog::{ChangelogConfig, ChangelogStore, table_dir};
+    use okm_core::model::meta;
+
+    let log = tempfile::tempdir().unwrap();
+    let store = ChangelogStore::new(TestStore::default(), ChangelogConfig::new(log.path()));
+    let schema = works_at_schema();
+
+    // Seed the meta row the way a typed graph's attach would: the declaration as
+    // data (member set + widths) at the table's address, generation bit included.
+    let mut addr = NS.to_be_bytes();
+    addr[0] |= (schema.layout_version & 1) << 7;
+    let mut row = meta::ensure_layout(&store, &addr, schema.layout_version, [0u8; 16]).unwrap();
+    row.set(meta::SCHEMA, schema.encode());
+    meta::write(&store, &addr, &row).unwrap();
+
+    // No compile-time enum is consulted: the width table comes from the stored bytes.
+    let mut g: DynGraph<_> = DynGraph::open(store, NS).unwrap();
+    assert_eq!(g.member_widths().pairs(), schema.member_widths);
+    assert_eq!(g.schema().members, vec![0x10u16, 0x11, 0x12]);
+
+    // Registration happened: the log knows the graph, so a write lands a segment in
+    // its table directory (the truth half — edge row + predicate vocabulary).
+    g.link(&dyn_edge(person(1), org(9), "works_at", 2020))
+        .unwrap();
+    let dir = table_dir(log.path(), &addr);
+    assert!(
+        std::fs::read_dir(&dir)
+            .map(|d| d.count() > 0)
+            .unwrap_or(false),
+        "open registered the graph's plan, so the log captures its truth half"
+    );
+}
+
+#[test]
+fn open_refuses_a_graph_with_no_meta_row() {
+    let store = TestStore::default();
+    let err = DynGraph::open(store, NS)
+        .err()
+        .expect("a graph with no meta row is refused");
+    assert!(err.contains("no meta row"), "{err}");
+}
+
+#[test]
+fn typed_graph_open_seeds_meta_that_dyngraph_opens() {
+    // The Document principle end to end: a typed graph's attach writes the declaration
+    // as data, and a dynamic reader opens it from the store with no compile-time enum.
+    let engine = TestStore::default();
+    let _typed: StaticGraph<_, WorksAt> = StaticGraph::open(engine.clone()).unwrap();
+    let dynamic: DynGraph<_> = DynGraph::open(engine.clone(), NS).unwrap();
+    let schema = works_at_schema();
+    assert_eq!(dynamic.member_widths().pairs(), schema.member_widths);
+    assert_eq!(dynamic.schema().members, vec![0x10u16, 0x11, 0x12]);
+}
+
+#[test]
+fn typed_graph_open_registers_capture() {
+    use okm_core::changelog::{ChangelogConfig, ChangelogStore, table_dir};
+
+    let log = tempfile::tempdir().unwrap();
+    let store = ChangelogStore::new(TestStore::default(), ChangelogConfig::new(log.path()));
+    let mut g: StaticGraph<_, WorksAt> = StaticGraph::open(store).unwrap();
+    g.incorporate(Fragment::<WorksAt>::new([Decl::edge(EdgeHead {
+        src: person(1),
+        dst: org(9),
+        predicate: "works_at".into(),
+    })]))
+    .unwrap();
+
+    let mut addr = NS.to_be_bytes();
+    addr[0] |= (works_at_schema().layout_version & 1) << 7;
+    let dir = table_dir(log.path(), &addr);
+    assert!(
+        std::fs::read_dir(&dir)
+            .map(|d| d.count() > 0)
+            .unwrap_or(false),
+        "a graph opened through attach is captured: its truth half reaches the log"
+    );
 }

@@ -98,7 +98,7 @@ fn emit_named_walk(schema: &DocumentSchema) -> TS2 {
         /// requested name order. Used by index key/value encoding.
         #[allow(unused_variables, unused_mut, dead_code)]
         #[allow(clippy::ptr_arg)] // &mut Vec is the encoder-API shape; degenerate (no-field) expansions never use Vec-only methods
-        pub fn __okm_encode_named(&self, names: &[&str], buf: &mut Vec<u8>) {
+        pub fn __okm_encode_named(&self, names: &[&str], mut buf: &mut Vec<u8>) {
             for n in names {
                 match *n {
                     #enc_arms
@@ -1951,23 +1951,82 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 },
             });
         } else if ty_str.starts_with("Vector<") || ty_str.starts_with("Vector <") {
-            // Vector<T, N>: map view = the flat LE wire (Bytes). Element
-            // arithmetic is a consumer concern; the map bridge carries
-            // the opaque fixed-width encoding.
-            to_map_arms.extend(quote! {
-                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Bytes(self.#id.encode_payload()));
-            });
-            from_map_arms.extend(quote! {
-                #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Bytes(b)) => {
-                        ::okm_core::Vector::decode_payload(b)
-                    }
-                    None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
-                    }
-                },
-            });
+            // Vector<T, N>: map view = the frame payload (Bytes). Fixed-width
+            // elements ride the VectorElem codec; String elements have no
+            // VectorElem impl (one codec per shape, the derive is the only
+            // writer), so the bridge emits the same inline varint-LV codec
+            // the payload path does — not a method that does not exist.
+            let inner = ty_str
+                .trim_start_matches("Vector<")
+                .trim_start_matches("Vector <")
+                .trim_end_matches('>');
+            let elem = inner.split(',').next().unwrap_or("").trim();
+            if elem == "String" {
+                to_map_arms.extend(quote! {
+                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Bytes({
+                        let mut buf = ::std::vec::Vec::new();
+                        buf.extend_from_slice(&(self.#id.elems.len() as u32).to_be_bytes());
+                        for e in &self.#id.elems {
+                            let eb = e.as_bytes();
+                            ::okm_core::put_len(&mut buf, eb.len());
+                            buf.extend_from_slice(eb);
+                        }
+                        buf
+                    }));
+                });
+                from_map_arms.extend(quote! {
+                    #id: match map.get(#name) {
+                        Some(::okm_core::okm_value::Variant::Bytes(b)) => {
+                            if b.len() < 4 {
+                                return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                    #name, "Vector<String> frame (count prefix)", b.len(),
+                                ));
+                            }
+                            let count = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+                            let mut elems = ::std::vec::Vec::with_capacity(count);
+                            let mut p = 4usize;
+                            for _ in 0..count {
+                                let (l, ln) = ::okm_core::take_len(&b[p..]).ok_or_else(|| {
+                                    ::okm_core::error::Error::bad_value(
+                                        #name, "Vector<String> element length", p,
+                                    )
+                                })?;
+                                p += ln;
+                                let end = p + l;
+                                if end > b.len() {
+                                    return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                        #name, "Vector<String> element body", end,
+                                    ));
+                                }
+                                elems.push(::std::string::String::from_utf8(b[p..end].to_vec()).map_err(|_| {
+                                    ::okm_core::error::Error::bad_value(#name, "Vector<String> UTF-8", p)
+                                })?);
+                                p = end;
+                            }
+                            ::okm_core::Vector { elems }
+                        }
+                        None => #dflt,
+                        Some(__okm_got) => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
+                        }
+                    },
+                });
+            } else {
+                to_map_arms.extend(quote! {
+                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Bytes(self.#id.encode_payload()));
+                });
+                from_map_arms.extend(quote! {
+                    #id: match map.get(#name) {
+                        Some(::okm_core::okm_value::Variant::Bytes(b)) => {
+                            ::okm_core::Vector::decode_payload(b)
+                        }
+                        None => #dflt,
+                        Some(__okm_got) => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
+                        }
+                    },
+                });
+            }
         } else if is_offset {
             // Offset(pub i64): the absolute value IS the semantics.
             to_map_arms.extend(quote! {

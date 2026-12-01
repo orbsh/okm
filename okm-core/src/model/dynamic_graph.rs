@@ -111,6 +111,58 @@ impl<S: VirtualStorage> DynGraph<S> {
         &self.schema
     }
 
+    /// Open a graph from the store's own meta row — no compiled declaration needed
+    /// (the Document principle, ADR-0074): read `[ns][0x1F]`, decode the
+    /// `CollectionSchema` it carries (member set + widths included, `of_graph`),
+    /// compile the routing plan from those bytes and register it so the change log
+    /// learns the table, then build the width table from the schema. The runtime
+    /// half of `NodeKinds` is `schema.member_widths`, so an edge key parses by width
+    /// with nothing read off a compile-time enum.
+    pub fn open(store: S, ns: u16) -> Result<Self, String> {
+        let (_version, header, row) = crate::model::meta::current(&store, &ns.to_be_bytes(), 0)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "ns {ns}: the store has no meta row for this graph, so there is no \
+                     declaration to open — attach it first (ADR-0074)"
+                )
+            })?;
+        let stored = row.get(crate::model::meta::SCHEMA).ok_or_else(|| {
+            format!("ns {ns}: the meta row names no schema, so there is nothing to open")
+        })?;
+        let schema = CollectionSchema::decode(stored);
+        // The row sits at an address; the schema names one. Compare the TABLES
+        // (ADR-0075 §2): a row describing another ns is a disagreement, not a drift.
+        let agrees = schema.ns_prefix.len() == header.len()
+            && schema.ns_prefix[header.len() - 2] & 0x7F == header[header.len() - 2] & 0x7F
+            && schema.ns_prefix[header.len() - 1] == header[header.len() - 1];
+        if !agrees {
+            return Err(format!(
+                "ns {ns}: the meta row describes another ns ({:?}), so the pair disagrees — \
+                 the ns was not read from where the declaration says it is (ADR-0017 §4)",
+                schema.ns_prefix
+            ));
+        }
+        // Compile the plan from the stored bytes and register it: the log learns the
+        // graph by its header, and the truth half (edge row, handle registry, node
+        // members) is captured from here on. `note_table` takes a `&'static` plan (the
+        // typed side hands it the per-ns static); a runtime-compiled plan is leaked to
+        // one, the same shape `okm-log` uses for the declarations it opens.
+        let plan: &'static crate::model::table_plan::TablePlan = Box::leak(Box::new(
+            crate::model::table_plan::TablePlan::compile(&schema),
+        ));
+        store.note_table(plan);
+        let members = Members::new(schema.member_widths.clone());
+        Ok(Self {
+            store,
+            predicates: Vocabulary::new(),
+            fields: Vocabulary::new(),
+            ns: header,
+            schema,
+            members,
+        })
+    }
+
     /// The declaration's width table (ns → key width).
     pub fn member_widths(&self) -> &Members {
         &self.members

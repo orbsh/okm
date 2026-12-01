@@ -141,7 +141,7 @@ fn face(store: &TestStore, slot: u8) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 fn graph(store: &TestStore) -> Graph<TestStore, Employment> {
-    Graph::new(store.clone())
+    Graph::open(store.clone()).unwrap()
 }
 
 fn hyper(store: &TestStore) -> Hyperedges<TestStore> {

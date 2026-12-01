@@ -7,17 +7,19 @@
 //! ```text
 //! <root>/<header hex>/<nnnnnnnn>.partial   ← being written
 //! <root>/<header hex>/<nnnnnnnn>.segment   ← sealed: immutable, drained
-//! <root>/<header hex>/schema-v<N>.json     ← sidecar (written by the host)
 //! ```
 //!
 //! The frame is [`crate::OpFrame`]'s op encoding behind a 4-byte big-endian
 //! length, so a reader needs `okm-wire` and nothing else. It is NOT a second
 //! format: the same codec the remote backend ships (ADR-0010).
 //!
-//! Format 2 wraps that record stream so a segment knows what it is (ADR-0056 §7):
-//! a header at open (format, kind, layout version, the table's header and name,
-//! the declaration's face fingerprint) and a footer at seal (`body length |
-//! frames | ordinal | crc32`). The footer is the one thing a sealed file has and
+//! Format 3 wraps that record stream so a segment knows what it is (ADR-0056 §7,
+//! ADR-0074 §2): a header at open (format, kind, layout version, the table's
+//! header and name, the declaration's face fingerprint, and the declaration
+//! itself as `CollectionSchema` bytes) and a footer at seal (`body length |
+//! frames | ordinal | crc32`). The schema rides the header AND the store's meta
+//! row — there is no JSON sidecar; a human-readable view is a rendering of those
+//! bytes, produced on demand. The footer is the one thing a sealed file has and
 //! a `.partial` does not — the extension is the seal, so a `strict` reader
 //! requires it and verifies the checksum, which is computed at rotation, not per
 //! write.
@@ -25,19 +27,24 @@
 //! **What is captured is the TRUTH half of the batch** — the primary rows, the
 //! dynamic segment, the three vocabularies (field names, predicates, cluster
 //! kinds: the payload stores ids, so the labels are truth, not decoration), the
-//! cluster rows and their edge members, and both directions of every declared
+//! cluster rows and their edge members, the graph's edge row (0x06 IS the
+//! payload, ADR-0067), the handle registry's forward face (0x10) and a cluster's
+//! node members (0x12, ADR-0068), and both directions of every declared
 //! categorical vocabulary (ADR-0032). The DERIVED half is dropped — declared
-//! indexes, reduces, lead faces, the graph's traversal faces (rebuilt from the
-//! primary rows by `Graph::reindex`), the handle registry, the cluster's child
-//! and edge → cluster indexes, the vector snapshot and the table meta row — as
-//! is any bare-face key (a face's singleton, e.g. a vocabulary's allocation
-//! cursor). Which side a slot is on is [`side_of`]'s answer, and the numbers it
-//! compares come from [`crate::model::layout`] where the whole band is defined.
+//! indexes, reduces, lead faces, the graph's traversal mirrors (0x07–0x09,
+//! rebuilt from the edge row by `Graph::reindex`), the handle reverse face
+//! (0x11) and node → cluster index (0x13), the cluster's child and edge → cluster
+//! indexes, the vector snapshot and the table meta row — as is any bare-face key
+//! (a face's singleton, e.g. a vocabulary's allocation cursor). Which side a slot
+//! is on is [`side_of`]'s answer, and the numbers it compares come from
+//! [`crate::model::layout`] where the whole band is defined.
 //!
 //! The rule FAILS CLOSED: an unrecognised slot is dropped. A log that is visibly
 //! incomplete can be repaired by a reconciliation scan; a lake that quietly
 //! holds derived state cannot. Adding a face is a code change (ADR-0030), and
-//! updating this filter is part of it — nothing checks that for you.
+//! updating this filter is part of it — the expectation table in
+//! `changelog_test.rs` (`every_slot_is_classified_and_only_the_truth_half_is_carried`)
+//! is the check that makes a missed face fail the build.
 //!
 //! Guarantees, and what each one costs:
 //!
@@ -124,6 +131,26 @@ pub fn side_of(slots: &SlotMap, slot: u16) -> Side {
     {
         return Side::Derived;
     }
+    // The graph's own assertions (ADR-0067/0068): the edge row (0x06) IS the
+    // payload — an edge is written, not derived — and the handle registry's
+    // forward face (0x10) and a cluster's node members (0x12) are allocations
+    // and memberships no replay of the edge rows reproduces. Their mirrors
+    // (0x07–0x09 from the edge row, 0x11 from the registry, 0x13 from the node
+    // members) are derived and rebuild from these.
+    if slot == crate::model::layout::EDGE_OUT_SLOT
+        || slot == crate::model::layout::HANDLE_NODE_SLOT
+        || slot == crate::model::layout::NODE_MEMBER_SLOT
+    {
+        return Side::Truth;
+    }
+    if slot == crate::model::layout::EDGE_IN_SLOT
+        || slot == crate::model::layout::EDGE_PREDICATE_OUT_SLOT
+        || slot == crate::model::layout::EDGE_PREDICATE_IN_SLOT
+        || slot == crate::model::layout::NODE_HANDLE_SLOT
+        || slot == crate::model::layout::NODE_CLUSTER_SLOT
+    {
+        return Side::Derived;
+    }
     // Counting families: the two categorical-vocabulary directions are truth (the
     // payload holds ids, ADR-0032); index, reduce and lead are derived.
     match slot >> 12 {
@@ -149,9 +176,9 @@ pub mod migrate;
 /// The window join: the drain's reading half, beside the segments it reads.
 ///
 /// Gated on `schema-serde`, because a window cannot be read without a
-/// declaration and a declaration on disk IS the JSON sidecar (ADR-0056 §7). The
-/// segments themselves are readable without it: `read_sealed` answers ops and
-/// bytes, which is all a raw consumer needs.
+/// declaration, and the declaration rides the store's meta row and every
+/// segment header (ADR-0074 §2). The segments themselves are readable without
+/// it: `read_sealed` answers ops and bytes, which is all a raw consumer needs.
 #[cfg(feature = "schema-serde")]
 pub mod replay;
 #[cfg(feature = "schema-serde")]
@@ -188,10 +215,10 @@ pub const KIND_BASELINE: u8 = 2;
 /// What a segment says about itself before its first record (ADR-0056 §7).
 ///
 /// Without this header a segment is only readable inside its directory: the
-/// table is the directory's name in hex, the shape is the sibling
-/// `schema-vN.json`, and neither travels with the file. This header is the file's own answer to "which
-/// table, which shape, which kind of stream" — the three facts a reader needs
-/// before it can refuse the wrong file instead of misparsing it.
+/// table is the directory's name in hex and the shape lives in the store's meta
+/// row, neither traveling with the file. This header is the file's own answer to
+/// "which table, which shape, which kind of stream" — the three facts a reader
+/// needs before it can refuse the wrong file instead of misparsing it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SegmentMeta {
     /// [`KIND_DELTA`] or [`KIND_BASELINE`].
@@ -709,8 +736,8 @@ impl Changelog {
         }
     }
 
-    /// The table's log directory, so a host can write the schema sidecar beside
-    /// the segments without re-deriving the path.
+    /// The table's log directory — the segments live here. The declaration rides
+    /// the store's meta row and each segment header, not a sidecar (ADR-0074).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -1660,11 +1687,12 @@ fn corrupt(path: &Path, what: &str) -> Error {
 /// here, so both holes close at once and stage/flush stop being API a caller must
 /// know about.
 ///
-/// What it needs from assembly is the DECLARATION ([`ChangelogStore::register`]):
-/// the sidecar is the half of the schema the log cannot carry, and a segment is
-/// stamped with the name, layout version and face fingerprint. An unregistered
-/// table is not captured — a log with no declaration beside it is bytes no reader
-/// can turn into columns.
+/// What it needs from assembly is the DECLARATION: attach writes it to the
+/// store's meta row and [`note_table`](crate::engine::storage::VirtualStorage::note_table)
+/// learns it by observation (ADR-0074), and every segment header carries the
+/// schema bytes beside the name, layout version and face fingerprint. A table
+/// that never attached is not captured — a log with no declaration is bytes no
+/// reader can turn into columns.
 pub struct ChangelogStore<S> {
     inner: S,
     cfg: ChangelogConfig,
@@ -1850,17 +1878,23 @@ impl<S> ChangelogStore<S> {
             };
             if let Some(handed) = handed {
                 // Only what the caller says its store does not have yet, and only segments
-                // of THIS build's generation: an older generation's bytes are decoded by
-                // the replay path, never copied (ADR-0056 §5).
+                // of THIS build's generation: an older generation's bytes are decoded by the
+                // replay path, never copied (ADR-0056 §5).
                 let applied =
                     apply_log_in_generation(&root, &header, &self.inner, after, generation)?;
-                if applied.last.as_deref() != Some(handed.as_str()) {
+                // The effective final position is the last segment applied, or — when the
+                // caller already held everything through `after` and nothing was left to
+                // apply — `after` itself. A caught-up cutover (`after == handed`, the
+                // shape-change path the doc names) applies nothing and is still at the
+                // handed position; comparing `applied.last` alone would refuse it.
+                let effective = applied.last.as_deref().or(after);
+                if effective != Some(handed.as_str()) {
                     return Err(Error::Changelog {
                         what: format!(
                             "{}: the log ends at {:?}, but the handover named `{handed}` — \
                              replay again before taking the claim",
                             dir.display(),
-                            applied.last
+                            effective
                         ),
                     });
                 }

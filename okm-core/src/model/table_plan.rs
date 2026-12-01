@@ -65,7 +65,7 @@ impl TablePlan {
     /// construction rather than by discipline.
     pub const fn of(header: &'static [u8], slots: SlotMap) -> Self {
         let mut sides = [0u64; BITMAP_SLOTS / 64];
-        let named: [Slot; 10] = [
+        let named: [Slot; 13] = [
             slots.primary,
             slots.dynamic,
             slots.field_vocab_id,
@@ -76,6 +76,9 @@ impl TablePlan {
             crate::model::index::CLUSTER_KIND_NAME_SLOT,
             crate::model::layout::CLUSTER_SLOT,
             crate::model::layout::EDGE_MEMBER_SLOT,
+            crate::model::layout::EDGE_OUT_SLOT,
+            crate::model::layout::HANDLE_NODE_SLOT,
+            crate::model::layout::NODE_MEMBER_SLOT,
         ];
         let mut i = 0;
         while i < named.len() {

@@ -909,7 +909,10 @@ fn field_encoders(named: &syn::FieldsNamed, ctx: &str) -> syn::Result<Vec<FieldS
                     // `#len as u32`, and `as` binds tighter than `*`.
                     quote! { (4 + self.#id.elems.len() * (#fixed_lit)) }
                 } else {
-                    quote! { 4 + self.#id.elems.iter().map(|e| 4 + e.len()).sum::<usize>() }
+                    // String elements ride the shared varint LV prefix (`put_len`),
+                    // not a 4-byte length: the frame's declared length sums the same
+                    // widths the encoder writes, or decode slices past the body.
+                    quote! { 4 + self.#id.elems.iter().map(|e| ::okm_core::width_of(e.len() as u64) + e.len()).sum::<usize>() }
                 };
                 (
                     // enc: contract check + count prefix + elements (cold

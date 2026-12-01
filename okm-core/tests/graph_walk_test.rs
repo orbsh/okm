@@ -241,7 +241,7 @@ fn verify(store: TestStore) {
         inner: store,
         calls: calls.clone(),
     };
-    let mut g: Graph<_, Employment> = Graph::new(counted);
+    let mut g: Graph<_, Employment> = Graph::open(counted).unwrap();
 
     // One hub (person 1) with WORKS + ADVISES out-edges, one person pointing at
     // the first org, and a second out-edge from that org's other endpoint so the

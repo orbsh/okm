@@ -101,7 +101,7 @@ fn head(src: NodeRef, dst: NodeRef) -> EdgeHead {
 }
 
 fn graph(store: &TestStore) -> Graph<TestStore, Employment> {
-    Graph::new(store.clone())
+    Graph::open(store.clone()).unwrap()
 }
 
 /// A head naming an edge that already exists — the identity is the tuple, so a
@@ -650,7 +650,7 @@ fn verify_hop_reads_no_row(store: &TestStore, engine: &str) {
         inner: store.clone(),
         calls: calls.clone(),
     };
-    let mut g: Graph<_, Employment> = Graph::new(counted);
+    let mut g: Graph<_, Employment> = Graph::open(counted).unwrap();
     g.incorporate(Fragment::new([
         Decl::edge(head(person(1), org(1))),
         Decl::edge(head(person(1), org(2))),

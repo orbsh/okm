@@ -298,10 +298,21 @@ impl DoubleEndedIterator for RemoteScanIter {
         if let Some(e) = self.fault.take() {
             return Some(Err(e));
         }
-        while self.buf.is_empty() && !self.done {
+        // Materialize the remaining range through ordinary forward pages, then
+        // drain from the back (ADR-0021: the wire has no descending-page shape).
+        // Between pages the cursor advances to the last FETCHED key — not the
+        // last consumed one — so each page resumes after everything buffered.
+        // Once `done` no refill can run, so a mixed next/next_back walk cannot
+        // re-emit or skip a key across a page boundary.
+        while !self.done {
             if let Err(e) = self.refill() {
                 self.done = true;
                 return Some(Err(e));
+            }
+            if !self.done
+                && let Some((k, _)) = self.buf.back()
+            {
+                self.cursor = Some(k.clone());
             }
         }
         self.consume_back().map(Ok)
@@ -528,7 +539,13 @@ impl<S: VirtualStorage> ExecCore<S> {
                         // begin-only range (unbounded end); EMPTY value =
                         // the legacy prefix scan. (A begin-only range and
                         // a prefix scan are different predicates.)
-                        Some(&0x00) if value.len() == 1 => keys_of(engine.scan_range(&hk, None)),
+                        Some(&0x00) if value.len() == 1 => {
+                            // A hosted receiver never scans past its own prefix: an
+                            // unbounded end is the band end, not the engine's end
+                            // (ADR-0010 §4 — physical separation, not a naming filter).
+                            let band_end = self.prefix.as_ref().and_then(|p| prefix_end(p));
+                            keys_of(engine.scan_range(&hk, band_end.as_deref()))
+                        }
                         Some(&0x01) => {
                             let end = hosted_key(&self.prefix, &value[1..]);
                             keys_of(engine.scan_range(&hk, Some(&end)))
@@ -582,6 +599,10 @@ impl<S: VirtualStorage> ExecCore<S> {
                         0x03 => (None, true),
                         _ => return None,
                     };
+                    // A hosted receiver clamps an unbounded end to its own band: the
+                    // stream must not walk into another prefix (ADR-0010 §4). A
+                    // bounded end already sits inside the band by construction.
+                    let end = end.or_else(|| self.prefix.as_ref().and_then(|p| prefix_end(p)));
                     let hk = hosted_key(&self.prefix, &key);
                     // Exclusive begin: bump past the cursor with the same
                     // carry increment `prefix_end` uses (an all-0xFF begin

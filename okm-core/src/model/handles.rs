@@ -45,7 +45,7 @@
 //!
 //! # The cursor is a face-level singleton
 //!
-//! `[ns][0x0E]` with no suffix holds the next handle — the bare face prefix,
+//! `[ns][0x10]` with no suffix holds the next handle — the bare face prefix,
 //! the same shape the vocabulary cursors use (`obj_vocab::cursor_key`), and
 //! legal for the same reason: every real entry of that face is exactly eight
 //! bytes after the prefix, so a zero-length suffix is not expressible as data.
