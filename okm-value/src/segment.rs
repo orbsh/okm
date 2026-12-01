@@ -300,22 +300,25 @@ pub fn decode(bytes: &[u8], name_of: &mut dyn FnMut(u16) -> Option<String>) -> V
         return Vec::new();
     }
     let value_area = &bytes[toc_end..];
+    // The table walk reads only the table: an item whose `count` or length escape points
+    // past `toc_end` must be a corrupt table, not a read into the value region (ADR-0040).
+    let table = &bytes[..toc_end];
 
     let mut blocks: Vec<Vec<Item>> = Vec::new();
     let mut at = HEAD;
     let mut base = 0usize;
     let mut composites = 0usize;
     while at < toc_end {
-        let Some((count, n)) = take_len(&bytes[at..]) else {
+        let Some((count, n)) = take_len(&table[at..]) else {
             return Vec::new();
         };
         at += n;
         let mut items: Vec<Item> = Vec::with_capacity(count.min(256));
         for _ in 0..count {
-            let Some(id) = read_id(bytes, &mut at) else {
+            let Some(id) = read_id(table, &mut at) else {
                 return Vec::new();
             };
-            let Some(&head) = bytes.get(at) else {
+            let Some(&head) = table.get(at) else {
                 return Vec::new();
             };
             at += 1;
@@ -339,7 +342,7 @@ pub fn decode(bytes: &[u8], name_of: &mut dyn FnMut(u16) -> Option<String>) -> V
                     None => {
                         let code = (head >> LEN_SHIFT) & LEN_ESCAPE;
                         if code == LEN_ESCAPE {
-                            let Some((len, n)) = take_len(&bytes[at..]) else {
+                            let Some((len, n)) = take_len(&table[at..]) else {
                                 return Vec::new();
                             };
                             at += n;
