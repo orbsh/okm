@@ -72,6 +72,11 @@ impl LocalFs {
     fn at(&self, path: &str) -> PathBuf {
         let mut out = self.root.clone();
         for part in path.split('/').filter(|p| !p.is_empty()) {
+            // Keys are internally generated; a `..` here would walk outside the lake root,
+            // and S3 has no such segment either (it encodes the dots), so skip both.
+            if part == "." || part == ".." {
+                continue;
+            }
             out.push(part);
         }
         out
