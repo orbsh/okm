@@ -113,3 +113,66 @@ fn a_bucket_takes_a_publish_and_gives_it_back() {
     }
     assert!(lake.list(&format!("{table}/")).unwrap().is_empty());
 }
+
+/// A partitioned file's value is percent-encoded once (`/` → `%2F`) and must reach the bucket
+/// under exactly that key: the drain records the key `list` answers, and the reader asks with
+/// the same logical path, so a second encoding would 404 the read (the S3 path defect).
+#[test]
+fn a_partitioned_file_round_trips_through_an_encoded_key() {
+    use arrow::array::{Int64Array, RecordBatch, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use okm_lake::publish::{PublishedFile, replace_files};
+
+    let Some((url, options)) = configured() else {
+        println!("skipped: OKM_S3_URL is not set");
+        return;
+    };
+    let lake = store::open(&url, Some(options)).expect("open the bucket");
+    let table = format!("selftest-part-{}", std::process::id());
+    let keys = vec!["org".to_string(), "id".to_string()];
+
+    // One row, partitioned on a value that needs encoding.
+    let schema = std::sync::Arc::new(Schema::new(vec![
+        Field::new("org", DataType::Utf8, false),
+        Field::new("id", DataType::Int64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            std::sync::Arc::new(StringArray::from(vec!["/1"])),
+            std::sync::Arc::new(Int64Array::from(vec![7i64])),
+        ],
+    )
+    .unwrap();
+    let bytes = okm_lake::snapshot::parquet_io::batch_bytes(&batch).unwrap();
+
+    replace_files(
+        &*lake,
+        &table,
+        &[PublishedFile::partitioned(
+            "part.parquet",
+            &bytes,
+            "org",
+            "/1",
+        )],
+        &keys,
+    )
+    .expect("publish a partitioned file");
+
+    // The log names the single-encoded path, and reading it back finds the object.
+    let live = okm_lake::delta::files_in_order(&*lake, &table).expect("log");
+    assert_eq!(live, vec!["data/org=%2F1/part.parquet".to_string()]);
+    let got = lake
+        .get(&format!("{table}/{}", live[0]))
+        .expect("the encoded key is the one the write landed on");
+    assert_eq!(&got[..4], b"PAR1");
+
+    // And the table answers its row: the partition value decoded back to `/1`.
+    let state = okm_lake::read::current_state(&*lake, &table).expect("current state");
+    assert_eq!(state.num_rows(), 1);
+
+    for entry in lake.list(&format!("{table}/")).unwrap() {
+        lake.delete(&entry.path).unwrap();
+    }
+    assert!(lake.list(&format!("{table}/")).unwrap().is_empty());
+}

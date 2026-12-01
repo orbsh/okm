@@ -285,13 +285,26 @@ impl S3 {
 
     /// The object key for a lake key.
     fn key(&self, path: &str) -> object_store::path::Path {
-        let joined = if self.prefix.is_empty() {
-            path.to_string()
-        } else {
-            format!("{}/{path}", self.prefix)
-        };
-        object_store::path::Path::from(joined)
+        object_key(&self.prefix, path)
     }
+}
+
+/// Map a logical lake path to an object key, encoded exactly once.
+///
+/// The logical layer percent-encodes a partition value exactly once (`partition_dir`:
+/// `%2F`). [`Path::from`](object_store::path::Path::from) would encode the `%` again
+/// (`%2F` → `%252F`), so the key a write lands on, the key a drain records from `list`, and
+/// the key a read asks for would disagree. [`Path::parse`](object_store::path::Path::parse)
+/// validates the already-encoded form and keeps it verbatim, which is the single encoding
+/// both the Delta log and the reader assume.
+fn object_key(prefix: &str, path: &str) -> object_store::path::Path {
+    let joined = if prefix.is_empty() {
+        path.to_string()
+    } else {
+        format!("{prefix}/{path}")
+    };
+    object_store::path::Path::parse(&joined)
+        .unwrap_or_else(|_| object_store::path::Path::from(joined))
 }
 
 impl LakeStore for S3 {
@@ -533,6 +546,24 @@ mod tests {
         let url = open(&format!("file://{}", dir.path().display()), None).unwrap();
         assert_eq!(plain.describe(), url.describe());
         assert_eq!(plain.local_root(), Some(dir.path().to_path_buf()));
+    }
+
+    #[test]
+    fn a_partition_path_reaches_the_bucket_encoded_exactly_once() {
+        // The logical layer pre-encodes a partition value once (`partition_dir`: `/` → `%2F`).
+        // The object key must keep that single encoding: a drain records the key `list`
+        // answers, and a read asks with the same logical path, so a second encoding here
+        // would land the write and the read on different keys (the S3 path defect).
+        let logical = "data/org=%2F1/part.parquet";
+        assert_eq!(
+            object_key("lakes/okm", logical).to_string(),
+            "lakes/okm/data/org=%2F1/part.parquet"
+        );
+        // `Path::from` is the constructor that doubles it — the reason the store uses `parse`.
+        assert_eq!(
+            object_store::path::Path::from(logical).to_string(),
+            "data/org=%252F1/part.parquet"
+        );
     }
 
     #[test]
