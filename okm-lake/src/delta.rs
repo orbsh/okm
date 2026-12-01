@@ -230,11 +230,11 @@ fn bounds(
         (Statistics::ByteArray(s), DataType::Utf8) => {
             let lo = std::str::from_utf8(s.min_bytes_opt()?).ok()?;
             let hi = std::str::from_utf8(s.max_bytes_opt()?).ok()?;
-            let cut = |v: &str| -> serde_json::Value {
-                let head: String = v.chars().take(32).collect();
-                serde_json::Value::String(head)
-            };
-            Some((cut(lo), cut(hi)))
+            // A prefix is <= the value, so truncation is a valid LOWER bound; it is NOT an
+            // upper bound, so the max is kept whole — a truncated max would let a reader
+            // skip a file that still holds matching rows.
+            let floor = serde_json::Value::String(lo.chars().take(32).collect());
+            Some((floor, serde_json::Value::String(hi.to_string())))
         }
         _ => None,
     }
