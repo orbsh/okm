@@ -539,10 +539,7 @@ impl ReadSide {
         for part in parts {
             // The header answers the ordering question; opening the part would parse an
             // index that `read` is about to parse again.
-            let first_offset = match part::first_offset_of(&part.2) {
-                Ok(first_offset) => first_offset,
-                Err(_) => continue,
-            };
+            let first_offset = part::first_offset_of(&part.2)?;
             keyed.push((first_offset, part));
         }
         keyed.sort_by_key(|(first_offset, _)| *first_offset);
@@ -559,10 +556,11 @@ impl ReadSide {
         }
         let mut end = 0u64;
         for path in paths {
-            if let Ok(reader) = PartReader::open(&path, None) {
-                let (_, high) = reader.offset_span();
-                end = end.max(high);
-            }
+            // An unreadable part must not be skipped: a new part starting inside its
+            // offset range would duplicate a logical address.
+            let reader = PartReader::open(&path, None)?;
+            let (_, high) = reader.offset_span();
+            end = end.max(high);
         }
         Ok(end)
     }
