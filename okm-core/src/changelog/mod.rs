@@ -63,7 +63,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -485,6 +485,9 @@ pub struct Changelog {
     /// Set when a seal actually renamed a file. Read and cleared by the store, which is
     /// the only place that can act on it: compaction needs the store, not one writer.
     rotated: bool,
+    /// Set when a write failed mid-way and this writer's `.partial` must not be sealed
+    /// (a baseline built from a prefix of the table is a lie about what it covers).
+    discard: bool,
     /// The cutover switch (ADR-0056 §6): `false` means this writer lost the log and
     /// must not append to it. `None` (the default) is a single-writer process, which
     /// pays one `Option` check and nothing else.
@@ -527,8 +530,15 @@ impl Changelog {
             dropped: 0,
             last_error: None,
             rotated: false,
+            discard: false,
             gate: None,
         })
+    }
+
+    /// Abandon this writer: a `.partial` it leaves must not be sealed, because it may
+    /// cover only a prefix of the table. `Drop` honours the flag.
+    pub fn abandon(&mut self) {
+        self.discard = true;
     }
 
     /// Build one commit's frame into the staging buffer. Infallible on purpose:
@@ -783,13 +793,21 @@ impl Changelog {
                 what: format!("{}: segment handle is closed", path.display()),
             });
         };
+        let start = file.stream_position().unwrap_or(0);
         if let Err(e) = file.write_all(&self.pending) {
+            // `write_all` may have put a prefix on disk before failing: rewind to where
+            // this attempt started so the retry does not duplicate those bytes.
+            let _ = file.set_len(start);
+            let _ = file.seek(std::io::SeekFrom::Start(start));
             // Keep the bytes: the next flush retries. Memory stays bounded by
             // `trim_to_cap`, which drops the OLDEST records — the window they
             // describe is recoverable by a reconciliation scan.
             let what = format!("{}: {e}", path.display());
             self.last_error = Some(what.clone());
-            self.dropped += self.trim_to_cap();
+            let dropped = self.trim_to_cap();
+            self.dropped += dropped;
+            // The footer counts frames, so a dropped record must stop counting.
+            self.frames = self.frames.saturating_sub(dropped);
             return Err(Error::Changelog { what });
         }
         self.written += self.pending.len() as u64;
@@ -840,6 +858,12 @@ impl Drop for Changelog {
     /// failed flush is not retried here (nothing can report it) — the remaining
     /// `.partial` is ignored by readers, which is exactly the crash contract.
     fn drop(&mut self) {
+        if self.discard {
+            // An abandoned writer: the partial may cover only a prefix of the table, so
+            // sealing it would lie about coverage. Leave the `.partial` for the drainer.
+            self.file = None;
+            return;
+        }
         let _ = self.write_pending();
         self.file = None;
         if self.written > 0 {
@@ -1142,14 +1166,23 @@ pub fn write_baseline(
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
     let mut log = Changelog::open(cfg.clone(), header, meta, plan)?;
-    for chunk in ops.chunks(BASELINE_CHUNK) {
-        if log.stage_pairs(chunk) > 0 {
-            log.commit_staged()?;
+    // A failure part-way through leaves a `.partial` that covers only a PREFIX of the
+    // table; sealing it (which Drop would do) would make the missing rows invisible to a
+    // replay. Abandon the writer so Drop leaves the partial alone instead.
+    let staged = (|| -> Result<()> {
+        for chunk in ops.chunks(BASELINE_CHUNK) {
+            if log.stage_pairs(chunk) > 0 {
+                log.commit_staged()?;
+            }
         }
+        // `seal_last` and not `seal`: a one-shot writer leaves exactly one file, and the
+        // next `open` takes the same number again — no hole.
+        log.seal_last()
+    })();
+    if let Err(e) = staged {
+        log.abandon();
+        return Err(e);
     }
-    // `seal_last` and not `seal`: a one-shot writer leaves exactly one file, and the next
-    // `open` takes the same number again — no hole.
-    log.seal_last()?;
     let fresh: Vec<String> = baseline_segments(root, header)?
         .into_iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
