@@ -259,10 +259,10 @@ impl Dict {
         if let Err(_error) = self.flush_open_block() {
             return;
         }
-        let width = self.blocks[self.open]
-            .width
-            .checked_mul(2)
-            .unwrap_or(self.blocks[self.open].width);
+        // The width chain caps at 8 (u64 ids): the format knows three widths
+        // (2/4/8, ADR-0046 §5), so a fourth widening would write a code the
+        // reader decodes as 8 and an encoder slice that underflows. Stay at 8.
+        let width = (self.blocks[self.open].width * 2).min(8);
         self.blocks.push(Block {
             width,
             entries: Vec::new(),
