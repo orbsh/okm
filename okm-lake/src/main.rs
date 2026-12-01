@@ -212,6 +212,7 @@ fn condense(parsed: &cli::LakeArgs) -> Result<i32, String> {
     let lake = open(&parsed.lake)?;
     let mut folded = 0usize;
     let mut skipped = 0usize;
+    let mut failed = 0usize;
     for table in lake_tables(&*lake, parsed.table.as_deref())? {
         match okm_lake::read::condense(&*lake, &table) {
             Ok(report) => {
@@ -222,12 +223,16 @@ fn condense(parsed: &cli::LakeArgs) -> Result<i32, String> {
                 folded += 1;
             }
             // A table with one file has nothing to fold — that is a state, not a failure.
-            Err(e) if e.what.contains("nothing to fold") => skipped += 1,
-            Err(e) => eprintln!("{table}: {e}"),
+            Err(e) if e.refused => skipped += 1,
+            Err(e) => {
+                eprintln!("{table}: {e}");
+                failed += 1;
+            }
         }
     }
     println!("folded {folded}, already current {skipped}");
-    Ok(0)
+    // A table that could not be folded is a failure the shell must see.
+    Ok(if failed > 0 { 1 } else { 0 })
 }
 
 /// The exporter's tables in a lake: a name whose keys include a Delta log.
