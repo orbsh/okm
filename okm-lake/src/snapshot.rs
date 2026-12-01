@@ -10,14 +10,6 @@
 //! format, and the store does not need it to be a store. The graph's restore half is
 //! the `EdgeRestore` trait, for the same cross-crate reason.
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unwrap_in_result,
-    clippy::panic_in_result_fn
-)]
-
 use crate::bridge::ToRecordBatch;
 use okm_core::model::field::FieldType;
 use okm_core::model::hyper::{Decl, Fragment};
@@ -415,16 +407,31 @@ pub mod parquet_io {
                         .value(document)
                         .to_be_bytes()
                         .to_vec(),
-                    FieldType::FixedBytes | FieldType::Uuid4 | FieldType::Uuid7 => unreachable!(),
+                    FieldType::FixedBytes | FieldType::Uuid4 | FieldType::Uuid7 => {
+                        return Err(format!(
+                            "field `{}`: a fixed binary field has no import arm",
+                            field.name
+                        ));
+                    }
                     FieldType::Bytes => column_as::<arrow::array::BinaryArray>(col, field.name)?
                         .value(document)
                         .to_vec(),
-                    FieldType::Str => unreachable!("handled above"),
+                    FieldType::Str => {
+                        return Err(format!(
+                            "field `{}`: a string field has no import arm",
+                            field.name
+                        ));
+                    }
                     FieldType::VarInt
                     | FieldType::Quant(_)
                     | FieldType::Vocab(_)
                     | FieldType::Offset(_)
-                    | FieldType::Vector(_) => unreachable!("handled above"),
+                    | FieldType::Vector(_) => {
+                        return Err(format!(
+                            "field `{}`: this kind has no import arm",
+                            field.name
+                        ));
+                    }
                 };
                 debug_assert_eq!(raw.len(), width, "width mismatch on import");
                 raw
