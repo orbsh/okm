@@ -499,23 +499,35 @@ fn field_encoders(named: &syn::FieldsNamed, ctx: &str) -> syn::Result<Vec<FieldS
         let ok_default: Option<TS2> = match f.attrs.iter().find(|a| a.path().is_ident("ok_default"))
         {
             Some(a) => {
-                let mut e = None;
-                let _ = a.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("expr") {
-                        e = Some(meta.value()?.parse::<syn::Expr>()?);
+                // `#[ok_default(expr)]` / `#[ok_default = expr]`: a positional expression;
+                // `#[ok_default(expr = ...)]`: the named form. Try positional FIRST — a
+                // nested-meta parse of a bare literal errors by design, so propagating it
+                // before this fallback would reject the documented positional form.
+                let positional = a.parse_args::<syn::Expr>().ok().map(|x| quote! { #x });
+                let expr = match positional {
+                    Some(x) => Some(x),
+                    None => {
+                        let mut e = None;
+                        if a.meta.require_list().is_ok() {
+                            a.parse_nested_meta(|meta| {
+                                if meta.path.is_ident("expr") {
+                                    e = Some(meta.value()?.parse::<syn::Expr>()?);
+                                }
+                                Ok(())
+                            })
+                            .map_err(|err| {
+                                syn::Error::new_spanned(a, format!("ok_default: {err}"))
+                            })?;
+                        }
+                        e.map(|x| quote! { #x })
                     }
-                    Ok(())
-                });
-                Some(
-                    e.map(|x| quote! { #x })
-                        .or_else(|| a.parse_args::<syn::Expr>().ok().map(|x| quote! { #x }))
-                        .ok_or_else(|| {
-                            syn::Error::new_spanned(
-                                a,
-                                "ok_default: expected `#[ok_default(expr)]` or `#[ok_default = expr]`",
-                            )
-                        })?,
-                )
+                };
+                Some(expr.ok_or_else(|| {
+                    syn::Error::new_spanned(
+                        a,
+                        "ok_default: expected `#[ok_default(expr)]` or `#[ok_default = expr]`",
+                    )
+                })?)
             }
             None => None,
         };
@@ -573,15 +585,22 @@ fn field_encoders(named: &syn::FieldsNamed, ctx: &str) -> syn::Result<Vec<FieldS
         {
             Some(a) => {
                 let mut b = None;
-                let _ = a.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("base") {
-                        let v: syn::LitInt = meta.value()?.parse()?;
-                        b = Some(v.base10_parse::<i64>().map_err(|_| {
-                            syn::Error::new_spanned(&v, "ok_offset: base must be an i64 literal")
-                        })?);
-                    }
-                    Ok(())
-                });
+                // Surface malformed inner syntax instead of reporting "missing base".
+                if a.meta.require_list().is_ok() {
+                    a.parse_nested_meta(|meta| {
+                        if meta.path.is_ident("base") {
+                            let v: syn::LitInt = meta.value()?.parse()?;
+                            b = Some(v.base10_parse::<i64>().map_err(|_| {
+                                syn::Error::new_spanned(
+                                    &v,
+                                    "ok_offset: base must be an i64 literal",
+                                )
+                            })?);
+                        }
+                        Ok(())
+                    })
+                    .map_err(|err| syn::Error::new_spanned(a, format!("ok_offset: {err}")))?;
+                }
                 Some(b.ok_or_else(|| {
                     syn::Error::new_spanned(a, "ok_offset: missing `base = <i64>`")
                 })?)
@@ -1447,19 +1466,26 @@ pub(crate) fn parse_schema_with_key(
         .iter()
         .find(|a| a.path().is_ident("ok_partition"))
         .map(|a| {
-            (
-                a,
-                a.parse_args::<syn::LitInt>()
-                    .ok()
-                    .and_then(|l| l.base10_parse::<u8>().ok())
-                    .unwrap_or(0),
-            )
+            let parsed = match a.meta.require_list() {
+                Ok(_) => a
+                    .parse_args::<syn::LitInt>()
+                    .and_then(|l| l.base10_parse::<u8>()),
+                // Bare `#[ok_partition]` reads as 0 and is refused below with the
+                // explanation that form deserves, not a parse error.
+                Err(_) => Ok(0),
+            };
+            (a, parsed)
         });
     // `None` attr vs bare `#[ok_partition]` distinction: bare form = Some(0)
     // is NOT wanted (partition 0 = no segment). So: attr present → Some(N)
     // (bare = Some(0) is disallowed to avoid ambiguity — refused here, on the
     // attribute token itself).
-    if let Some((attr, id)) = partition_attr {
+    if let Some((attr, parsed)) = &partition_attr {
+        let id = match parsed {
+            Ok(id) => *id,
+            // A malformed literal surfaces as its own error, not as "partition 0".
+            Err(e) => return Err(syn::Error::new_spanned(attr, format!("ok_partition: {e}"))),
+        };
         if id == 0 {
             return Err(syn::Error::new_spanned(
                 attr,
@@ -1467,7 +1493,10 @@ pub(crate) fn parse_schema_with_key(
             ));
         }
     }
-    let partition: Option<u8> = partition_attr.map(|(_, id)| id);
+    let partition: Option<u8> = match partition_attr {
+        Some((_, Ok(id))) => Some(id),
+        _ => None,
+    };
 
     let named = match &input.data {
         Data::Struct(s) => match &s.fields {
