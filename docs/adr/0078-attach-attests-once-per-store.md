@@ -62,8 +62,10 @@ Engines opt in by carrying an `Arc<AttachSet>` — one small vector of headers b
 scanned linearly because a header is two to four bytes and a store has tens of tables, not
 thousands. `Arc` because clones are one store (fjall's `Database`/`Keyspace`, redb's `Arc`, the
 ephemeral store's inner `Arc`): a clone that attested must be seen by its siblings. `&S`
-forwards. `ChangelogStore` does not add a set at all — it already keeps `header → Known` for
-`note_table`, and the attestation is a hit in that map.
+forwards. `ChangelogStore` carries its own `AttachSet` rather than answering from its
+`header → Known` map: that map holds one `Known` per header, while two declarations can share
+a namespace (a typed table and a graph over the same `NS`), so an attestation has to be keyed
+by `(header, declaration)` — which is exactly what `AttachSet` holds.
 
 Stores that cannot answer keep the old behaviour: `RemoteStore` (a channel to a worker thread,
 with no local view of the row) and any engine written outside this crate. `false` is always

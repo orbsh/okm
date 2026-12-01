@@ -29,7 +29,7 @@ fn mark_attached(&self, _header: &[u8], _decl: &'static str) {}
 
 `attach` 先拿两半键问一句。命中就把 plan 静态填热（每次提交都读它，而它由声明决定），然后返回——不读、不比、也不调 `note_table`：同一个 store 实例在第一次作证时已经被通知过了。未命中就走原来的完整路径，`mark_attached` 放在**最后**，在行写下、store 被通知之后，所以失败的 attach 不留任何主张。
 
-引擎用 `Arc<AttachSet>` 声明参与——一个互斥量后面装着表头的小 `Vec`，线性扫描：表头两到四字节，一个 store 有几十张表而不是几千张。用 `Arc` 是因为克隆就是同一个 store（fjall 的 `Database`/`Keyspace`、redb 的外层 `Arc`、ephemeral 的内层 `Arc`）：一个克隆作证过，它的兄弟们必须看得见。`&S` 转发。`ChangelogStore` 不加集合——它本来就有 `header → Known` 给 `note_table` 用，作证就是在那张表里命中一次。
+引擎用 `Arc<AttachSet>` 声明参与——一个互斥量后面装着表头的小 `Vec`，线性扫描：表头两到四字节，一个 store 有几十张表而不是几千张。用 `Arc` 是因为克隆就是同一个 store（fjall 的 `Database`/`Keyspace`、redb 的外层 `Arc`、ephemeral 的内层 `Arc`）：一个克隆作证过，它的兄弟们必须看得见。`&S` 转发。`ChangelogStore` 自己带一个 `AttachSet`，而不是靠它的 `header → Known` 表答题：那张表每个表头只放一个 `Known`，而两份声明可以共用一个命名空间（同一 `NS` 上的类型化表和图），所以作证必须以 `(表头, 声明)` 为键——这正是 `AttachSet` 装的东西。
 
 回答不了的 store 保持旧行为：`RemoteStore`（一条通往工作线程的通道，本地没有行的视角），以及本 crate 之外写的引擎。`false` 永远正确，只是要付那一次读。
 

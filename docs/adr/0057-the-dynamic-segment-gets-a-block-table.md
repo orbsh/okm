@@ -7,7 +7,7 @@
 
 ## Context
 
-The dynamic segment (slot `0x01`) is the one payload in the store whose shape is runtime data, so it cannot lean on a schema for offsets. Today it is a flat run of n-TLV frames — `[id][type][len][body]`, `Obj`/`Array` bodies inline — written in name order, with no version byte.
+The dynamic segment (slot `0x01`) is the one payload in the store whose shape is runtime data, so it cannot lean on a schema for offsets. Today it is a flat run of n-TLV frames — `[id][type][len][body]`, `Obj`/`Array` bodies inline — written in the map's own (insertion) order, with no version byte.
 
 Three facts decide what a replacement may be.
 
@@ -35,13 +35,13 @@ entry  = id varint | type u8 | len varint     (leaf; len is the body's length)
 
 **2. No offsets are stored; positions are sums.** A block's value base is the sum of the leaf lengths of every block before it, and inside a block a leaf's body follows the previous leaf's. The table is contiguous — a few dozen bytes — so that sum is arithmetic over bytes already in hand. An offset per leaf would save the sum and cost one varint per field plus a fixed-width field per composite; a contiguous table does not need the help.
 
-**3. Breadth-first, and the order is part of the format.** The *j*-th composite entry met while walking the blocks owns the *j+1*-th block. That is what makes a stored offset unnecessary for nesting — and it makes the writer's queue order load-bearing exactly like the name order inside a block: get it wrong and a reader lands on the wrong block.
+**3. Breadth-first, and the order is part of the format.** The *j*-th composite entry met while walking the blocks owns the *j+1*-th block. That is what makes a stored offset unnecessary for nesting — and it makes the writer's queue order load-bearing exactly like the entry order inside a block: get it wrong and a reader lands on the wrong block.
 
 **4. Layout, not markers.** No magic, no version byte: the layout is declared outside the bytes — the table and its sidecar (ADR-0042), the same fact that lets the store skip format-1 segments entirely (ADR-0056 §7). What catches a bad table is arithmetic that has to agree: `toc_len` inside the file, every block's leaf lengths summing inside `values`, `count` entries present, and the composite count matching the block count.
 
 **5. The writer becomes a builder.** `put_frame*` appends frames to a byte stream, which this layout cannot do: the value area and the table are two regions, and the table is only known once the values are. The replacement collects `(id, type, value)`, emits leaves into the value area block by block, queues composites, and `finish()` appends the blocks and `toc_len`. `FrameScratch` goes away with the inline bodies: a composite has no length and no body to buffer.
 
-**6. What does not change, and what shrinks.** The vocabulary still resolves names to ids; entries inside a block are written in name order, so one map still encodes to one byte string; the entry still lives in slot `0x01` and is still one `put` of one blob. A leaf entry *was* byte-for-byte the old frame header (`id | type | len`) when this record was written; [ADR-0060](0060-the-entry-header-is-one-byte.md) has since folded the length into a single head byte, so a short body now costs one byte less per field and a long one costs what it did before. A composite entry loses its length (it has none), and an array loses the element count inside its body — the block's `count` is that number now.
+**6. What does not change, and what shrinks.** The vocabulary still resolves names to ids; entries inside a block are written in the map's insertion order, so one map still encodes to one byte string — the order is the map's, not a sort, so the same pairs added in a different order encode differently; the entry still lives in slot `0x01` and is still one `put` of one blob. A leaf entry *was* byte-for-byte the old frame header (`id | type | len`) when this record was written; [ADR-0060](0060-the-entry-header-is-one-byte.md) has since folded the length into a single head byte, so a short body now costs one byte less per field and a long one costs what it did before. A composite entry loses its length (it has none), and an array loses the element count inside its body — the block's `count` is that number now.
 
 ## Rejected
 
