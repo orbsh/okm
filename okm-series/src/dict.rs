@@ -188,6 +188,10 @@ impl Dict {
             if len >= DICT_FILE_HEADER_LEN {
                 let mut header = [0u8; DICT_FILE_HEADER_LEN as usize];
                 if file.read_exact(&mut header).is_ok() && header[0..4] == DICT_FILE_MAGIC {
+                    // A valid header means the next write starts after it: a header-only
+                    // file (created, crashed before the first block) must not be rewritten
+                    // from offset 0, which would clobber the magic.
+                    file_offset = DICT_FILE_HEADER_LEN;
                     let mut cursor = DICT_FILE_HEADER_LEN;
                     while cursor + DICT_BLOCK_HEADER_LEN <= len {
                         match read_block(&mut file, cursor) {
