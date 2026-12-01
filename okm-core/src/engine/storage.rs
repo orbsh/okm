@@ -5,11 +5,6 @@
 //! Unit tests run on [`crate::engine::ephemeral::EphemeralStore`]; the real-engine
 //! matrix is `okm_core::testing::TestStore`, used by integration tests.
 
-/// Minimal KV engine interface: one ordered-read primitive (`scan_range`)
-/// plus point reads and batches. The `fjall` / `redb` features
-/// each provide an implementation; unit tests run on
-/// [`crate::engine::ephemeral::EphemeralStore`], and the real-engine matrix is
-/// `okm_core::testing::TestStore` (ADR-0059).
 /// The exclusive upper bound of a prefix as a FULL key: increment the
 /// last byte with carry (`[0x01, 0x7F]` -> `[0x01, 0x80]`). `None` when
 /// the prefix is all `0xFF` (no finite terminator — the range is
@@ -54,6 +49,11 @@ impl AttachSet {
     }
 }
 
+/// Minimal KV engine interface: one ordered-read primitive (`scan_range`)
+/// plus point reads and batches. The `fjall` / `redb` features
+/// each provide an implementation; unit tests run on
+/// [`crate::engine::ephemeral::EphemeralStore`], and the real-engine matrix is
+/// `okm_core::testing::TestStore` (ADR-0059).
 pub trait VirtualStorage {
     /// Announce that a table exists, so a wrapper that keeps history can learn about it
     /// (ADR-0074 §3).
@@ -207,14 +207,6 @@ pub fn scan_suffix_kv<S: VirtualStorage + ?Sized>(
     Ok(out)
 }
 
-/// An engine that can be genuinely shared across hosts and handles:
-/// the `shared_handle()` view IS the same physical keyspace (fjall's and
-/// redb's handles are Arc-kernel and already behave this way).
-/// `NestStorage` requires it — a nest wraps the engine in an
-/// `Arc<Mutex<S>>`, and "wrapped" must mean shared, not copied.
-/// Deep-copy-Clone engines (test maps) deliberately do not implement
-/// this: a copied engine behind two hosts would silently fork the
-/// keyspace.
 /// The engine contract's streaming iterator, returned by
 /// [`VirtualStorage::scan_range`]. An opaque enum over the
 /// backends' native owned iterators rather than a `dyn` box: the enum
@@ -427,6 +419,14 @@ impl DoubleEndedIterator for ScanIter {
     }
 }
 
+/// An engine that can be genuinely shared across hosts and handles:
+/// the `shared_handle()` view IS the same physical keyspace (fjall's and
+/// redb's handles are Arc-kernel and already behave this way).
+/// `NestStorage` requires it — a nest wraps the engine in an
+/// `Arc<Mutex<S>>`, and "wrapped" must mean shared, not copied.
+/// Deep-copy-Clone engines (test maps) deliberately do not implement
+/// this: a copied engine behind two hosts would silently fork the
+/// keyspace.
 pub trait SharedVirtualStorage: VirtualStorage {
     /// A handle to the same physical engine. Cheap; shares all state.
     fn shared_handle(&self) -> Self;

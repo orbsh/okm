@@ -6,7 +6,8 @@
 //! translate its data into a verb name before it could write, and the three
 //! names carried three different face lifecycles. The lifecycle follows from
 //! the payload, not from the spelling: a typed row is the fresh-row fast path
-//! (no read, no cleanup), a nameless partial map has to read the stored row to
+//! (no face sweep, though it still reads the previous row once to unfold the
+//! reduce groups), a nameless partial map has to read the stored row to
 //! sweep the faces it supersedes, and a whole-map write is the same read with
 //! the opposite rule for absent names. So the verb is one and the payload
 //! selects the path.

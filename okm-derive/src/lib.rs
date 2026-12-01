@@ -1,10 +1,12 @@
 //! Derive macros for OKM (object-keyspace mapping).
 //!
-//! Three macros, each a pure single-item function with zero I/O:
+//! Four macros, each a pure single-item function with zero I/O:
 //!
 //! - `KeyEncode`: fixed-width key encoding (`key_encode.rs`).
 //! - `DocumentEncode`: value/payload encoding + index declarations
 //!   (`document_encode.rs`).
+//! - `GraphEncode`: edge/node type metadata (`graph_encode.rs`).
+//! - `NestStorage`: the hosted-engine face (`storage_encode.rs`).
 //!
 //! Schema stability is locked by hex assertions in the test suite
 //! (docs/adr/0002, docs/adr/0005, docs/adr/0006).

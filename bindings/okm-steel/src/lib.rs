@@ -2,8 +2,9 @@
 //! then Steel"). Mirrors the PyO3 surface: a VM receives the schema once
 //! (`schema-from-json!`), then encodes/decodes key/payload bytes through
 //! the same dynamic codec. Values map to native steel types —
-//! numbers are exact (steel integers/floats), bytes are bytevectors,
-//! strings are strings; the schema kind drives coercion at encode time,
+//! bytes are bytevectors, and integers cross as steel's `isize` (a u64 above
+//! `isize::MAX` cannot be represented and does not round-trip), strings are
+//! strings; the schema kind drives coercion at encode time,
 //! same as the PyO3 binding.
 //!
 //! ADR-0022 scope applies identically: encode/decode, the collection face,

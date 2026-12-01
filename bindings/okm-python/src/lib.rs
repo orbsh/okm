@@ -2157,8 +2157,7 @@ pub mod pyo3_impl {
         /// ```text
         /// {
         ///   "edges":            [{src, dst, predicate}, …],   # heads; a dict with attrs is refused
-        ///   "nodes":            [{ns, key} | (ns, key), …],
-        ///   "clusters":         [{kind, id}, …],
+        ///   "clusters":         [{kind, id, nodes?}, …],       # node members are nested here
         ///   "delete_edges":     [{src, dst, predicate}, …],
         ///   "delete_nodes":     [{ns, key}, …],
         ///   "delete_clusters":  [{kind, id}, …],

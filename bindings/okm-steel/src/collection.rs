@@ -10,7 +10,7 @@
 //!   would lose the collections across threads. Per-VM also matches
 //!   the eviction lifecycle (drop the session, drop its collections —
 //!   no process-wide id accretion).
-//! - `register_storage_fns` for the script-side surface: TEN global fns
+//! - `register_storage_fns` for the script-side surface: a fixed set of global fns
 //!   with fixed names, the collection addressed by a NAME STRING —
 //!   `(collection-put! "Counters" pkey doc)`. Fixed names exist because
 //!   steel resolves free identifiers at DEFINE-COMPILE time: the

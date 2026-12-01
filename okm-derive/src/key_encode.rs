@@ -96,8 +96,9 @@ pub fn expand(input: DeriveInput) -> syn::Result<TS2> {
     // fields (keep only the unique tail), so arbitrary named subsets must
     // work, encoded in request order. All key fields are fixed-width, so
     // prefix_width returns a plain usize.
-    // 逐名匹配 arm：循环 extend 到单一 TokenStream，再单次插值
-    // （嵌套 #(#vec)* 在此 quote 上下文会展开失败，探针已验证单次插值正常）。
+    // Per-name match arms: extend into ONE `TokenStream` and interpolate it once
+    // (a nested `#(#vec)*` fails to expand in this quote context; a probe
+    // confirmed single interpolation works).
     let mut enc_arms = quote! {};
     let mut width_arms = quote! {};
     for (f, name_lit) in fs.iter().zip(name_strs.iter()) {

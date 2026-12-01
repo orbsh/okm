@@ -364,7 +364,7 @@ impl SlatedbSync {
     }
 }
 
-/// slatedb 包装。ns 前缀由 key 编码自带；一个 Db 可承载所有边类型。
+/// A slatedb wrapper: the ns prefix rides the key encoding, so one Db carries every edge type.
 pub struct SlatedbStore {
     db: Db,
 }

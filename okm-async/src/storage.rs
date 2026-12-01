@@ -8,8 +8,8 @@
 
 use okm_core::engine::storage::{Batch, ScanIter, prefix_end};
 
-/// 异步引擎最小接口（与同步 VirtualStorage 对齐，ADR-0027：
-/// 对齐的是审计后的同步面——scan_suffix_kv/batch 不在 trait 上）。
+/// Minimal async engine interface, aligned with the sync `VirtualStorage` (ADR-0027):
+/// the ALIGNED surface is the audited sync one — `scan_suffix_kv`/`batch` are not on it.
 /// ADR-0028 relocated it from slatedb_backend: the aligned surface is
 /// the engine contract, not a slatedb property — async senders over
 /// the wire (`WireClient`) need it with no slatedb in sight.
@@ -23,7 +23,7 @@ pub trait VirtualStorageAsync {
     async fn get(&self, key: &[u8]) -> okm_core::error::Result<Option<Vec<u8>>>;
     /// The async mirror of the sync `del`: `Ok(())` covers "nothing there".
     async fn del(&self, key: &[u8]) -> okm_core::error::Result<()>;
-    /// 前缀扫描，返回每个 key 的"剩余段"（去掉 prefix）
+    /// Prefix scan: each key's remainder after the prefix.
     async fn scan_suffix(&self, prefix: &[u8]) -> okm_core::error::Result<Vec<Vec<u8>>>;
     /// Range scan over FULL keys: `[begin, end)` byte order; None end =
     /// unbounded. The async mirror of the sync trait's `scan_range`.

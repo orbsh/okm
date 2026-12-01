@@ -18,7 +18,7 @@ pub struct FjallStore {
 }
 
 impl FjallStore {
-    /// 打开（或创建）path 下的 keyspace `name`
+    /// Open (or create) the keyspace `name` under `path`.
     pub fn open(path: &std::path::Path, name: &str) -> fjall::Result<Self> {
         let db = Database::create_or_recover(fjall::Config::new(path))?;
         let ks = db.keyspace(name, KeyspaceCreateOptions::default)?;
@@ -29,7 +29,7 @@ impl FjallStore {
         })
     }
 
-    /// 从已存在的 Database 挂一个 keyspace
+    /// Attach a keyspace from an already-open `Database`.
     pub fn from_db(db: Database, name: &str) -> fjall::Result<Self> {
         Ok(Self {
             ks: db.keyspace(name, KeyspaceCreateOptions::default)?,
@@ -38,7 +38,7 @@ impl FjallStore {
         })
     }
 
-    /// 持久化（fjall 默认 Buffer 模式，需要时手动刷）
+    /// Persist (fjall's default is buffered; call this when a durable flush is needed).
     pub fn persist(&self) -> fjall::Result<()> {
         self.db.persist(fjall::PersistMode::SyncData)
     }

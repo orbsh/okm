@@ -674,8 +674,9 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     ///
     /// Each path keeps the contract its own verb had, because that contract
     /// follows from the payload rather than from the spelling: a typed row is
-    /// the fresh-row fast path and does not read (so it does not sweep the
-    /// previous values' faces), while a map is a whole-document write and does.
+    /// the fresh-row fast path and does not sweep the previous values' faces
+    /// (it still reads the previous row once to unfold the reduce groups),
+    /// while a map is a whole-document write and does.
     /// A scalar or array payload is refused — see
     /// [`WritePayload`](crate::model::write::WritePayload).
     pub fn put<W: crate::model::write::WritePayload<S, K, R>>(

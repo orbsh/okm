@@ -675,7 +675,7 @@ mod tests {
     use okm_async::TestStore;
     use okm_core::{Document, DocumentEncode, KeyEncode};
 
-    /// 端点文档：user（ns=1）
+    /// Endpoint document: user (ns=1).
     #[derive(DocumentEncode, Clone, PartialEq, Debug)]
     #[ok_ref(UserKey)]
     #[ok_ns(1)]
@@ -687,8 +687,9 @@ mod tests {
         id: u32,
     }
 
-    /// 关系表（ADR-0051）：键是两个身份，行上带关系自有的列，反向方向是声明索引。
-    /// 不再有 junction 载体——「谁关注了谁」就是一张普通的表。
+    /// A relation table (ADR-0051): the key is two identities, the row carries the
+    /// relation's own columns, and the reverse direction is a declared index. There is
+    /// no junction carrier — "who follows whom" is an ordinary table.
     #[derive(KeyEncode, Clone, PartialEq, Debug)]
     pub struct FollowsKey {
         user_id: u32,
