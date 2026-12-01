@@ -719,8 +719,21 @@ pub(crate) fn node_member_handles<S: VirtualStorage + ?Sized>(
 /// A handle's node when the registry holds it — the inverse direction, used
 /// where a write has members it only knows as handles (a merge restating a
 /// source's set).
-fn resolve_handle<S: VirtualStorage>(store: &S, ns: &[u8; 2], handle: Handle) -> Option<NodeRef> {
-    Handles::new(store, *ns).node(handle).ok().flatten()
+fn resolve_handle<S: VirtualStorage>(
+    store: &S,
+    ns: &[u8; 2],
+    handle: Handle,
+) -> crate::error::Result<NodeRef> {
+    // A registry read fault is not absence: an Incorporate that swallowed it would
+    // drop the node membership while the source still deletes its member rows.
+    Handles::new(store, *ns)
+        .node(handle)?
+        .ok_or_else(|| crate::error::Error::Corrupt {
+            what: format!(
+                "handle {} is named by a cluster but the registry has no node for it",
+                handle.id()
+            ),
+        })
 }
 
 /// The state one cluster write has to build on: the row and its member set.
@@ -2442,7 +2455,8 @@ impl<G: GraphEncode + Default> Fragment<G> {
                             state
                                 .nodes
                                 .iter()
-                                .filter_map(|h| resolve_handle(graph.store(), &ns, *h)),
+                                .map(|h| resolve_handle(graph.store(), &ns, *h))
+                                .collect::<crate::error::Result<Vec<_>>>()?,
                         );
                         let gone = plan.entry((source.kind.0, source.id)).or_default();
                         gone.delete_row = true;
@@ -2451,7 +2465,8 @@ impl<G: GraphEncode + Default> Fragment<G> {
                             state
                                 .nodes
                                 .iter()
-                                .filter_map(|h| resolve_handle(graph.store(), &ns, *h)),
+                                .map(|h| resolve_handle(graph.store(), &ns, *h))
+                                .collect::<crate::error::Result<Vec<_>>>()?,
                         );
                     }
                 }
