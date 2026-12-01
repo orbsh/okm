@@ -1000,9 +1000,13 @@ pub mod pyo3_impl {
         let bad =
             |expected: &str| PyTypeError::new_err(format!("field `{name}`: expected {expected}"));
         Ok(match kind {
-            FieldType::U8 => Value::U8(v.extract::<u64>().map_err(|_| bad("u8"))? as u8),
-            FieldType::U16 => Value::U16(v.extract::<u64>().map_err(|_| bad("u16"))? as u16),
-            FieldType::U32 => Value::U32(v.extract::<u64>().map_err(|_| bad("u32"))? as u32),
+            FieldType::U8 => Value::U8(u8::try_from(v.extract::<u64>().map_err(|_| bad("u8"))?).map_err(|_| bad("u8"))?),
+            FieldType::U16 => Value::U16(
+                u16::try_from(v.extract::<u64>().map_err(|_| bad("u16"))?).map_err(|_| bad("u16"))?,
+            ),
+            FieldType::U32 => Value::U32(
+                u32::try_from(v.extract::<u64>().map_err(|_| bad("u32"))?).map_err(|_| bad("u32"))?,
+            ),
             FieldType::U64 | FieldType::VarInt => {
                 Value::U64(v.extract::<u64>().map_err(|_| bad("u64"))?)
             }
