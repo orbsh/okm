@@ -578,26 +578,39 @@ impl<S: VirtualStorage> ExecCore<S> {
                     }
                     // Grammar: [flag][end bytes?][page u8] — page is
                     // always the last byte; the flag says whether an end
-                    // span sits between it and the flag.
-                    let page = {
-                        let p = value.last()?;
-                        *p
+                    // span sits between it and the flag. A frame that
+                    // decodes as an op but not as this grammar is a FAULT,
+                    // not "does not decode": the sender is waiting for an
+                    // answer (ADR-0040), and a silent drop reads as a
+                    // transport failure.
+                    let Some(&page) = value.last() else {
+                        resp.fault = Some("nest: OP_SCAN_STREAM carries no page byte".to_string());
+                        return Some(resp);
                     };
                     let (end, exclusive) = match value[0] {
                         0x00 => (None, false),
-                        0x01 => (
-                            Some(hosted_key(&self.prefix, &value[1..value.len() - 1])),
-                            false,
-                        ),
-                        0x02 => (
-                            Some(hosted_key(&self.prefix, &value[1..value.len() - 1])),
-                            true,
-                        ),
+                        // The end span sits between the flag and the page byte; an
+                        // empty one would slice backwards (start > end).
+                        0x01 | 0x02 => {
+                            if value.len() < 3 {
+                                resp.fault =
+                                    Some("nest: OP_SCAN_STREAM end span is empty".to_string());
+                                return Some(resp);
+                            }
+                            (
+                                Some(hosted_key(&self.prefix, &value[1..value.len() - 1])),
+                                value[0] == 0x02,
+                            )
+                        }
                         // unbounded + exclusive (ADR-0021 closure): the
                         // cursor resume of an unbounded stream — no end
                         // span sits between flag and page byte.
                         0x03 => (None, true),
-                        _ => return None,
+                        flag => {
+                            resp.fault =
+                                Some(format!("nest: OP_SCAN_STREAM has no flag 0x{flag:02x}"));
+                            return Some(resp);
+                        }
                     };
                     // A hosted receiver clamps an unbounded end to its own band: the
                     // stream must not walk into another prefix (ADR-0010 §4). A
@@ -799,6 +812,24 @@ mod tests {
             Some(b"v".as_slice()),
             "the read sees the frame's own put"
         );
+    }
+
+    #[test]
+    fn a_malformed_stream_frame_answers_a_fault() {
+        let (host, _handle) = NestStorage::new(TestEngine::default(), &[0, 9]);
+        // Every one of these decodes as an op and is malformed as this frame's
+        // grammar. The sender is waiting for an answer either way, so silence (or
+        // a panic that the pump turns into "the host panicked") is the wrong reply.
+        for value in [vec![], vec![0x01], vec![0x01, 0x00], vec![0x07, 0x00]] {
+            let frame = OpFrame::one(OP_SCAN_STREAM, Vec::new(), value.clone());
+            let resp = host
+                .apply(&frame.encode())
+                .expect("a well-formed op frame answers");
+            assert!(
+                resp.fault.is_some(),
+                "value {value:?} must be refused with a fault, not silence"
+            );
+        }
     }
 
     #[test]
