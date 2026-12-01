@@ -630,7 +630,7 @@ pub mod parquet_io {
         .map_err(|e| e.to_string())?;
         match dynamic_from_variant(variant) {
             okm_value::Variant::Map(map) => Ok(Some(map)),
-            _ => Err("a document's variant cell holds an object, not a scalar".into()),
+            _ => Err("a document's variant cell is not an object".into()),
         }
     }
 
