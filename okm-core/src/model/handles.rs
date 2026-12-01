@@ -355,10 +355,16 @@ impl<'a, S: VirtualStorage> Handles<'a, S> {
             found.push((handle, node));
         }
         let mut out = Vec::with_capacity(handles.len());
+        // `handles` and `found` are both handle-ordered, so one cursor walks the
+        // found list — a per-input linear find is O(n·m) on a bulk resolve.
+        let mut cursor = 0usize;
         for wanted in handles {
-            match found.iter().find(|(handle, _)| handle == wanted) {
-                Some((_, node)) => out.push(node.clone()),
-                None => {
+            while cursor < found.len() && found[cursor].0 < *wanted {
+                cursor += 1;
+            }
+            match found.get(cursor) {
+                Some((handle, node)) if handle == wanted => out.push(node.clone()),
+                _ => {
                     return Err(Error::Corrupt {
                         what: format!(
                             "handle {} is named by an edge row but the registry has no node for it",
