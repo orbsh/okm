@@ -1917,7 +1917,7 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                     Some(s) => ::okm_core::okm_value::Variant::Str(s.to_string()),
                     None => ::okm_core::okm_value::Variant::U64(
                         self.#id.id()
-                            .map(|i| ::okm_core::Id::as_u128(i) as u64)
+                            .map(|i| u64::try_from(::okm_core::Id::as_u128(i)).unwrap_or(0))
                             .unwrap_or(0)
                     ),
                 });
