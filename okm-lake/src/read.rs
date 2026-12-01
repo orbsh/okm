@@ -263,12 +263,21 @@ fn state_and_total(store: &dyn LakeStore, table: &str) -> Result<(RecordBatch, u
 /// there is nothing to fold and the rows ARE the answer. The third shape is a final file aligned
 /// against a union schema that HAS `okm_op` because another file brought it: there the column
 /// exists and is NULL for every row, which means the same thing as its absence.
-fn ops_of(batch: &RecordBatch) -> Option<&StringArray> {
-    let column = batch.column_by_name("okm_op")?;
+///
+/// A column that exists, carries values and is NOT a string array is none of the three: folding
+/// it as final rows would read a change file as current state, so it is a refusal.
+fn ops_of(batch: &RecordBatch) -> Result<Option<&StringArray>> {
+    let Some(column) = batch.column_by_name("okm_op") else {
+        return Ok(None);
+    };
     if column.null_count() == column.len() {
-        return None;
+        return Ok(None);
     }
-    column.as_any().downcast_ref::<StringArray>()
+    column
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .map(Some)
+        .ok_or_else(|| ReadError::new("`okm_op` carries values but is not a string column"))
 }
 
 /// The document's open half, as the engine numbers it (`okm_core::model::index::DYNAMIC_SLOT`).
@@ -362,7 +371,7 @@ fn resolve(
         // A file without ops states FINAL rows: every row is a `put`, so it needs no folding —
         // it is what a `publish` writes, and treating its rows as anything else would either
         // drop them or need an op that file does not carry.
-        let ops = ops_of(batch);
+        let ops = ops_of(batch)?;
         // Which face a removal names (`None`: an export that cannot tell, i.e. whole-row).
         let slots = slots_of(batch);
         let opens = open_at.map(|at| batch.column(at).clone());
@@ -547,7 +556,7 @@ fn keys_of_file(
             })
             .collect::<Result<_>>()?;
         let rows = conv.convert_columns(&columns)?;
-        if let Some(ops) = ops_of(&batch) {
+        if let Some(ops) = ops_of(&batch)? {
             for row in 0..batch.num_rows() {
                 if ops.value(row) == OKM_DEL {
                     removed = true;
