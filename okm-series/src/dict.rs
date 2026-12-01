@@ -208,7 +208,8 @@ impl Dict {
                                 cursor = next;
                                 file_offset = next;
                             }
-                            _ => break,
+                            Ok(None) => break,
+                            Err(e) => return Err(e),
                         }
                     }
                 }
@@ -465,10 +466,14 @@ fn read_block(file: &mut File, at: u64) -> Result<Option<(DecodedBlock, u64)>, E
     if header[0..4] != DICT_BLOCK_MAGIC {
         return Ok(None);
     }
-    let codec = Codec::from_code(header[5]).unwrap_or(Codec::Raw);
+    let codec = match Codec::from_code(header[5]) {
+        Some(codec) => codec,
+        // A valid magic with an unknown codec is corruption, not a torn tail.
+        None => return Err(Error::BadFrame("dictionary block codec")),
+    };
     let width = match width_of(header[6]) {
         Some(width) => width,
-        None => return Ok(None),
+        None => return Err(Error::BadFrame("dictionary block width")),
     };
     let count = u32::from_be_bytes(match header[8..12].try_into() {
         Ok(bytes) => bytes,
