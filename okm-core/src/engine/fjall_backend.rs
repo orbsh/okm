@@ -186,7 +186,14 @@ impl FjallScan {
         // `lower`, and the probe item is not lost (it is the next item).
         match self.iter.next() {
             Some(item) => {
-                self.pending = Some(guard_item(item));
+                let item = guard_item(item);
+                // Move the cursor to the PROBED key, not just `lower`: it is inside the
+                // range a later `seek` may reconsider, and leaving pos at `lower` would
+                // re-probe it and emit the same item twice.
+                if let Ok((k, _)) = &item {
+                    self.set_pos(k);
+                }
+                self.pending = Some(item);
                 true
             }
             None => {

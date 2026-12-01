@@ -254,7 +254,14 @@ impl RedbScan {
         }
         match self.iter.next() {
             Some(item) => {
-                self.pending = Some(owned_item(item));
+                let item = owned_item(item);
+                // Move the cursor to the PROBED key, not just `lower`: it is inside the
+                // range a later `seek` may reconsider, and leaving pos at `lower` would
+                // re-probe it and emit the same item twice.
+                if let Ok((k, _)) = &item {
+                    self.set_pos(k);
+                }
+                self.pending = Some(item);
                 true
             }
             None => {
