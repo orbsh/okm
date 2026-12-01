@@ -226,6 +226,9 @@ impl<I: Id> Vocabulary<I> {
         }
         // Already interned by someone else? Adopt, never allocate twice.
         if let Some(id) = door.name_id(label)? {
+            // Drop any stale pending entry from an earlier refused allocation: the
+            // store's answer is the truth, and a kept entry would probe forever.
+            self.pending.remove(label);
             self.remember(id, label);
             return Ok(id);
         }
@@ -288,10 +291,9 @@ impl<I: Id> Vocabulary<I> {
     fn remember(&mut self, id: I, label: &str) {
         self.by_id.insert(id, label);
         if let Some(old) = self.by_name.insert(label.into(), id) {
-            // A label that already had another id: the append-only rule says
-            // this cannot happen, so keep both directions consistent with the
-            // newest answer and drop nothing else.
-            let _ = old;
+            // The append-only rule says this cannot happen; if it does, the newest
+            // answer wins in BOTH directions so `name_of(old)` cannot disagree.
+            self.by_id.remove(old);
         }
     }
 }
@@ -354,6 +356,22 @@ impl<I: Id> ById<I> {
             }
             ById::Sparse(map) => {
                 map.insert(id, label.into());
+            }
+        }
+    }
+
+    /// Drop the reverse entry for `id` (a label rebound to a newer id).
+    fn remove(&mut self, id: I) {
+        match self {
+            ById::Dense(slots) => {
+                if let Some(index) = id.as_index()
+                    && let Some(slot) = slots.get_mut(index)
+                {
+                    *slot = None;
+                }
+            }
+            ById::Sparse(map) => {
+                map.remove(&id);
             }
         }
     }
