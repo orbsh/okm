@@ -103,7 +103,8 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
   - [ ] Cross-stream reads pick rows in offset order and sort by time afterwards, so a later-offset part holding earlier timestamps is truncated away before the sort — needs a k-way merge over parts, not a wider window
   - [ ] `vacuum` cannot reclaim a file removed before the newest checkpoint (an unbounded leak): the checkpoint carries no remove, so pre-checkpoint deletions leave state entirely — needs tombstones in the checkpoint
   - [ ] Encoding is infallible by signature (`ByteReduce::seed`, `encode_payload`, the Python reduce seed): a value nested too deep and a seed that raises are both silently dropped — a fallible encode is an ADR-0012 decision, not a patch
-  - [ ] A member node's ns crosses the boundary as an IDENTITY (a script says `(list 16 …)`), while the handle registry keys by the member's ADDRESS: a member table declared with an odd layout generation resolves to no handle and its walks answer empty — the boundary needs the member's declaration, or a `NodeRef` that carries the address
+  - [ ] A cluster's node members skip the address rule: `Decl` node writes reach `Handles::issue_into` without going through `Graph::issue`, so a cluster can still be handed an identity ns — `Members::check_address` would refuse it, but the cluster layer has no member table to ask (ADR-0075 §2 second half)
+  - [ ] The dynamic graph cannot hold the rule either: `DynGraph::new` receives one schema (the graph's own), so it has no member addresses to compare a node reference against — a dynamic caller is unchecked, and the shape of that check is a decision (member schemas in the exported graph schema, or an address in the `NodeRef` the boundary hands over)
 
 ## Closed — decided against
 
