@@ -58,7 +58,10 @@ use steel::SteelVal;
 #[derive(Clone)]
 struct Site {
     store: EngineBox,
-    ns: u16,
+    /// The graph's ADDRESS (`[ns][slot]` faces live here): the plain ns with the
+    /// declaration's generation bit (ADR-0075 §2). A walk over the plain ns opens
+    /// a range no writer ever touched.
+    addr: [u8; 2],
 }
 
 /// One open walk: the position, and nothing else.
@@ -70,7 +73,8 @@ struct Site {
 /// [`DynEdgeStream`]: okm_core::model::dynamic_graph::DynEdgeStream
 struct Hop {
     store: EngineBox,
-    ns: u16,
+    /// The graph's address, not its plain ns (ADR-0075 §2).
+    addr: [u8; 2],
     dir: Direction,
     /// The node's HANDLE — the scanned prefix, resolved ONCE at the open.
     /// [`Handle::NONE`] means the graph never saw the node as an endpoint,
@@ -97,10 +101,10 @@ impl Hop {
         node: &NodeRef,
         predicate: Option<&str>,
     ) -> Result<Self, String> {
-        let ns_bytes = site.ns.to_be_bytes();
+        let ns_bytes = site.addr;
         let mut hop = Hop {
             store: site.store,
-            ns: site.ns,
+            addr: ns_bytes,
             dir,
             handle: Handle::NONE,
             filter: None,
@@ -133,7 +137,12 @@ impl Hop {
 
     /// Where this walk reads: `[ns][slot][predicate?][near_h]`.
     fn prefix(&self) -> Vec<u8> {
-        okm_core::model::dynamic_graph::edge_face_prefix(self.ns.to_be_bytes(), self.dir, self.filter, self.handle)
+        okm_core::model::dynamic_graph::edge_face_prefix(
+            self.addr,
+            self.dir,
+            self.filter,
+            self.handle,
+        )
     }
 
     /// Point the cursor at (possibly) another face and open its scan. A
@@ -180,8 +189,8 @@ impl Hop {
                     ) else {
                         continue;
                     };
-                    let far = handle_node(&self.store, self.ns, step.far_handle)?;
-                    let predicate = predicate_name(&self.store, self.ns, step.head.predicate)?;
+                    let far = handle_node(&self.store, &self.addr, step.far_handle)?;
+                    let predicate = predicate_name(&self.store, &self.addr, step.head.predicate)?;
                     return Ok(Some((far, predicate)));
                 }
             }
@@ -271,7 +280,15 @@ impl GraphRegistry {
             .unwrap_or_else(|| entry.clone());
         let schema: okm_core::schema::CollectionSchema =
             serde_json::from_value(raw).map_err(|e| format!("bad graph schema: {e}"))?;
-        if !schema.ns_prefix.is_empty() && schema.ns_prefix != ns.to_be_bytes() {
+        let addr = okm_core::model::document::ns_address(ns, schema.layout_version.into())?;
+        // The declaration's own prefix may carry the identity bits only (that is what a
+        // derive writes), so compare with the generation masked — the same rule
+        // `DynGraph::new` applies when it assembles the pair.
+        let agrees = schema.ns_prefix.is_empty()
+            || (schema.ns_prefix.len() == 2
+                && schema.ns_prefix[0] & 0x7F == addr[0] & 0x7F
+                && schema.ns_prefix[1] == addr[1]);
+        if !agrees {
             return Err(format!(
                 "graph `{name}`: the declaration says ns {:?} but the injection says {ns} — the pair comes from one declaration, never from two",
                 schema.ns_prefix
@@ -284,7 +301,7 @@ impl GraphRegistry {
                 name.to_string(),
                 Site {
                     store: EngineBox::Injected(engine),
-                    ns,
+                    addr,
                 },
             );
         Ok(())
@@ -436,8 +453,8 @@ impl GraphRegistry {
 
 /// A node's far endpoint through the graph's registry — ONE point read,
 /// the boundary a walk defers resolution to.
-fn handle_node(store: &EngineBox, ns: u16, handle: Handle) -> Result<NodeRef, String> {
-    Handles::new(store, ns.to_be_bytes())
+fn handle_node(store: &EngineBox, ns: &[u8; 2], handle: Handle) -> Result<NodeRef, String> {
+    Handles::new(store, *ns)
         .node(handle)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| {
@@ -452,10 +469,10 @@ fn handle_node(store: &EngineBox, ns: u16, handle: Handle) -> Result<NodeRef, St
 /// key shape is core's, never re-derived here). A predicate with no name
 /// is a graph that lost its vocabulary under itself: an error, never a
 /// blank label.
-fn predicate_name(store: &EngineBox, ns: u16, id: u16) -> Result<String, String> {
+fn predicate_name(store: &EngineBox, ns: &[u8; 2], id: u16) -> Result<String, String> {
     okm_core::obj_vocab::vocab_label(
         store,
-        &ns.to_be_bytes(),
+        ns,
         okm_core::obj_vocab::PREDICATE_VOCAB,
         &id.to_be_bytes(),
     )

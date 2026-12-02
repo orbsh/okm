@@ -180,7 +180,7 @@ impl KeySetRegistry {
                         let table = table.lock().unwrap_or_else(PoisonError::into_inner);
                         for key in keys.iter() {
                             let row = match table.fetch(key)? {
-                                Some(document) => crate::value_map_to_steel(&document),
+                                Some(document) => crate::value_map_to_steel(&document)?,
                                 None => SteelVal::Void,
                             };
                             rows.push(row_pair(key, row));

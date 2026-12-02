@@ -39,6 +39,9 @@ struct Bound {
     table: Arc<Mutex<okm_core::model::dynamic_collection::DynamicCollection<okm_entry::EngineBox>>>,
     schema: Arc<okm_core::schema::CollectionSchema>,
     ns: u16,
+    /// The table's ADDRESS (`[ns][slot]` faces live here): the plain ns with the
+    /// declaration's generation bit (ADR-0075 §2).
+    addr: [u8; 2],
 }
 
 /// The per-VM collection registry: the carrier builds ONE, injects the
@@ -65,6 +68,7 @@ impl StorageRegistry {
     ) -> Result<(), String> {
         let (schema, table) =
             okm_entry::collection_from_entry(okm_entry::EngineBox::Injected(engine), entry, ns)?;
+        let addr = okm_core::model::document::ns_address(ns, schema.layout_version.into())?;
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -74,6 +78,7 @@ impl StorageRegistry {
                     table: Arc::new(Mutex::new(table)),
                     schema: Arc::new(schema),
                     ns,
+                    addr,
                 },
             );
         Ok(())
@@ -101,7 +106,9 @@ impl StorageRegistry {
     pub fn table_of(
         &self,
         name: &str,
-    ) -> Option<Arc<Mutex<okm_core::model::dynamic_collection::DynamicCollection<okm_entry::EngineBox>>>> {
+    ) -> Option<
+        Arc<Mutex<okm_core::model::dynamic_collection::DynamicCollection<okm_entry::EngineBox>>>,
+    > {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -177,7 +184,7 @@ impl StorageRegistry {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .fetch(&pkey)?
                         {
-                            Some(m) => crate::value_map_to_steel(&m),
+                            Some(m) => crate::value_map_to_steel(&m)?,
                             None => SteelVal::Void,
                         },
                     )
@@ -210,7 +217,7 @@ impl StorageRegistry {
                     Ok(vector_of(
                         rows.iter()
                             .map(crate::value_map_to_steel)
-                            .collect::<Vec<_>>(),
+                            .collect::<Result<Vec<_>, _>>()?,
                     ))
                 })
             }
@@ -303,8 +310,12 @@ impl StorageRegistry {
                             .table
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        okm_core::model::byte_reduce::scan_reduces(guard.store(), &b.ns.to_be_bytes(), slot as u16)
-                            .map_err(|e| e.to_string())?
+                        okm_core::model::byte_reduce::scan_reduces(
+                            guard.store(),
+                            &b.addr,
+                            slot as u16,
+                        )
+                        .map_err(|e| e.to_string())?
                     };
                     Ok(vector_of(
                         pairs
@@ -326,7 +337,7 @@ impl StorageRegistry {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .ensure_layout()?;
-                    Ok(crate::meta_to_steel(&meta))
+                    crate::meta_to_steel(&meta)
                 })
             }
         });
@@ -340,7 +351,7 @@ impl StorageRegistry {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .meta()?;
                     Ok(match meta {
-                        Some(meta) => crate::meta_to_steel(&meta),
+                        Some(meta) => crate::meta_to_steel(&meta)?,
                         None => SteelVal::Void,
                     })
                 })
@@ -356,7 +367,7 @@ impl StorageRegistry {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .set_meta(&meta_name, bytes)?;
-                    Ok(crate::meta_to_steel(&meta))
+                    crate::meta_to_steel(&meta)
                 })
             }
         });

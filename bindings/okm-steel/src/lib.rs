@@ -2,10 +2,11 @@
 //! then Steel"). Mirrors the PyO3 surface: a VM receives the schema once
 //! (`schema-from-json!`), then encodes/decodes key/payload bytes through
 //! the same dynamic codec. Values map to native steel types —
-//! bytes are bytevectors, and integers cross as steel's `isize` (a u64 above
-//! `isize::MAX` cannot be represented and does not round-trip), strings are
-//! strings; the schema kind drives coercion at encode time,
-//! same as the PyO3 binding.
+//! bytes are bytevectors, and integers cross as steel's `isize`: a `u64` or
+//! `i64` outside that range is REFUSED at decode (steel has no wider integer,
+//! and `as isize` would answer a different number), matching the range check
+//! the encode side applies; strings are strings; the schema kind drives
+//! coercion at encode time, same as the PyO3 binding.
 //!
 //! ADR-0022 scope applies identically: encode/decode, the collection face,
 //! the meta verbs and the graph hop cursor. Subscribe stays excluded, and so
@@ -13,9 +14,9 @@
 //! choice: steel-core 0.7 hands a native fn only its declared arguments and
 //! gives it no way to apply a `SteelVal::Closure` or reach the VM, so those
 //! stay Python-only (ADR-0022's consequences record the wall).
-use okm_core::schema::CollectionSchema;
 use okm_core::decode::{decode_key, decode_payload};
 use okm_core::model::encode::{encode_key, encode_payload};
+use okm_core::schema::CollectionSchema;
 use okm_value::{Dict, Variant as Value};
 use std::sync::Arc;
 use steel::rvals::SteelHashMap;
@@ -116,13 +117,22 @@ fn steel_to_value(name: &str, kind: okm_core::FieldType, v: &SteelVal) -> Result
 }
 
 /// Value → SteelVal.
-fn value_to_steel(v: &Value) -> SteelVal {
-    match v {
+///
+/// Steel's integers ARE `isize`, so a `u64` or `i64` outside that range has no
+/// representation here — and `as isize` would answer a WRONG number (a large
+/// u64 comes back negative). The encode side is range-checked, so the decode
+/// side refuses too.
+fn value_to_steel(v: &Value) -> Result<SteelVal, String> {
+    Ok(match v {
         Value::U8(x) => IntV(*x as isize),
         Value::U16(x) => IntV(*x as isize),
         Value::U32(x) => IntV(*x as isize),
-        Value::U64(x) => IntV(*x as isize),
-        Value::I64(x) => IntV(*x as isize),
+        Value::U64(x) => {
+            IntV(isize::try_from(*x).map_err(|_| format!("u64 {x} does not fit steel's isize"))?)
+        }
+        Value::I64(x) => {
+            IntV(isize::try_from(*x).map_err(|_| format!("i64 {x} does not fit steel's isize"))?)
+        }
         Value::F64(x) => NumV(*x),
         Value::Bool(x) => BoolV(*x),
         Value::Null => SteelVal::Void,
@@ -134,16 +144,15 @@ fn value_to_steel(v: &Value) -> SteelVal {
         ))),
         // Nested composites (okm 0c2a354, same mapping as okm-python's
         // map_to_dict): Map → hash?, Array → vector, recursing.
-        Value::Map(fields) => value_map_to_steel(fields),
+        Value::Map(fields) => value_map_to_steel(fields)?,
         Value::Array(items) => {
-            SteelVal::VectorV(steel::rvals::SteelVector::from(steel::gc::Gc::new(
-                items
-                    .iter()
-                    .map(value_to_steel)
-                    .collect::<im_rc::Vector<SteelVal>>(),
-            )))
+            let inner = items
+                .iter()
+                .map(value_to_steel)
+                .collect::<Result<im_rc::Vector<SteelVal>, String>>()?;
+            SteelVal::VectorV(steel::rvals::SteelVector::from(steel::gc::Gc::new(inner)))
         }
-    }
+    })
 }
 
 fn find_field<'a>(
@@ -176,28 +185,26 @@ pub(crate) fn steel_hash_to_map(schema: &CollectionSchema, v: &SteelVal) -> Resu
     Ok(out)
 }
 
-pub(crate) fn value_map_to_steel(m: &Dict) -> SteelVal {
+pub(crate) fn value_map_to_steel(m: &Dict) -> Result<SteelVal, String> {
     let mut inner = im_rc::HashMap::new();
     for (k, v) in m {
-        inner.insert(StringV(k.as_str().to_owned().into()), value_to_steel(v));
+        inner.insert(StringV(k.as_str().to_owned().into()), value_to_steel(v)?);
     }
-    SteelVal::HashMapV(SteelHashMap::from(steel::gc::Gc::new(inner)))
+    Ok(SteelVal::HashMapV(SteelHashMap::from(steel::gc::Gc::new(
+        inner,
+    ))))
 }
 
 /// A table's meta record (ADR-0043) → `hash?` of name → byte vector, the
 /// same shape a `bytes` payload field decodes to. Goes through
 /// `value_map_to_steel` so meta bytes and payload bytes are one convention at
 /// the script face, not two.
-pub(crate) fn meta_to_steel(meta: &okm_core::TableMeta) -> SteelVal {
+pub(crate) fn meta_to_steel(meta: &okm_core::TableMeta) -> Result<SteelVal, String> {
     let mut m = Dict::new();
     for (name, value) in meta.iter() {
         m.insert(name.to_string(), Value::Bytes(value.to_vec()));
     }
     value_map_to_steel(&m)
-}
-
-fn err(e: okm_value::CodecError) -> Result<SteelVal, String> {
-    Err(format!("{e}"))
 }
 
 // Install the okm codec functions into a VM:
@@ -299,8 +306,8 @@ pub fn register(vm: &mut Engine) {
         |id: isize, b: SteelVal| -> Result<SteelVal, String> {
             let s = get_schema(id)?;
             decode_key(&s, &steel_bytes_to_vec(&b)?)
-                .map(|m| value_map_to_steel(&m))
-                .or_else(err)
+                .map_err(|e| format!("{e}"))
+                .and_then(|m| value_map_to_steel(&m))
         },
     );
     vm.register_fn(
@@ -308,8 +315,8 @@ pub fn register(vm: &mut Engine) {
         |id: isize, b: SteelVal| -> Result<SteelVal, String> {
             let s = get_schema(id)?;
             decode_payload(&s, &steel_bytes_to_vec(&b)?)
-                .map(|m| value_map_to_steel(&m))
-                .or_else(err)
+                .map_err(|e| format!("{e}"))
+                .and_then(|m| value_map_to_steel(&m))
         },
     );
 }

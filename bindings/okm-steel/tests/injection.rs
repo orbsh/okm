@@ -14,16 +14,16 @@
     clippy::panic_in_result_fn
 )]
 
-use okm_core::schema::CollectionSchema;
-use okm_core::{DocumentEncode, KeyEncode, NodeRef};
 use okm_core::model::dynamic_cluster::{Decl, DynFragment};
 use okm_core::model::dynamic_graph::DynEdge;
-use okm_value::Dict;
 use okm_core::model::dynamic_graph::DynGraph as Graph;
+use okm_core::schema::CollectionSchema;
+use okm_core::{DocumentEncode, KeyEncode, NodeRef};
 use okm_steel::collection::StorageRegistry;
 use okm_steel::hop::GraphRegistry;
 use okm_steel::keyset::KeySetRegistry;
 use okm_steel::okm_entry::{Engine, EngineBox};
+use okm_value::Dict;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use steel::SteelVal;
@@ -189,9 +189,14 @@ fn script_writes_land_in_the_host_engine() {
         .expect("reduce read failed");
     assert_eq!(last_sym(out4), "done");
     let stored = engine.0.lock().unwrap();
+    // The first ns byte carries the layout generation in its high bit (ADR-0075
+    // §2), so the face is matched with the identity bits: `[0, 41]` and
+    // `[0x80, 41]` are the same table at different generations.
     let acc_rows: Vec<_> = stored
         .iter()
-        .filter(|(k, v)| k.starts_with(&[0u8, 41]) && **v == 1u64.to_be_bytes().to_vec())
+        .filter(|(k, v)| {
+            k.len() > 1 && k[0] & 0x7F == 0 && k[1] == 41 && **v == 1u64.to_be_bytes().to_vec()
+        })
         .collect();
     assert!(
         !acc_rows.is_empty(),
@@ -1034,8 +1039,10 @@ fn key_set_of_fetches_documents_and_a_released_handle_is_refused() {
     // not to this verb, and it is why only the ANSWER's shape is asserted here.
     let stored_slots = {
         let rows = engine.rows.lock().unwrap();
+        // Identity bits only: the high bit of the first ns byte is the layout
+        // generation (ADR-0075 §2), and `UserV3` is layout version 3.
         rows.keys()
-            .filter(|k| k.starts_with(&[0, 41, 0]) || k.starts_with(&[0, 41, 1]))
+            .filter(|k| k.len() > 2 && k[0] & 0x7F == 0 && k[1] == 41 && (k[2] == 0 || k[2] == 1))
             .count()
     };
     assert_eq!(stored_slots, 6, "three documents, two slots each");
@@ -1156,7 +1163,10 @@ fn key_set_of_fetches_documents_and_a_released_handle_is_refused() {
     assert_eq!(
         entry_keys,
         vec![{
-            let mut expected = vec![0u8, 41, 0x40, 0x01, 0, 0, 0, 4];
+            // The face prefix is the table's ADDRESS: the plain ns with the
+            // declaration's generation bit (ADR-0075 §2, `UserV3` = layout 3).
+            let ns = okm_core::model::document::ns_address(41, 3).unwrap();
+            let mut expected = vec![ns[0], ns[1], 0x40, 0x01, 0, 0, 0, 4];
             expected.extend_from_slice(&bob_key);
             expected
         }],

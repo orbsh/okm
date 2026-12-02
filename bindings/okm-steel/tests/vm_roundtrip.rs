@@ -93,3 +93,46 @@ fn steel_vm_roundtrip() {
         "program did not complete: {result:?}"
     );
 }
+
+#[derive(DocumentEncode, Clone, PartialEq, Debug)]
+#[ok_ref(UserKey)]
+#[ok_ns(42)]
+pub struct WideRow {
+    pub big: u64,
+}
+
+/// Steel's integers are `isize`, and a `u64` above that used to decode through
+/// `as isize` — answering a NEGATIVE number under the field's name. The encode
+/// side range-checks; the decode side now refuses, so the script gets an error
+/// instead of a wrong value.
+#[test]
+fn a_u64_past_isize_is_refused_not_wrapped() {
+    let schema = CollectionSchema::of::<UserKey, WideRow>();
+    let schema_json = serde_json::to_string(&schema).unwrap();
+    let row = WideRow { big: u64::MAX };
+    let payload_hex: String = row
+        .encode_payload()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let mut vm = Engine::new();
+    okm_steel::register(&mut vm);
+    let program = format!(
+        r#"
+(define (chunks n s) (if (<= (string-length s) n) (list s) (cons (substring s 0 n) (chunks n (substring s n (string-length s))))))
+(define schema (okm-schema-from-json! "{schema_json}"))
+(define payload (list->vector (map (lambda (h) (string->number h 16)) (chunks 2 "{payload_hex}"))))
+(okm-decode-payload! schema payload)
+"#,
+        schema_json = schema_json.replace('"', "\\\""),
+        payload_hex = payload_hex,
+    );
+    let Err(err) = vm.run(program) else {
+        panic!("a u64 past isize must not decode into steel");
+    };
+    assert!(
+        format!("{err:?}").contains("isize"),
+        "the error names the reason: {err:?}"
+    );
+}
