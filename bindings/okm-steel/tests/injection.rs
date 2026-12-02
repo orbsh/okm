@@ -441,7 +441,17 @@ impl Engine for CountingEngine {
 /// proof that the carrier and the script share one keyspace — the walk below
 /// reads rows this call wrote behind the same `Arc`.
 fn write_edges(engine: &Arc<CountingEngine>, edges: &[(NodeRef, &str, NodeRef)]) {
-    let schema: CollectionSchema = serde_json::from_value(graph_schema()).unwrap();
+    write_edges_with(engine, graph_schema(), edges)
+}
+
+/// The same, over a schema the caller edited — a member table declared at its ADDRESS is a ns
+/// no other test names, so the shared schema above does not carry it.
+fn write_edges_with(
+    engine: &Arc<CountingEngine>,
+    schema: serde_json::Value,
+    edges: &[(NodeRef, &str, NodeRef)],
+) {
+    let schema: CollectionSchema = serde_json::from_value(schema).unwrap();
     let mut g: Graph<EngineBox> = Graph::new(EngineBox::Injected(engine.clone()), GRAPH_NS, schema);
     let decls = edges.iter().map(|(src, predicate, dst)| {
         Decl::edge(DynEdge {
@@ -482,6 +492,123 @@ fn last_int(out: &[SteelVal]) -> isize {
 /// The node literal for person 1, as a script writes it: `(ns key)`, the key
 /// being the pkey byte vector the collection verbs hand back.
 const PERSON_1: &str = "(list 16 (list->vector (list 0 0 0 0 0 0 0 1)))";
+
+// ---------------------------------------------------------------------------
+// A script's ns is an IDENTITY; the binding reads the declaration (ADR-0075 §2)
+// ---------------------------------------------------------------------------
+
+/// These live at ns values no other test in this file names, because the schema registry is
+/// PROCESS-WIDE: a declaration registered here would otherwise change what every other test's
+/// `(list 16 …)` resolves to.
+#[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
+pub struct DeclaredKey {
+    pub id: u64,
+}
+
+/// `#[ok_ns(34)]` is the identity; version 3 is odd, so its rows are at 0x8022.
+#[derive(DocumentEncode, Clone, PartialEq, Debug, Default)]
+#[ok_ref(DeclaredKey)]
+#[ok_ns(34)]
+#[ok_layout(version = 3)]
+pub struct DeclaredAtThree {
+    pub seen: u64,
+}
+
+/// One table at version 1 (odd): its rows are at 0x8023. The SECOND live generation of the same
+/// table cannot be a second type in this crate — the derive plants one symbol per ns, so a crate
+/// holds one declaration per ns — and the test builds that generation by editing this one's
+/// exported schema, which is what an export carries between generations anyway.
+#[derive(DocumentEncode, Clone, PartialEq, Debug, Default)]
+#[ok_ref(DeclaredKey)]
+#[ok_ns(35)]
+#[ok_layout(version = 1)]
+pub struct TwoAtOne {
+    pub seen: u64,
+}
+
+/// Register a declaration the way a script does, so the binding's schema registry can answer
+/// "which address is this identity" from the schema itself rather than from a guess.
+fn declare(vm: &mut steel::steel_vm::engine::Engine, schema: &CollectionSchema) {
+    let json = serde_json::to_string(schema).expect("a schema serialises");
+    vm.run(format!(r#"(okm-schema-from-json! "{}")"#, quote(&json)))
+        .expect("the schema registers");
+}
+
+fn address_of<T: okm_core::Document>() -> u16 {
+    let prefix = T::NS_PREFIX;
+    u16::from_be_bytes([prefix[0], prefix[1]])
+}
+
+#[test]
+fn a_script_names_the_identity_and_the_binding_reads_the_declaration() {
+    let engine = Arc::new(CountingEngine::new());
+    // The edge is written where the rows live — the address, which is what the graph verbs take
+    // (ADR-0075 §2).
+    let address = address_of::<DeclaredAtThree>();
+    assert_eq!(
+        address, 0x8022,
+        "version 3 is odd: the generation bit is set"
+    );
+    let mut schema = graph_schema();
+    schema["members"] = serde_json::json!([PERSON_NS, ORG_NS, address]);
+    schema["member_widths"] = serde_json::json!([[PERSON_NS, 8], [ORG_NS, 8], [address, 8]]);
+    write_edges_with(
+        &engine,
+        schema,
+        &[(node(address, 1), "works_at", node(ORG_NS, 1))],
+    );
+
+    let (_reg, mut vm) = graph_vm(&engine);
+    declare(
+        &mut vm,
+        &CollectionSchema::of::<DeclaredKey, DeclaredAtThree>(),
+    );
+
+    let out = vm
+        .run(
+            r#"
+(define n (list 34 (list->vector (list 0 0 0 0 0 0 0 1))))
+(define c (graph-hop-open "G" n 'out #f))
+(define e (graph-hop-next! c))
+(graph-hop-close! c)
+(if e 1 0)
+"#,
+        )
+        .expect("the hop script");
+    assert_eq!(
+        last_int(&out),
+        1,
+        "the script names ns 34 (the identity); the binding read the declaration and walked the \
+         address 0x{address:04X} the edge was written at"
+    );
+}
+
+#[test]
+fn two_generations_claiming_one_identity_are_refused_by_name() {
+    let engine = Arc::new(CountingEngine::new());
+    let (_reg, mut vm) = graph_vm(&engine);
+    // Two live generations of one table: the identity cannot say which of the two ranges the
+    // script means, so the binding refuses instead of picking the first one it iterates over.
+    declare(&mut vm, &CollectionSchema::of::<DeclaredKey, TwoAtOne>());
+    let mut later = serde_json::to_value(CollectionSchema::of::<DeclaredKey, TwoAtOne>())
+        .expect("a schema is json");
+    later["layout_version"] = serde_json::json!(2);
+    let later: CollectionSchema = serde_json::from_value(later).expect("the later generation");
+    declare(&mut vm, &later);
+    let err = vm
+        .run(
+            r#"
+(define n (list 35 (list->vector (list 0 0 0 0 0 0 0 1))))
+(graph-hop-open "G" n 'out #f)
+"#,
+        )
+        .expect_err("an identity two generations claim is not a node reference");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("0x8023") && text.contains("0x0023"),
+        "the refusal names both live addresses: {text}"
+    );
+}
 
 /// The same graph three ways out of person 1 — depth the early-stop claim needs.
 fn three_out_edges(engine: &Arc<CountingEngine>) {

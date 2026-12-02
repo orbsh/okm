@@ -508,8 +508,58 @@ fn node_of(v: &SteelVal) -> Result<NodeRef, String> {
         return Err("okm: a node's ns is an integer".to_string());
     };
     let ns = u16::try_from(*raw_ns).map_err(|_| format!("okm: ns {raw_ns} is not a u16"))?;
+    let ns = address_of_ns(ns)?;
     let key = crate::collection::steel_bytes_to_vec(&items[1])?;
     Ok(NodeRef::new(&ns.to_be_bytes(), &key))
+}
+
+/// The ns a script writes is the table's IDENTITY; a node reference is its ADDRESS (ADR-0075 §2).
+///
+/// The registry this binding already holds knows every schema a script declared, so the address
+/// is READ from the declaration instead of guessed: an identity one schema claims is answered
+/// with that schema's address, an identity two schemas claim (two generations live at once) is
+/// refused rather than resolved to whichever happens to be first, and an identity nobody claims
+/// is left alone — nothing registered can say where its rows are. An ns that already carries
+/// the generation bit is an address and is never touched.
+fn address_of_ns(ns: u16) -> Result<u16, String> {
+    use okm_core::model::document::IDENTITY_MASK;
+    if ns & !IDENTITY_MASK != 0 {
+        return Ok(ns);
+    }
+    let schemas = crate::schemas().lock().unwrap_or_else(|e| e.into_inner());
+    let mut claimed: Vec<(String, u16)> = Vec::new();
+    for schema in schemas.values() {
+        if schema.ns_prefix.len() != 2 {
+            continue;
+        }
+        let declared =
+            u16::from_be_bytes([schema.ns_prefix[0], schema.ns_prefix[1]]) & IDENTITY_MASK;
+        if declared != ns {
+            continue;
+        }
+        let address = okm_core::model::table_plan::address_of(schema);
+        if address.len() != 2 {
+            continue;
+        }
+        claimed.push((
+            schema.name.clone(),
+            u16::from_be_bytes([address[0], address[1]]),
+        ));
+    }
+    match claimed.len() {
+        0 => Ok(ns),
+        1 => Ok(claimed[0].1),
+        _ => Err(format!(
+            "okm: ns {ns} is claimed by {} declarations ({}); two generations are live, so a \
+             script cannot say which one it means — name the address itself",
+            claimed.len(),
+            claimed
+                .iter()
+                .map(|(name, address)| format!("`{name}` at 0x{address:04X}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
 }
 
 /// `'out` / `'in` / `'walk` (or the strings). `walk` is `out`'s chainable
