@@ -58,6 +58,11 @@ the Delta writer, so `write_actions` is one function.
   the path named. The drain writes through it too — a window's file name carries the window, so
   a retry is the same name and the same bytes — and so does the fold, whose names carry their
   version, so what the refusal catches there is a version number handed out twice.
+- **A key the store does not have is not zero.** `status` sums file sizes with `head` — on a
+  bucket it is the only question that has an answer — and a live file the store cannot answer
+  for used to contribute `0`: an undercount announced as a fact, on the one number an operator
+  reads to decide whether a table is intact. It answers `None` now and names the files, and a
+  drain's fold threshold stops the run rather than deciding on a size nobody measured.
 - **`snapshot::parquet_io`** gained `batch_bytes`, `export_parquet_with_variant_bytes` and
   `export_reduces_bytes`: what a bucket needs is bytes, and a caller holding a store should not
   have to route a file through a temporary directory to get them.

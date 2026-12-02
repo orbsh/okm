@@ -103,7 +103,6 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
   - [ ] `SlatedbSync` scan streams the whole range into an unbounded channel inside the driver loop, so no other command runs until it ends; a bounded channel would block the driver instead — the fix is a pull-shaped command
   - [ ] Cross-stream reads pick rows in offset order and sort by time afterwards, so a later-offset part holding earlier timestamps is truncated away before the sort — needs a k-way merge over parts, not a wider window
   - [ ] `vacuum` cannot reclaim a file removed before the newest checkpoint (an unbounded leak): the checkpoint carries no remove, so pre-checkpoint deletions leave state entirely — needs tombstones in the checkpoint
-  - [ ] `status`/`maybe_fold` read a store error, and a missing live file, as zero bytes (the `okm_op` half of this finding is fixed) — the honest answer is "unknown", which the status shape has no room for
   - [ ] Encoding is infallible by signature (`ByteReduce::seed`, `encode_payload`, the Python reduce seed): a value nested too deep and a seed that raises are both silently dropped — a fallible encode is an ADR-0012 decision, not a patch
   - [ ] A member node's ns crosses the boundary as an IDENTITY (a script says `(list 16 …)`), while the handle registry keys by the member's ADDRESS: a member table declared with an odd layout generation resolves to no handle and its walks answer empty — the boundary needs the member's declaration, or a `NodeRef` that carries the address
 
