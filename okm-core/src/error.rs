@@ -62,6 +62,14 @@ pub enum Error {
         want: &'static str,
         got: String,
     },
+    /// A value nests deeper than a reader follows (`okm_value::segment::MAX_DEPTH`). Writing it
+    /// would produce a segment whose value decodes to nothing — the row keeps its key and loses
+    /// its value — so the write is refused instead.
+    #[error(
+        "a value nests {depth} levels deep; a reader follows at most {}",
+        okm_value::segment::MAX_DEPTH
+    )]
+    TooDeep { depth: usize },
     /// The store changed hands and the deployment was not told: the handover hook exited
     /// non-zero, could not be started, or ran out of budget (ADR-0056 §6).
     ///
@@ -275,11 +283,16 @@ impl Error {
 /// The segment codec's failure, in this crate's vocabulary: a value too wide for
 /// the table stays `Corrupt`, and a name-resolution failure is handed back as
 /// the error it already was — never flattened into a string (ADR-0060 §6).
+///
+/// A value nested past what a reader follows becomes [`Error::ValueOutOfRange`],
+/// because that is what it is — a caller's value the table cannot hold — and the
+/// alternative was a row that keeps its key and loses its value.
 impl From<okm_value::Error<Error>> for Error {
     fn from(error: okm_value::Error<Error>) -> Self {
         match error {
             okm_value::Error::Corrupt { what } => Error::Corrupt { what },
             okm_value::Error::Names(inner) => inner,
+            okm_value::Error::TooDeep { depth } => Error::TooDeep { depth },
         }
     }
 }

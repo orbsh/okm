@@ -671,6 +671,53 @@ mod tests {
         }
     }
 
+    /// A reader follows at most `segment::MAX_DEPTH` frames of nesting (a value costs a frame on
+    /// the stack, and a segment is input). The writer had no such bound, so a value nested one
+    /// level deeper than that was ACCEPTED and then decoded to nothing: the row kept a key and
+    /// lost its value, which is the quietest way to lose data there is.
+    ///
+    /// The bound is the reader's, so it is asserted from both ends: the deepest legal chain
+    /// round-trips and the first illegal one is refused — never written and silently unread.
+    #[test]
+    fn a_value_nested_past_what_a_reader_follows_is_refused_by_the_writer() {
+        /// `levels` nested maps over one number: the innermost block sits `levels` deep.
+        fn chain(levels: usize) -> Dict {
+            let mut value = Variant::U64(7);
+            for _ in 0..levels {
+                value = Variant::Map(Dict::from([("n".to_string(), value)]));
+            }
+            Dict::from([("a".to_string(), value)])
+        }
+
+        let names: &'static [&'static str] = &["a", "n"];
+        // The deepest chain a reader follows: encode, then read the innermost value back.
+        let deepest = crate::segment::MAX_DEPTH;
+        let bytes =
+            encode(&chain(deepest), &mut stub(names)).expect("the deepest legal chain is writable");
+        let got = decode_named(&bytes, &mut names_of(names));
+        let mut cursor = &got[0].value;
+        for _ in 0..deepest {
+            match cursor {
+                Variant::Map(map) => cursor = map.get("n").expect("the next level"),
+                other => panic!("expected a nested Map, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            cursor,
+            &Variant::U64(7),
+            "the innermost value survives the round trip"
+        );
+
+        // One level deeper is what a reader refuses: the writer must refuse it too, rather than
+        // produce a segment whose value reads back as an absent row.
+        let err = encode(&chain(deepest + 1), &mut stub(names))
+            .expect_err("a value a reader cannot follow is not writable");
+        assert!(
+            matches!(err, crate::Error::TooDeep { depth } if depth > deepest),
+            "the refusal names the depth: {err:?}"
+        );
+    }
+
     #[test]
     fn short_ids_take_one_byte_and_large_escape() {
         // The id lane is unchanged by the block table: 254 is one byte, 255 and
@@ -691,23 +738,34 @@ mod tests {
 
     #[test]
     fn nested_deep_recursion_is_capped() {
-        // A reader refuses nesting deeper than the cap instead of walking a
-        // hostile value down the stack.
-        let mut value = Variant::U64(1);
-        for _ in 0..80 {
-            value = Variant::Map(Dict::from([("k".to_string(), value)]));
+        // A reader refuses nesting deeper than the cap instead of walking a hostile value down
+        // the stack. The writer now refuses to produce such a segment (the test above), so the
+        // bytes are built here by hand: one entry per block, each naming the next block.
+        fn blocks(chain: usize) -> Vec<u8> {
+            let mut out = vec![0u8, 0];
+            for depth in 0..chain {
+                out.push(0x01); // one entry in this block
+                out.push(0x01); // id
+                if depth + 1 < chain {
+                    out.push(0x80 | 7); // composite: the next block is an object
+                } else {
+                    out.push(1 << 4); // a UInt whose body is one byte
+                }
+            }
+            let toc_len = out.len() - 2;
+            out[..2].copy_from_slice(&(toc_len as u16).to_be_bytes());
+            out.push(0x01); // the leaf's body
+            out
         }
-        let fields = Dict::from([("root".to_string(), value)]);
-        let mut next = 1u16;
-        let bytes = encode(&fields, &mut |_: &str| -> Result<u16, ()> {
-            let id = next;
-            next += 1;
-            Ok(id)
-        })
-        .unwrap();
+
+        let deepest = crate::segment::MAX_DEPTH;
         assert!(
-            decode_variants(&bytes).is_empty(),
-            "over-deep value is refused"
+            !decode_variants(&blocks(deepest + 1)).is_empty(),
+            "the deepest legal chain still reads"
+        );
+        assert!(
+            decode_variants(&blocks(deepest + 2)).is_empty(),
+            "one block past the cap is refused rather than walked"
         );
     }
 

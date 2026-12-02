@@ -100,6 +100,44 @@ fn works_at_schema() -> CollectionSchema {
     CollectionSchema::of_graph::<WorksAt>()
 }
 
+/// A value a reader cannot follow is refused at the WRITE, not filed and then read as nothing.
+///
+/// The segment codec follows at most `okm_value::segment::MAX_DEPTH` levels; the writer had no
+/// such bound, so an attribute nested past it was accepted and decoded to an empty value — the
+/// edge kept its key and lost its attributes, which is indistinguishable from an edge whose
+/// attributes were empty.
+#[test]
+fn an_attribute_nested_past_what_a_reader_follows_is_refused() {
+    let store = TestStore::default();
+    let mut g: DynGraph<_> = DynGraph::new(store.clone(), NS, works_at_schema());
+
+    let mut deep = Dict::new();
+    deep.insert("leaf".to_string(), Variant::U64(1));
+    for _ in 0..(okm_value::segment::MAX_DEPTH + 1) {
+        let mut next = Dict::new();
+        next.insert("n".to_string(), Variant::Map(deep));
+        deep = next;
+    }
+    let edge = DynEdge {
+        src: person(1),
+        dst: org(9),
+        predicate: "works_at".to_string(),
+        attrs: deep,
+    };
+    let text = g
+        .link(&edge)
+        .expect_err("a reader cannot follow it, so the writer refuses")
+        .to_string();
+    assert!(
+        text.contains("nests") && text.contains(&format!("{}", okm_value::segment::MAX_DEPTH)),
+        "the refusal names the bound: {text}"
+    );
+
+    // And nothing was filed: the same edge with ordinary attributes still lands.
+    g.link(&dyn_edge(person(1), org(9), "works_at", 2020))
+        .expect("a shallow attribute writes");
+}
+
 #[test]
 fn dynamic_link_traverse_and_fetch_back() {
     let store = TestStore::default();

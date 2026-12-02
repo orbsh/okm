@@ -17,6 +17,10 @@ pub enum Error<E> {
     Corrupt { what: String },
     /// The caller's name resolver refused — reported as it handed it over.
     Names(E),
+    /// The value nests deeper than a reader will follow (`segment::MAX_DEPTH`): a segment
+    /// written at that depth reads back as nothing, so the writer refuses it rather than let a
+    /// row keep its key and lose its value.
+    TooDeep { depth: usize },
 }
 
 impl<E> From<E> for Error<E> {
@@ -32,6 +36,11 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
         match self {
             Error::Corrupt { what } => write!(f, "dynamic segment: {what}"),
             Error::Names(e) => write!(f, "name resolution: {e}"),
+            Error::TooDeep { depth } => write!(
+                f,
+                "the value nests {depth} levels deep; a reader follows at most {}",
+                crate::segment::MAX_DEPTH
+            ),
         }
     }
 }
@@ -41,6 +50,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
         match self {
             Error::Corrupt { .. } => None,
             Error::Names(e) => Some(e),
+            Error::TooDeep { .. } => None,
         }
     }
 }

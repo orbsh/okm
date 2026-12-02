@@ -58,7 +58,7 @@ fn implied_len(ty: u8) -> Option<usize> {
 const HEAD: usize = 2;
 /// Deepest nesting a reader will follow. A nested value costs a frame on the
 /// stack, and the segment is input: refuse rather than overflow.
-const MAX_DEPTH: usize = 64;
+pub const MAX_DEPTH: usize = 64;
 
 /// One entry of a block, as the reader sees it: a leaf points into the value
 /// area, a composite names the block it owns.
@@ -90,29 +90,34 @@ pub fn encode<E>(
 ) -> Result<Vec<u8>, Error<E>> {
     let mut values: Vec<u8> = Vec::new();
     let mut blocks: Vec<Vec<Entry>> = vec![Vec::new()];
-    // Composite values in emit order. The j-th one owns block j+1, which is the
-    // whole of the nesting contract.
-    let mut pending: Vec<&Variant> = Vec::new();
+    // Composite values in emit order, each with the depth of the block that names it. The j-th
+    // one owns block j+1, which is the whole of the nesting contract — and the depth travels
+    // because a reader follows at most `MAX_DEPTH` frames, so the writer has to refuse what the
+    // reader would answer with nothing.
+    let mut pending: Vec<(&Variant, usize)> = Vec::new();
 
     for (name, value) in fields {
         let id = vocab(name)?;
-        push(&mut values, &mut blocks[0], &mut pending, id, value);
+        push(&mut values, &mut blocks[0], &mut pending, 0, id, value)
+            .map_err(|depth| Error::TooDeep { depth })?;
     }
     let mut qi = 0;
     while qi < pending.len() {
-        let value = pending[qi];
+        let (value, depth) = pending[qi];
         qi += 1;
         let mut block: Vec<Entry> = Vec::new();
         match value {
             Variant::Map(map) => {
                 for (name, child) in map {
                     let id = vocab(name)?;
-                    push(&mut values, &mut block, &mut pending, id, child);
+                    push(&mut values, &mut block, &mut pending, depth + 1, id, child)
+                        .map_err(|depth| Error::TooDeep { depth })?;
                 }
             }
             Variant::Array(items) => {
                 for child in items {
-                    push(&mut values, &mut block, &mut pending, 0, child);
+                    push(&mut values, &mut block, &mut pending, depth + 1, 0, child)
+                        .map_err(|depth| Error::TooDeep { depth })?;
                 }
             }
             _ => unreachable!("only composites are queued"),
@@ -153,13 +158,28 @@ pub fn encode<E>(
 
 /// One entry into `block`: a scalar writes its body into the value area, a
 /// composite writes no body and queues its value for a block of its own.
+///
+/// Push one value into its block, queueing a composite for its own block.
+///
+/// `depth` is the depth of the block that names `value`: a composite's block sits one level
+/// below it, and a reader refuses to follow past `MAX_DEPTH` — so a composite that would make a
+/// block deeper than that answers `Err(depth)`, the level it would have needed. A reader that
+/// met such a value would return nothing, and a row keeps its key either way: writing it is
+/// silent loss, refusing it is not.
 fn push<'a>(
     values: &mut Vec<u8>,
     block: &mut Vec<Entry>,
-    pending: &mut Vec<&'a Variant>,
+    pending: &mut Vec<(&'a Variant, usize)>,
+    depth: usize,
     id: u16,
     value: &'a Variant,
-) {
+) -> Result<(), usize> {
+    if matches!(value, Variant::Map(_) | Variant::Array(_)) {
+        if depth + 1 > MAX_DEPTH {
+            return Err(depth + 1);
+        }
+        pending.push((value, depth));
+    }
     match value {
         Variant::Map(_) => {
             block.push(Entry {
@@ -168,7 +188,6 @@ fn push<'a>(
                 len: 0,
                 composite: true,
             });
-            pending.push(value);
         }
         Variant::Array(_) => {
             block.push(Entry {
@@ -177,7 +196,6 @@ fn push<'a>(
                 len: 0,
                 composite: true,
             });
-            pending.push(value);
         }
         scalar => {
             let (ty, len) = write_body(values, scalar);
@@ -189,6 +207,7 @@ fn push<'a>(
             });
         }
     }
+    Ok(())
 }
 
 /// Write one leaf body and report `(type, length)`. Widths are minimal
