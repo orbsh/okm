@@ -1416,7 +1416,9 @@ fn emit_reduces(schema: &DocumentSchema) -> syn::Result<(TS2, TS2)> {
             ::okm_core::model::reduce::apply_group(
                 &mut __okm_ledger,
                 &__okm_ek,
-                ::core::default::Default::default,
+                // The typed path's seed is a Rust default, which cannot fail; the host path's
+                // can, and `apply_group` takes one shape for both.
+                || ::core::result::Result::Ok(::core::default::Default::default()),
                 true,
                 |__okm_acc: &mut <#logic as ::okm_core::ReduceLogic>::Acc| {
                     if _add {

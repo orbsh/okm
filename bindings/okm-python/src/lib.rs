@@ -125,12 +125,12 @@ pub mod pyo3_impl {
     }
 
     impl ByteReduce for PyReduce {
-        fn seed(&self) -> Vec<u8> {
+        fn seed(&self) -> Result<Vec<u8>, String> {
             Python::attach(|py| {
                 self.obj
                     .call_method(py, "seed", (), None)
                     .and_then(|b| b.extract::<Vec<u8>>(py))
-                    .unwrap_or_default()
+                    .map_err(|e| format!("reduce seed: {}", py_to_string(py, e)))
             })
         }
 

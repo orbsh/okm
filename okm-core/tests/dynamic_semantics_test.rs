@@ -139,8 +139,8 @@ fn func_tags(document: &Dict) -> Result<Vec<Vec<u8>>, String> {
 struct GroupCount;
 
 impl okm_core::model::byte_reduce::ByteReduce for GroupCount {
-    fn seed(&self) -> Vec<u8> {
-        0u64.to_be_bytes().to_vec()
+    fn seed(&self) -> Result<Vec<u8>, String> {
+        Ok(0u64.to_be_bytes().to_vec())
     }
     fn fold(&self, acc: &mut Vec<u8>, _key: &Dict, _document: &Dict) -> Result<(), String> {
         let n = be_u64(acc) + 1;
@@ -218,6 +218,69 @@ fn acc_of(t: &DynamicCollection<TestStore>, level: u32) -> Option<u64> {
         .get(&reduce_entry_key(t, level))
         .expect("a store read")
         .map(|b| be_u64(&b))
+}
+
+/// A host seed that fails is a caller error, not a zero group.
+///
+/// The seed is host code (`fn seed()` on a Python or Steel class), so it can raise; answering
+/// that with empty bytes folds the group onto an accumulator the host never chose. For a
+/// `low_water` reduce — seeded at `u64::MAX` — the empty answer reads back as 0, so every
+/// minimum collapses to zero and nothing reports it.
+struct RefusingSeed;
+
+impl okm_core::model::byte_reduce::ByteReduce for RefusingSeed {
+    fn seed(&self) -> Result<Vec<u8>, String> {
+        Err("host seed failed: the caller's default is unavailable".into())
+    }
+    fn fold(&self, _acc: &mut Vec<u8>, _key: &Dict, _document: &Dict) -> Result<(), String> {
+        Ok(())
+    }
+    fn unfold(&self, _acc: &mut Vec<u8>, _key: &Dict, _document: &Dict) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_seed_the_host_refuses_stops_the_write_instead_of_founding_the_group() {
+    let t = DynamicCollection::with_reduces(
+        TestStore::default(),
+        42,
+        schema(),
+        vec![],
+        vec![ReduceSpec {
+            slot: 0x5001,
+            group_fields: vec!["level".into()],
+            logic: Box::new(RefusingSeed),
+        }],
+    );
+    let text = t
+        .put(&key_bytes(1, 10), &values(4, 100, "a"))
+        .expect_err("a seed the host refuses is not a group")
+        .to_string();
+    assert!(
+        text.contains("host seed failed"),
+        "the host's words ride out: {text}"
+    );
+    assert!(
+        acc_of(&t, 4).is_none(),
+        "no group was founded on bytes the host never gave"
+    );
+
+    // The store is not poisoned: the same row lands once the seed answers.
+    let ok = DynamicCollection::with_reduces(
+        t.store().clone(),
+        42,
+        schema(),
+        vec![],
+        vec![ReduceSpec {
+            slot: 0x5001,
+            group_fields: vec!["level".into()],
+            logic: Box::new(GroupCount),
+        }],
+    );
+    ok.put(&key_bytes(1, 10), &values(4, 100, "a"))
+        .expect("a seed that answers writes the row");
+    assert_eq!(acc_of(&ok, 4), Some(1));
 }
 
 #[test]

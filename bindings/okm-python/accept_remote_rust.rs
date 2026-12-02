@@ -38,7 +38,9 @@ pub struct User {
 struct GroupCount;
 
 impl ByteReduce for GroupCount {
-    fn seed(&self) -> Vec<u8> { 0u64.to_be_bytes().to_vec() }
+    fn seed(&self) -> Result<Vec<u8>, String> {
+        Ok(0u64.to_be_bytes().to_vec())
+    }
     fn fold(&self, acc: &mut Vec<u8>, _k: &Dict, _d: &Dict) -> Result<(), String> {
         let n = u64::from_be_bytes(acc.as_slice().try_into().map_err(|_| "acc width")?) + 1;
         *acc = n.to_be_bytes().to_vec();

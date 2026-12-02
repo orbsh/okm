@@ -31,9 +31,13 @@ use okm_value::{Dict, Variant as Value};
 /// The acc is byte-transparent (`Vec<u8>`): the layout is the host's
 /// contract, declared and seeded by the same object.
 pub trait ByteReduce: Send + Sync {
-    /// Seed accumulator: the `Default::default()` of the acc layout.
-    /// Called when a group's entry does not exist yet.
-    fn seed(&self) -> Vec<u8>;
+    /// Seed accumulator: the `Default::default()` of the acc layout, as the HOST declares it.
+    ///
+    /// Fallible because the seed is host code, not a constant: a Python `seed()` that raises,
+    /// or returns something that is not bytes, is a caller error that has to surface. Answering
+    /// it with empty bytes instead folds the group onto an accumulator the host never chose —
+    /// for a low-water reduce that is a permanently zero group, and nothing reports it.
+    fn seed(&self) -> Result<Vec<u8>, String>;
     /// Add one document into the group's accumulator. The key arrives
     /// DECODED (schema-driven key-field map, ADR-0024) — host callables
     /// see one object model, never bytes.
@@ -208,11 +212,11 @@ impl PresetLogic {
 }
 
 impl ByteReduce for PresetLogic {
-    fn seed(&self) -> Vec<u8> {
-        match self.kind {
+    fn seed(&self) -> Result<Vec<u8>, String> {
+        Ok(match self.kind {
             PresetKind::Count | PresetKind::HighWater(_) => 0u64.to_be_bytes().to_vec(),
             PresetKind::LowWater(_) => u64::MAX.to_be_bytes().to_vec(),
-        }
+        })
     }
     fn fold(&self, acc: &mut Vec<u8>, _key: &Dict, document: &Dict) -> Result<(), String> {
         let mut cur = u64::from_be_bytes(acc.as_slice().try_into().unwrap_or([0u8; 8]));

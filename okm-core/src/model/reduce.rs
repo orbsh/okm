@@ -199,7 +199,7 @@ impl<A: ReduceCodec, S: VirtualStorage> AccLedger<A> for StoreLedger<'_, S> {
 pub fn apply_group<L, A, F>(
     ledger: &mut L,
     entry_key: &[u8],
-    seed: impl FnOnce() -> A,
+    seed: impl FnOnce() -> Result<A, L::Error>,
     create: bool,
     step: F,
 ) -> Result<bool, L::Error>
@@ -208,9 +208,11 @@ where
     A: ReduceCodec,
     F: FnOnce(&mut A) -> Result<(), L::Error>,
 {
+    // A seed that fails is the caller's error, not a zero group: the accumulator would
+    // otherwise start from bytes the host never chose, and the group would look founded.
     let mut acc = match ledger.get_acc(entry_key)? {
         Some(acc) => acc,
-        None if create => seed(),
+        None if create => seed()?,
         None => return Ok(false),
     };
     step(&mut acc)?;
