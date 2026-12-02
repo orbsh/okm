@@ -42,42 +42,53 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
   - [x] Vocabulary allocation: one rule, two implementations, only one checked — ADR-0012, ADR-0030, ADR-0032, ADR-0037
 - [x] Panic surface audit and the unwrap gate (2026-10-24, gated) — ADR-0010, ADR-0028, ADR-0037, ADR-0039, ADR-0040
 
-## The log, the segment, and the lake
+## The record, the log, the segment, and the lake
+
+### The record
 
 - [x] 2026-10-27 — the graph faces carry both endpoints — ADR-0020, ADR-0041, ADR-0048
 - [x] 2026-10-27 — layout versions are stamps — ADR-0042
 - [x] 2026-10-28 — the table's own record — ADR-0042, ADR-0043
 - [x] 2026-10-28 — a table is a key type plus a row type — ADR-0036, ADR-0044
-- [x] 2026-10-28 — the change log: capture at the commit boundary, drain out of process — ADR-0032, ADR-0043, ADR-0045, ADR-0058, ADR-0065
-- [x] 2026-10-28 — the append-only log — ADR-0046
 - [x] Uuid4 / Uuid7 — an id is 16 bytes, and identity belongs in the key
 - [x] Junction as a table — implementation checklist — ADR-0045, ADR-0050
 - [x] Phase 4.14 — The junction retires — ADR-0015, ADR-0045, ADR-0050, ADR-0051, ADR-0054
-- [x] 2026-11-10 — the segment is the migration path — ADR-0007, ADR-0026, ADR-0034, ADR-0042, ADR-0056, ADR-0058
-- [x] 2026-11-10 — the dynamic segment gets a block table at its head — ADR-0012, ADR-0030, ADR-0045, ADR-0056, ADR-0057
-- [x] 2026-11-10 — the payload loses its header — ADR-0042
-- [x] 2026-11-10 — the async face becomes a crate — ADR-0010, ADR-0020, ADR-0028, ADR-0059
-- [x] 2026-11-10 — the cutover announces itself — ADR-0056
-- [x] 2026-11-10 — the changelog directory is permanent — ADR-0042, ADR-0043, ADR-0048, ADR-0056
-- [x] 2026-11-10 — the sync browser engine leaves core — ADR-0028
-- [x] 2026-11-11 — the entry header is one byte, and the codec moves out — ADR-0012, ADR-0043, ADR-0056, ADR-0057, ADR-0060
-- [x] 2026-11-11 — the lake is a key space — ADR-0061, ADR-0065
+- [x] 2026-11-11 — a table can be rooted at another namespace, and the lake's restore is what reads that — ADR-0062
 - [x] 2026-11-12 — a point read answers parts, not one assembled map — ADR-0035
 - [x] 2026-11-12 — one write verb, and no assembly function — ADR-0035
 - [x] 2026-11-12 — the document map is opaque and insertion-ordered — ADR-0012, ADR-0035
+- [x] 2026-11-17 — a secret is stored as ciphertext, exported as a redacted column; the engine never holds the key — ADR-0069
+- [x] 2026-11-20 — a batch stops owning its ops: the boundary is one bytes buffer plus op spans — ADR-0076
+- [x] 2026-11-21 — the dynamic write path executes the same plan as the typed one (one producer per face) — ADR-0076 §1
+- [x] 2026-11-24 — the declaration emits addresses, not a table per type — ADR-0081
+
+### The log
+
+- [x] 2026-10-28 — the change log: capture at the commit boundary, drain out of process — ADR-0032, ADR-0043, ADR-0045, ADR-0058, ADR-0065
+- [x] 2026-10-28 — the append-only log — ADR-0046
+- [x] 2026-11-10 — the cutover announces itself — ADR-0056
+- [x] 2026-11-10 — the changelog directory is permanent — ADR-0042, ADR-0043, ADR-0048, ADR-0056
+- [x] 2026-11-20 — the store describes its tables and the log reads that description; `Collection::open` is the only constructor that attests it — ADR-0074
+- [x] 2026-11-20 — routing is one lookup keyed by the ns word, not a prefix scan — ADR-0074
+- [x] 2026-11-20 — the plan lives in the table's own static (`__OKM_NS_{ns}_ENTRY`), filled once at attach — ADR-0074, ADR-0079
+- [x] 2026-11-20 — the window follows the recovery term (pinned vs scanned baseline) — ADR-0071
+- [x] 2026-11-21 — a dynamic reader opens from the store (`DynamicCollection::open`) — ADR-0074 §5
+- [x] 2026-11-21 — capture defaults to on; `#[ok_uncaptured]` opts out and `Location::Off` is a physical statement — ADR-0071 §7–§8, ADR-0074
+
+### The segment
+
+- [x] 2026-11-10 — the segment is the migration path — ADR-0007, ADR-0026, ADR-0034, ADR-0042, ADR-0056, ADR-0058
+- [x] 2026-11-10 — the dynamic segment gets a block table at its head — ADR-0012, ADR-0030, ADR-0045, ADR-0056, ADR-0057
+- [x] 2026-11-10 — the payload loses its header — ADR-0042
+- [x] 2026-11-11 — the entry header is one byte, and the codec moves out — ADR-0012, ADR-0043, ADR-0056, ADR-0057, ADR-0060
+
+### The lake
+
+- [x] 2026-11-11 — the lake is a key space — ADR-0061, ADR-0065
 - [x] 2026-11-20 — the lake's parquet files are written with zstd(1), one codec for every writer — ADR-0071
 - [x] 2026-11-20 — the baseline is a pinned lake version; replay is lake@V plus the tail, the scanned baseline as fallback — ADR-0071
 - [x] 2026-11-20 — the pointer is verified, not trusted: re-list the lake at the version it names — ADR-0071
 - [x] 2026-11-21 — the tail crosses as exported parquet, not sealed segment blobs — ADR-0071 §2
-- [x] 2026-11-21 — capture defaults to on; `#[ok_uncaptured]` opts out and `Location::Off` is a physical statement — ADR-0071 §7–§8, ADR-0074
-- [x] 2026-11-20 — the store describes its tables and the log reads that description; `Collection::open` is the only constructor — ADR-0074
-- [x] 2026-11-21 — a dynamic reader opens from the store (`DynamicCollection::open`) — ADR-0074 §5
-- [x] 2026-11-20 — routing is one lookup keyed by the ns word, not a prefix scan — ADR-0074
-- [x] 2026-11-20 — the plan lives in the table's own static (`__OKM_NS_{ns}_ENTRY`), filled once at attach — ADR-0074, ADR-0079
-- [x] 2026-11-20 — a batch stops owning its ops: the boundary is one bytes buffer plus op spans — ADR-0076
-- [x] 2026-11-21 — the mechanism moves under the declaration; okm-dynamic dissolved (projections to `okm_lake::columns`), the engine matrix splits with the engines — ADR-0076, ADR-0059
-- [x] 2026-11-21 — the dynamic write path executes the same plan as the typed one (one producer per face) — ADR-0076 §1
-- [x] 2026-11-20 — the window follows the recovery term (pinned vs scanned baseline) — ADR-0071
 
 ## The stores
 
@@ -89,7 +100,10 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 ## Packaging and gates
 
 - [x] 2026-10-31 — packaging and CI: four workspaces, one gate
+- [x] 2026-11-10 — the async face becomes a crate — ADR-0010, ADR-0020, ADR-0028, ADR-0059
+- [x] 2026-11-10 — the sync browser engine leaves core — ADR-0028
 - [x] 2026-11-18 — formatting is its own gate, and it stops at the workspace it names
+- [x] 2026-11-21 — the mechanism moves under the declaration; okm-dynamic dissolved (projections to `okm_lake::columns`), and each engine adapter stays in the crate its engine lives in (fjall and redb in core, slatedb in okm-async, with the matrix still driven by `TestStore::matrix()`) — ADR-0076, ADR-0059
 
 ## Ideas — recorded, not designed
 
@@ -97,8 +111,10 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 ## Open
 
+- [ ] `Collection::with_ns` has no caller in the tree — decide whether the restore path is meant to use it, it narrows to `pub(crate)`, or it goes — ADR-0062
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
+
 ## Closed — decided against
 
 Kept because the reasons are the useful part: each of these was measured or argued to a verdict, and the verdict does not need re-deriving. They are not a backlog — nothing here is waiting for a slot.
@@ -106,3 +122,4 @@ Kept because the reasons are the useful part: each of these was measured or argu
 - [x] A schema-aware index layer (block index or custom ART) — closed 2026-11-23: the ceiling on a 200 000-row fjall corpus is 1.20× end to end with the search itself at 0.3 % of a query, and every option owns the engine — ADR-0080
 - [x] SurrealKV as an `okm-async` backend — closed 2026-11-23: the capabilities that distinguish it are the ones nothing here asks for (engine MVCC snapshots belong to the changelog, in-engine encryption belongs to the volume), while it costs +2.86 MB, 150 transitive crates and a Tokio-only commit — ADR-0064
 - [x] Interning exposed to the bindings — closed 2026-11-23: the bindings already reach core directly (`okm-python`, `okm-steel`, `okm-entry` all depend on `okm-core`, and `okm-steel` reads the predicate vocabulary through `obj_vocab`), so what was owed was a surface — write a categorical field by name instead of its `u8` id — and no binding host declares `Vocab<N>`: every such field in the tree is Rust (`krystallizer`'s node kind, log event and source) — ADR-0032
+- [x] FeOxDB as a backend, persistent or ephemeral — closed 2026-11-24: the refusals are semantic, not about speed (it links 484 KB lighter than redb) — it refuses empty values, `Ok` does not mean the bytes are on disk, and it has no multi-key commit, while its memory mode costs ~3.9 KB/entry against `EphemeralStore`'s 25–137 B — ADR-0082
