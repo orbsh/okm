@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use okm_core::changelog::ChangelogStore;
 use okm_core::testing::TestStore;
-use okm_core::{Collection, DocumentEncode, KeyEncode, Reverse, Reversible, VarInt};
+use okm_core::{Collection, DocumentEncode, KeyEncode, Reverse, VarInt};
 
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
 pub struct TaxKey {

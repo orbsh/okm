@@ -22,7 +22,7 @@ use std::hint::black_box;
 use okm_core::testing::TestStore;
 use okm_core::{
     Collection, Document, DocumentEncode, KeyEncode, KvIndex, ReduceCodec, ReduceLogic, Reverse,
-    Reversible, VarInt, VirtualStorage,
+    VarInt, VirtualStorage,
 };
 
 // ---------- declarations under test ----------

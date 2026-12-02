@@ -40,7 +40,7 @@ use arrow::record_batch::RecordBatch;
 use okm_core::engine::fjall_backend::FjallStore;
 use okm_core::{
     Batch, Collection, Document, DocumentEncode, KeyEncode, ReduceCodec, ReduceLogic, Reverse,
-    Reversible, VarInt, VirtualStorage,
+    VarInt, VirtualStorage,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
