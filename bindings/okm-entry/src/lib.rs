@@ -89,7 +89,7 @@ impl okm_core::storage::VirtualStorage for EngineBox {
                 // point read per key — the same fetch-back the trait's old
                 // default did, now stated at the one boundary that still has a
                 // key-only source. Errors ride the items (ADR-0038).
-                let mut pairs: Vec<Result<(Vec<u8>, Vec<u8>), okm_core::error::Error>> = Vec::new();
+                let mut pairs: ScanPairs = Vec::new();
                 match e.scan_range(begin, end) {
                     Ok(keys) => {
                         for k in keys {
@@ -150,6 +150,28 @@ pub fn collection_from_entry(
     Ok((schema, table))
 }
 
+/// One scanned key with the value read back for it, or the engine's error:
+/// the item shape the injected scan collects (errors ride the items, ADR-0038).
+type ScanPairs = Vec<Result<(Vec<u8>, Vec<u8>), okm_core::error::Error>>;
+
+/// A declared name list (`fields`, `includes`, `group`): an array of strings and
+/// nothing else. A non-string entry is a REFUSAL, not something to skip — a
+/// dropped name means the index or the group silently leaves out a field the
+/// caller did name.
+fn name_list(v: &serde_json::Value, what: &str) -> Result<Vec<String>, String> {
+    let list = v
+        .as_array()
+        .ok_or_else(|| format!("{what} must be a list of names"))?;
+    list.iter()
+        .enumerate()
+        .map(|(at, item)| {
+            item.as_str()
+                .map(String::from)
+                .ok_or_else(|| format!("{what}[{at}] is not a name: a name list carries strings"))
+        })
+        .collect()
+}
+
 /// One declared plain index from the schema-data spelling (the entry
 /// shape okm_schema.py assembles): routing is by slot; kind must be
 /// plain — a host-callable index cannot be built from data (the
@@ -164,20 +186,14 @@ pub fn plain_access_method(v: &serde_json::Value) -> Result<AccessMethod, String
             .ok_or_else(|| "index missing slot".to_string())?,
     )
     .map_err(|_| "index slot does not fit u16".to_string())?;
-    let strings = |arr: &serde_json::Value| -> Vec<String> {
-        arr.as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
     let fields = obj
         .get("fields")
-        .map(strings)
-        .ok_or_else(|| "index missing fields".to_string())?;
-    let includes = obj.get("includes").map(strings).unwrap_or_default();
+        .ok_or_else(|| "index missing fields".to_string())
+        .and_then(|v| name_list(v, &format!("index slot {slot}.fields")))?;
+    let includes = match obj.get("includes") {
+        Some(v) => name_list(v, &format!("index slot {slot}.includes"))?,
+        None => Vec::new(),
+    };
     let kind = obj.get("kind").and_then(|x| x.as_str()).unwrap_or("plain");
     if kind != "plain" {
         return Err(format!(
@@ -208,15 +224,10 @@ pub fn preset_reduce(v: &serde_json::Value) -> Result<okm_core::model::byte_redu
             .ok_or_else(|| "reduce missing slot".to_string())?,
     )
     .map_err(|_| "reduce slot does not fit u16".to_string())?;
-    let group_fields = obj
-        .get("group")
-        .and_then(|x| x.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let group_fields = match obj.get("group") {
+        Some(v) => name_list(v, &format!("reduce slot {slot}.group"))?,
+        None => Vec::new(),
+    };
     let kind_v = obj
         .get("kind")
         .ok_or_else(|| "reduce missing kind".to_string())?;
@@ -247,4 +258,40 @@ pub fn preset_reduce(v: &serde_json::Value) -> Result<okm_core::model::byte_redu
         group_fields,
         logic: Box::new(okm_core::model::byte_reduce::PresetLogic { kind }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{name_list, plain_access_method, preset_reduce};
+
+    #[test]
+    fn a_name_list_refuses_what_is_not_a_name() {
+        let list = serde_json::json!(["a", 3, "c"]);
+        let err = name_list(&list, "index slot 1.fields").unwrap_err();
+        assert!(
+            err.contains("fields[1]") && err.contains("strings"),
+            "the element is named: {err}"
+        );
+        let not_a_list = serde_json::json!("a");
+        assert!(name_list(&not_a_list, "group").is_err());
+    }
+
+    #[test]
+    fn a_declaration_with_a_non_string_name_is_refused() {
+        let index = serde_json::json!({"slot": 1, "fields": ["ok", 2]});
+        assert!(plain_access_method(&index).unwrap_err().contains("fields[1]"));
+        let reduce = serde_json::json!({"slot": 2, "group": ["ok", null], "kind": "count"});
+        assert!(preset_reduce(&reduce).unwrap_err().contains("group[1]"));
+    }
+
+    #[test]
+    fn a_declaration_without_the_optional_list_still_builds() {
+        let index = serde_json::json!({"slot": 1, "fields": ["name"]});
+        let method = plain_access_method(&index).unwrap();
+        assert!(method.includes.is_empty());
+        let reduce = serde_json::json!({"slot": 2, "kind": "count"});
+        assert!(preset_reduce(&reduce).unwrap().group_fields.is_empty());
+    }
 }
