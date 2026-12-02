@@ -99,9 +99,6 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
-- [ ] Audit leftovers (2026-12-01) — reviewed, not fixed; each line names the decision that unblocks it:
-  - [ ] The python binding still fabricates an address: `bindings/okm-python/src/lib.rs` builds a node reference straight from the script's ns, so a script that names a table by its identity gets a range nothing lives in — steel reads the address from its schema registry (and refuses an identity two generations claim), python needs the same; the core now refuses such a reference at every entry, so the script fails loudly instead of writing into a dead range
-
 ## Closed — decided against
 
 Kept because the reasons are the useful part: each of these was measured or argued to a verdict, and the verdict does not need re-deriving. They are not a backlog — nothing here is waiting for a slot.
