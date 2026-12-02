@@ -360,6 +360,18 @@ fn emit_covered(schema: &DocumentSchema, idx: &IdxDecl) -> syn::Result<(TS2, TS2
                 )
             })?;
         let id = &f.ident;
+        if f.ty_str == "Secret" {
+            // ADR-0069 §3, the same rule as the key half: an included field is
+            // copied into the entry VALUE, and an entry value is readable by
+            // anything that can scan the index — a copy of the ciphertext in a
+            // second face, which no redaction at export can take back out.
+            return Err(syn::Error::new(
+                id.span(),
+                format!(
+                    "ok_index[{iname}]: includes `{name}` is a Secret — an include is a copy of the field kept in the index entry, and the entry is readable by anything that can scan it (ADR-0069)"
+                ),
+            ));
+        }
         let dec = &f.dec;
         let ty: syn::Type = syn::parse_str(&f.ty_str).map_err(|e| {
             syn::Error::new(
