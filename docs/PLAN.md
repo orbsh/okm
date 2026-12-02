@@ -100,7 +100,6 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
 - [ ] Audit leftovers (2026-12-01) — reviewed, not fixed; each line names the decision that unblocks it:
-  - [ ] Cluster allocation has no per-kind watermark: `next_free_cluster` scans `[ns][0x0A][kind]` per issue, so k clusters cost O(k²) reads — a cursor row per kind presumes ONE writer per ns, and that contract is not stated anywhere yet
   - [ ] `publish` puts its data files with overwrite before claiming the version, so two publishers sharing a file name can leave bytes the log's size and stats do not describe — the fix is an order (claim, then write) or a `put_new` refusal, not a retry
   - [ ] `SlatedbSync` scan streams the whole range into an unbounded channel inside the driver loop, so no other command runs until it ends; a bounded channel would block the driver instead — the fix is a pull-shaped command
   - [ ] The series LOCK is read-then-write (`acquire_lock`): two processes can both pass the check and both write it, so both believe they own the log, and the liveness rule is `/proc`-only — needs an atomic claim (O_EXCL) plus a portable stale rule
