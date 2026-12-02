@@ -862,9 +862,7 @@ fn a_store_without_a_high_water_allocates_above_its_rows() {
             .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
 
         let kind = kid(&store, "community");
-        store
-            .del(&high_water_key(kind))
-            .expect("delete the cursor");
+        store.del(&high_water_key(kind)).expect("delete the cursor");
 
         let mut fragment = DynFragment::new([]);
         fragment.cluster(Cluster::edges("community", Dict::new()));

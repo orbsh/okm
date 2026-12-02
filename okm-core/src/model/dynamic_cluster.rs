@@ -57,10 +57,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::cluster::{
     CHILD_INDEX_SLOT, CLUSTER_CURSOR_SLOT, CLUSTER_SLOT, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT,
-    NODE_CLUSTER_SLOT,
-    NODE_MEMBER_SLOT, child_key, children_prefix, cluster_key, cluster_value, clusters_prefix,
-    edge_cluster_key, edge_clusters_prefix, edge_member_key, members_prefix, node_cluster_key,
-    node_clusters_prefix, node_member_key, node_members_prefix,
+    NODE_CLUSTER_SLOT, NODE_MEMBER_SLOT, child_key, children_prefix, cluster_key, cluster_value,
+    clusters_prefix, edge_cluster_key, edge_clusters_prefix, edge_member_key, members_prefix,
+    node_cluster_key, node_clusters_prefix, node_member_key, node_members_prefix,
 };
 use crate::model::graph::{
     EdgeKey, Handle, HandleKey, NodeRef, in_prefix, out_prefix, parse_predicate_far,
