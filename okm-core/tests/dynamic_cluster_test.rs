@@ -78,12 +78,14 @@ fn node(ns: u16, key: u64) -> NodeRef {
     NodeRef::new(&ns.to_be_bytes(), &key.to_be_bytes())
 }
 
+/// The member tables' ADDRESSES: `#[ok_ns(0x10)]` with `#[ok_layout(version = 1)]` puts the rows
+/// at 0x8010 (ADR-0075 §2), and a node reference names where the rows are.
 fn person(id: u64) -> NodeRef {
-    node(0x10, id)
+    node(0x8010, id)
 }
 
 fn org(id: u64) -> NodeRef {
-    node(0x11, id)
+    node(0x8011, id)
 }
 
 fn attrs(pairs: &[(&str, Variant)]) -> Dict {
@@ -1542,6 +1544,35 @@ fn an_explicitly_declared_empty_cluster_survives_a_rebuild() {
 // ---------------------------------------------------------------------------
 // A cluster of entities (ADR-0068)
 // ---------------------------------------------------------------------------
+
+/// A cluster member named by IDENTITY is refused, and nothing is filed.
+///
+/// `apply_plan` issues a handle before it can key a membership row, and a handle lives inside
+/// one generation's range — so the reference that names it has to be that generation's address
+/// (ADR-0075 §2). Before this, an identity issued a handle in a range no reader opens: the
+/// membership existed and answered `node_member_of` only to a reader holding the same wrong ns.
+#[test]
+fn a_dynamic_cluster_member_declared_by_identity_is_refused() {
+    let store = TestStore::default();
+    let mut g = graph(&store);
+    let identity = node(0x10, 7);
+    let mut fragment = DynFragment::new([]);
+    fragment.cluster(Cluster::nodes("scope", attrs(&[]), [identity.clone()]));
+
+    let text = g
+        .incorporate(fragment)
+        .expect_err("an identity is not a node reference")
+        .to_string();
+    assert!(
+        text.contains(&format!("0x{:04X}", identity.ns_id()))
+            && text.contains(&format!("0x{:04X}", 0x8010u16)),
+        "the refusal names the identity and the address: {text}"
+    );
+    assert!(
+        g.clusters(kid(&store, SCOPE)).expect("clusters").is_empty(),
+        "the refused fragment filed no cluster"
+    );
+}
 
 #[test]
 fn a_node_cluster_holds_an_entity_that_has_no_edge() {

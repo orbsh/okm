@@ -138,6 +138,62 @@ fn an_attribute_nested_past_what_a_reader_follows_is_refused() {
         .expect("a shallow attribute writes");
 }
 
+/// ADR-0075 §2 at the dynamic boundary: a node reference is an ADDRESS.
+///
+/// A dynamic caller hands over raw bytes, so it can name a member table by its IDENTITY — the
+/// value the declaration carries — while the rows live one generation bit higher. The write, the
+/// eager read and the lazy walk all have to say so: a mistake answered as "no edges" is
+/// indistinguishable from an empty graph, and a graph whose edges are keyed by identity is an
+/// empty graph to every reader that opens the address.
+#[test]
+fn a_dynamic_endpoint_named_by_identity_is_refused() {
+    let store = TestStore::default();
+    let mut g: DynGraph<_> = DynGraph::new(store.clone(), NS, works_at_schema());
+
+    let by_identity = node(PERSON & okm_core::model::document::IDENTITY_MASK, 1);
+    let by_address = person(1);
+    assert_ne!(
+        by_identity.ns_id(),
+        by_address.ns_id(),
+        "the identity and the address are different headers"
+    );
+
+    // WRITE: refused, and the message names both numbers so the caller can fix the reference.
+    let text = g
+        .link(&dyn_edge(by_identity.clone(), org(9), "works_at", 2020))
+        .expect_err("an identity is not a node reference")
+        .to_string();
+    assert!(
+        text.contains(&format!("0x{:04X}", by_identity.ns_id()))
+            && text.contains(&format!("0x{:04X}", by_address.ns_id())),
+        "the refusal names the identity and the address: {text}"
+    );
+    assert!(
+        g.out_edges(&by_address)
+            .expect("an address reads")
+            .is_empty(),
+        "the refused fragment left no row behind"
+    );
+
+    // EAGER READ: refused rather than answered as "no neighbours".
+    g.out_edges(&by_identity)
+        .expect_err("an identity has no face to read");
+    g.in_edges(&by_identity)
+        .expect_err("an identity has no face to read");
+
+    // LAZY WALK: the fault travels in the stream, which is where a walk reports what ended it.
+    let stream = g.out(&by_identity);
+    assert!(
+        stream.error().is_some(),
+        "the walk carries the refusal instead of ending quietly"
+    );
+
+    // And the address form still works end to end.
+    g.link(&dyn_edge(by_address.clone(), org(9), "works_at", 2020))
+        .expect("an address writes");
+    assert_eq!(g.out_edges(&by_address).expect("an address reads").len(), 1);
+}
+
 #[test]
 fn dynamic_link_traverse_and_fetch_back() {
     let store = TestStore::default();
@@ -237,14 +293,16 @@ fn a_reassertion_is_the_same_row_and_widths_come_from_the_declaration() {
     // Widths come from each member table's OWN declaration: a pkey that does
     // not match its table is refused, not smuggled in by a length prefix. The
     // `Team` table is keyed by a `u64`, so a 4-byte pkey in its ns is wrong.
-    let wrong_width = NodeRef::new(&0x12u16.to_be_bytes(), &7u32.to_be_bytes());
+    // `Team` is `#[ok_ns(0x12)] #[ok_layout(version = 1)]` — its rows are at 0x8012, and a
+    // reference has to name the address (ADR-0075 §2).
+    let wrong_width = NodeRef::new(&0x8012u16.to_be_bytes(), &7u32.to_be_bytes());
     let err = g
         .link(&dyn_edge(person(1), wrong_width, "joins", 2021))
         .unwrap_err();
     assert!(err.contains("byte(s) wide"), "unexpected error: {err}");
 
     // The declared width round-trips.
-    let team = NodeRef::new(&0x12u16.to_be_bytes(), &7u64.to_be_bytes());
+    let team = NodeRef::new(&0x8012u16.to_be_bytes(), &7u64.to_be_bytes());
     let joins = g
         .link(&dyn_edge(person(1), team.clone(), "joins", 2021))
         .unwrap();

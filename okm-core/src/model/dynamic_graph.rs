@@ -217,7 +217,20 @@ impl<S: VirtualStorage> DynGraph<S> {
                 node.pkey.len()
             ));
         }
-        Ok(())
+        // `key_len` above MASKED on purpose: "is this table mine" is a question about a table,
+        // and its answer must not move when the layout bumps. A node reference is not that
+        // question — it names where the rows are — so the same reference is asked again, unmasked
+        // (ADR-0075 §2). The addresses are in hand: `member_widths` is exported from
+        // `NodeKinds::NS_ADDRESSES`, generation bit included.
+        self.check_node(node)
+    }
+
+    /// The row-level rule of ADR-0075 §2, reachable from a caller that holds no `Members` of its
+    /// own: a node reference names WHERE ROWS LIVE, so a member table's identity is refused and
+    /// the message names both numbers. Mirrors `Graph::check_node` — the dynamic cluster plan is
+    /// the other caller (ADR-0068 §4).
+    pub(crate) fn check_node(&self, node: &NodeRef) -> Result<(), String> {
+        self.members.check_address(node).map_err(|e| e.to_string())
     }
 
     fn face_key(&self, slot: u16, segments: &[&[u8]]) -> Vec<u8> {
@@ -628,6 +641,10 @@ impl<S: VirtualStorage> DynGraph<S> {
     /// exactly ten bytes — the far endpoint comes off the key (ADR-0067). The
     /// rows are resolved at the boundary, in ONE registry scan.
     pub fn out_edges(&self, src: &NodeRef) -> Result<Vec<EdgeKey>, String> {
+        // Before the handle lookup: a reference that names a member by its identity would come
+        // back as "no neighbours", and a mistake read as an absence is the failure this rule
+        // exists to prevent (ADR-0075 §2).
+        self.check_node(src)?;
         let Some(near) = self.handles().handle_of(src).map_err(|e| e.to_string())? else {
             // A node the graph never saw as an endpoint has no out face.
             return Ok(Vec::new());
@@ -645,6 +662,7 @@ impl<S: VirtualStorage> DynGraph<S> {
 
     /// In-edges of one node (0x07): the face states `[predicate][src_h]`.
     pub fn in_edges(&self, dst: &NodeRef) -> Result<Vec<EdgeKey>, String> {
+        self.check_node(dst)?;
         let Some(near) = self.handles().handle_of(dst).map_err(|e| e.to_string())? else {
             return Ok(Vec::new());
         };
@@ -826,13 +844,25 @@ impl<S: VirtualStorage> DynGraph<S> {
     /// it, because an [`Iterator`] has no place to put one and a corrupt face
     /// must not read as "no more neighbours".
     pub fn out(&self, node: &NodeRef) -> DynEdgeStream<'_, S> {
-        DynEdgeStream::new(&self.store, self.ns_pair(), Direction::Out, node.clone())
+        DynEdgeStream::new(
+            &self.store,
+            self.ns_pair(),
+            Direction::Out,
+            node.clone(),
+            &self.members,
+        )
     }
 
     /// The in-edges of one node as the same [`DynEdgeStream`] over face 0x07 —
     /// [`out`](Self::out) with the direction as its only difference.
     pub fn inn(&self, node: &NodeRef) -> DynEdgeStream<'_, S> {
-        DynEdgeStream::new(&self.store, self.ns_pair(), Direction::In, node.clone())
+        DynEdgeStream::new(
+            &self.store,
+            self.ns_pair(),
+            Direction::In,
+            node.clone(),
+            &self.members,
+        )
     }
 
     /// One hop out of `node` — the chainable spelling of [`out`](Self::out):
@@ -896,7 +926,7 @@ pub struct DynEdgeStream<'a, S> {
 }
 
 impl<'a, S: VirtualStorage> DynEdgeStream<'a, S> {
-    fn new(store: &'a S, ns: [u8; 2], dir: Direction, node: NodeRef) -> Self {
+    fn new(store: &'a S, ns: [u8; 2], dir: Direction, node: NodeRef, members: &'a Members) -> Self {
         let mut stream = Self {
             store,
             ns,
@@ -909,6 +939,13 @@ impl<'a, S: VirtualStorage> DynEdgeStream<'a, S> {
             cur: None,
             err: None,
         };
+        // The row-level rule at the open, exactly as the write and the eager read hold it: an
+        // identity names no range to walk, and `error()` is how a stream says which it was
+        // (ADR-0075 §2).
+        if let Err(e) = members.check_address(&stream.node) {
+            stream.err = Some(e.to_string());
+            return stream;
+        }
         // ONE resolution per walk, here at the open: the face is keyed by the
         // node's handle, and a node the graph never saw has no face at all (an
         // empty walk, not a fault — nothing names it).

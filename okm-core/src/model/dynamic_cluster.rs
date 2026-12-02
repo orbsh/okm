@@ -1361,6 +1361,11 @@ impl DynFragment {
                 if node_handle.contains_key(&slot) {
                     continue;
                 }
+                // The same rule the edge write holds, and for the same reason: a membership
+                // row is keyed by the entity's HANDLE, and a handle is issued inside one
+                // generation's range (ADR-0075 §2). An identity here would file the member under
+                // a node no reader opens.
+                graph.check_node(node)?;
                 let handle = handles.issue_into(batch, node).map_err(|e| e.to_string())?;
                 node_handle.insert(slot, handle);
             }
@@ -1369,6 +1374,8 @@ impl DynFragment {
                 if node_handle.contains_key(&slot) {
                     continue;
                 }
+                // A removal named by identity used to find no handle and quietly do nothing.
+                graph.check_node(node)?;
                 if let Some(handle) = handles.handle_of(node).map_err(|e| e.to_string())? {
                     node_handle.insert(slot, handle);
                 }
