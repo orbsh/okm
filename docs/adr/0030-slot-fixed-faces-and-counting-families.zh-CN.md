@@ -53,7 +53,8 @@ slot 的首字节自己说明后面还跟不跟计数字节：
 0x11  NODE_HANDLE_SLOT        句柄登记册反向，由 0x10 派生
 0x12  NODE_MEMBER_SLOT        每个成员节点一行（实体簇的权威，ADR-0068）
 0x13  NODE_CLUSTER_SLOT       派生 节点 → 簇 索引 [handle][kind][cluster_id]
-0x14–0x1D                     未分配——一整块储备（10 个号）
+0x14  CLUSTER_CURSOR_SLOT     某种类的簇号高水位 [kind] → 下一个空闲号（u64 BE，权威）
+0x15–0x1D                     未分配——一整块储备（9 个号）
 0x1E  EXTENSION_SLOT          Extension 面；每个子类自定契约（0x01 = 向量快照）
 0x1F  META_SLOT               表元信息——名字 → 字节的映射（ADR-0043）
 ```
