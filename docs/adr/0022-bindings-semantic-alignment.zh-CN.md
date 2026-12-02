@@ -31,7 +31,7 @@ ADR-0008 裁决的是**事件层**：reduce/subscribe 是行事件流的 写内/
 每个语义面的声明侧信息已经是数据（关联常量）：`KvIndex` 的 `SLOT`/`FIELDS`/`INCLUDES`/`KEY_PREFIX`、`Reduce` 的 `SLOT`/`GROUP`，以及 `CollectionSchema` + `SlotMap` 的结构化导出。真正曾是 Rust 代码的只有语义函数本身——而这恰好是 binding 能用自己的语言提供的部分：
 
 - **function 索引**：`Schema.add_func_index(name, fn, includes=[])`——callable 把解码后的文档映射为一个编码值或值的迭代器（多 entry fan-out，即倒排索引形态）。partial 索引的 `admits` 同形：一个谓词 callable。
-- **reduce**：`Schema.add_reduce(name, group_fields, fold, unfold, acc_codec)`——callable 在宿主语言里实现 `ReduceLogic` 的 fold/unfold；累加器 codec 是声明的字节布局规则（u64 = 8 字节 BE 是种子；复合累加器走字节透明形态，与 Rust 的 `Vec<u8>` 逃生舱相同）。
+- **reduce**：`Schema.add_reduce(name, group_fields, fold, unfold, acc_codec)`——callable 在宿主语言里实现 `ReduceLogic` 的 fold/unfold；累加器 codec 是声明的字节布局规则（u64 = 8 字节 BE 是种子；复合累加器走字节透明形态，与 Rust 的 `Vec<u8>` 逃生舱相同）。种子本身也是宿主代码，所以它会失败：`seed()` 抛异常、或答回的不是字节，都算**调用方**的错误，写入就停在这里。它绝不会被当成空累加器——那等于拿一个宿主没选过的默认值给 group 立账，而对 low-water reduce 来说，空值读回来就是 0，于是每一次最小值都塌成 0，且没有任何地方报告。
 - **subscribe：维持排除。** 事件发射是写路径广播，消费侧有协议（epoch 折叠、sink 注册、okm-stream 组合）。它不是逐文档派生，callable 化没有收益。这一面保留上限。
 
 ### 取代上限的不变量
