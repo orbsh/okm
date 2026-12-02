@@ -63,12 +63,15 @@ fn node(ns: u16, key: u64) -> NodeRef {
     NodeRef::new(&ns.to_be_bytes(), &key.to_be_bytes())
 }
 
+/// The member tables' ADDRESSES: `#[ok_ns(0x10)]` with layout 1 puts the rows at 0x8010
+/// (ADR-0075 §2), and a node reference names where the rows are — not the table's identity.
+/// The widths below say the same thing, because that is what a declaration exports.
 fn person(id: u64) -> NodeRef {
-    node(0x10, id)
+    node(0x8010, id)
 }
 
 fn org(id: u64) -> NodeRef {
-    node(0x11, id)
+    node(0x8011, id)
 }
 
 fn attrs(pairs: &[(&str, Variant)]) -> Dict {
@@ -94,7 +97,10 @@ fn edge(src: NodeRef, dst: NodeRef, predicate: &str) -> DynEdge {
 /// which edge it means and asks the vocabulary what id that tuple carries. A
 /// predicate that was never interned names no edge at all, hence the panic.
 fn key(g: &Graph, src: NodeRef, dst: NodeRef, predicate: &str) -> EdgeKey {
-    let id = okm_core::model::dynamic_graph::predicate_id_in(&g.store_handle(), &NS.to_be_bytes(), predicate)
+    // The graph's own rows sit at its ADDRESS (0x8190 for `NS` at layout 1, ADR-0075 §2); the
+    // vocabulary lives inside that range, so the probe has to ask there, not at the identity.
+    let ns = okm_core::model::document::ns_address(NS, 1).expect("the graph's address");
+    let id = okm_core::model::dynamic_graph::predicate_id_in(&g.store_handle(), &ns, predicate)
         .expect("the vocabulary probe")
         .unwrap_or_else(|| panic!("predicate `{predicate}` was never interned"));
     EdgeKey::new(src, id, dst)
@@ -115,7 +121,7 @@ fn graph_schema() -> CollectionSchema {
         "hot_fields": [{"name": "at", "ty": "U64", "width": 8, "offset": 0, "tag": 0}],
         "cold_fields": [],
         "members": [16, 17],
-        "member_widths": [[16, 8], [17, 8]],
+        "member_widths": [[32784, 8], [32785, 8]],
         "indexes": [],
         "slots": {"primary": 0, "dynamic": 1, "field_vocab_id": 2, "field_vocab_name": 3,
                   "declared_index_base": 16384, "declared_reduce_base": 20480,
@@ -590,7 +596,7 @@ fn a_traversal_reads_only_the_entries_the_caller_asks_for() {
 
     let mut pushed = okm::pyo3_impl::EdgeStream::filtered(
         g.store_handle(),
-        NS,
+        okm_core::model::document::ns_address(NS, 1).expect("the graph's address"),
         Direction::Out,
         person(1),
         "works_at",
@@ -619,7 +625,7 @@ fn a_traversal_reads_only_the_entries_the_caller_asks_for() {
     // "scan the whole face and discard".
     let mut unknown = okm::pyo3_impl::EdgeStream::filtered(
         g.store_handle(),
-        NS,
+        okm_core::model::document::ns_address(NS, 1).expect("the graph's address"),
         Direction::Out,
         person(1),
         "never_written",
@@ -835,7 +841,10 @@ fn a_key_set_intersects_then_fetches_in_one_call() {
     // the far endpoint is one registry read away, never a slice of the key — the
     // edge row no longer carries a ref at all.
     let store = g.store_handle();
-    let registry = Handles::new(&store, NS.to_be_bytes());
+    let registry = Handles::new(
+        &store,
+        okm_core::model::document::ns_address(NS, 1).expect("the graph's address"),
+    );
     let mut fetched_far: Vec<NodeRef> = rows
         .iter()
         .map(|(key, _)| {
@@ -1079,6 +1088,9 @@ mod python_face {
                     .unwrap(),
                 "works_at"
             );
+            // The boundary answers the ADDRESS, not the identity: `0x10` at layout 1 is `0x8010`.
+            // A reference that comes back is fed in again as-is, so it has to name the range the
+            // rows live in — an identity would be ambiguous the moment two generations are live.
             assert_eq!(
                 as_dict(first_head.get_item("src").unwrap().unwrap())
                     .get_item("ns")
@@ -1086,7 +1098,7 @@ mod python_face {
                     .unwrap()
                     .extract::<u16>()
                     .unwrap(),
-                0x10
+                0x8010
             );
             assert_eq!(
                 as_dict(first_head.get_item("dst").unwrap().unwrap())
@@ -1095,7 +1107,7 @@ mod python_face {
                     .unwrap()
                     .extract::<u16>()
                     .unwrap(),
-                0x11,
+                0x8011,
                 "an out hop states the edge's own direction, not the walk's"
             );
             let far = as_dict(first.get_item("far").unwrap().unwrap());
@@ -1105,7 +1117,7 @@ mod python_face {
                     .unwrap()
                     .extract::<u16>()
                     .unwrap(),
-                0x11
+                0x8011
             );
             assert!(
                 first
@@ -1325,6 +1337,8 @@ mod python_face {
                 .unwrap();
             assert_eq!(members.len(), 2);
             let first = as_dict(members.get_item(0).unwrap());
+            // The node dict answers the ADDRESS (`0x10` at layout 1 → `0x8010`), so a script can
+            // feed it straight back into a verb.
             assert_eq!(
                 first
                     .get_item("ns")
@@ -1332,7 +1346,7 @@ mod python_face {
                     .unwrap()
                     .extract::<u16>()
                     .unwrap(),
-                0x10
+                0x8010
             );
             assert_eq!(
                 first

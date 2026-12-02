@@ -1221,10 +1221,10 @@ pub mod pyo3_impl {
     /// okm-core's, never re-derived here. A member or step row whose predicate
     /// has no name is a graph that lost its vocabulary under itself: an error,
     /// never a blank label.
-    fn predicate_name(store: &EngineBox, ns: u16, id: u16) -> Result<String, String> {
+    fn predicate_name(store: &EngineBox, addr: [u8; 2], id: u16) -> Result<String, String> {
         okm_core::obj_vocab::vocab_label(
             store,
-            &okm_core::model::document::address_in(store, ns)?,
+            &addr,
             okm_core::obj_vocab::PREDICATE_VOCAB,
             &id.to_be_bytes(),
         )
@@ -1241,16 +1241,12 @@ pub mod pyo3_impl {
     /// nothing and a delete is nothing to do (never a refusal).
     fn head_key(
         store: &EngineBox,
-        ns: u16,
+        addr: [u8; 2],
         obj: &Bound<'_, PyAny>,
         what: &str,
     ) -> PyResult<Option<EdgeKey>> {
         let head = head_of(obj, what)?;
-        let id = okm_core::model::dynamic_graph::predicate_id_in(
-            store,
-            &okm_core::model::document::address_in(store, ns).map_err(PyValueError::new_err)?,
-            &head.predicate,
-        )
+        let id = okm_core::model::dynamic_graph::predicate_id_in(store, &addr, &head.predicate)
         .map_err(PyValueError::new_err)?;
         Ok(id.map(|predicate| EdgeKey::new(head.src, predicate, head.dst)))
     }
@@ -1259,7 +1255,7 @@ pub mod pyo3_impl {
     fn head_to_py(
         py: Python<'_>,
         store: &EngineBox,
-        ns: u16,
+        addr: [u8; 2],
         key: &EdgeKey,
     ) -> PyResult<Py<PyAny>> {
         let dict = pyo3::types::PyDict::new(py);
@@ -1267,7 +1263,7 @@ pub mod pyo3_impl {
         dict.set_item("dst", node_to_py(py, &key.dst)?)?;
         dict.set_item(
             "predicate",
-            predicate_name(store, ns, key.predicate).map_err(PyValueError::new_err)?,
+            predicate_name(store, addr, key.predicate).map_err(PyValueError::new_err)?,
         )?;
         Ok(dict.into_any().unbind())
     }
@@ -1290,14 +1286,10 @@ pub mod pyo3_impl {
     /// vocabulary of its own, so a script that says `kind="community"` must have a
     /// door that turns the word into the number; this is it for every verb that
     /// takes a kind.
-    fn kind_arg(store: &EngineBox, ns: u16, obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Kind> {
+    fn kind_arg(store: &EngineBox, addr: [u8; 2], obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Kind> {
         if let Ok(label) = obj.extract::<String>() {
-            return okm_core::model::dynamic_cluster::intern_kind(
-                store,
-                &okm_core::model::document::address_in(store, ns).map_err(PyValueError::new_err)?,
-                &label,
-            )
-            .map_err(PyValueError::new_err);
+            return okm_core::model::dynamic_cluster::intern_kind(store, &addr, &label)
+                .map_err(PyValueError::new_err);
         }
         kind_of(obj, what)
     }
@@ -1447,7 +1439,7 @@ pub mod pyo3_impl {
     /// One `{kind, id}` pair: the identity every cluster verb speaks.
     fn cluster_ref_of(
         store: &EngineBox,
-        ns: u16,
+        addr: [u8; 2],
         obj: &Bound<'_, PyAny>,
         what: &str,
     ) -> PyResult<ClusterRef> {
@@ -1455,7 +1447,7 @@ pub mod pyo3_impl {
             PyTypeError::new_err(format!("{what}: a cluster is a dict {{kind, id}}"))
         })?;
         Ok(ClusterRef::new(
-            kind_arg(store, ns, &need(dict, "kind", what)?, what)?,
+            kind_arg(store, addr, &need(dict, "kind", what)?, what)?,
             need(dict, "id", what)?.extract::<u64>()?,
         ))
     }
@@ -1506,7 +1498,7 @@ pub mod pyo3_impl {
         obj: &Bound<'_, PyAny>,
         verb: ReadFor,
         store: &EngineBox,
-        ns: u16,
+        addr: [u8; 2],
     ) -> PyResult<DynFragment> {
         let dict = obj
             .cast::<pyo3::types::PyDict>()
@@ -1525,7 +1517,7 @@ pub mod pyo3_impl {
             // retract's verb" instead of a type complaint about the shape the
             // caller fed the other verb.
             if verb == ReadFor::Delete && head_is_target(&item) {
-                if let Some(key) = head_key(store, ns, &item, "edges")? {
+                if let Some(key) = head_key(store, addr, &item, "edges")? {
                     edge_deletes.push(key);
                 }
             } else {
@@ -1535,14 +1527,14 @@ pub mod pyo3_impl {
 
         for item in list_of(dict, "clusters")? {
             if verb == ReadFor::Delete && cluster_is_target(&item) {
-                cluster_deletes.push(cluster_ref_of(store, ns, &item, "clusters")?);
+                cluster_deletes.push(cluster_ref_of(store, addr, &item, "clusters")?);
             } else {
                 cluster_decls.push(cluster_decl_of(&item, "clusters")?);
             }
         }
 
         for item in list_of(dict, "delete_edges")? {
-            if let Some(key) = head_key(store, ns, &item, "delete_edges")? {
+            if let Some(key) = head_key(store, addr, &item, "delete_edges")? {
                 edge_deletes.push(key);
             }
         }
@@ -1550,13 +1542,13 @@ pub mod pyo3_impl {
             node_deletes.push(node_of(&item, "delete_nodes")?);
         }
         for item in list_of(dict, "delete_clusters")? {
-            cluster_deletes.push(cluster_ref_of(store, ns, &item, "delete_clusters")?);
+            cluster_deletes.push(cluster_ref_of(store, addr, &item, "delete_clusters")?);
         }
         for item in list_of(dict, "remove")? {
             // `{kind, id}` detaches this batch's EDGES; `{kind, id, nodes: […]}}`
             // also retracts declarations, which is the only way a node leaves a
             // cluster without being deleted (ADR-0068).
-            let cluster = cluster_ref_of(store, ns, &item, "remove")?;
+            let cluster = cluster_ref_of(store, addr, &item, "remove")?;
             let nodes: Vec<NodeRef> = match item.cast::<pyo3::types::PyDict>() {
                 Ok(entry) => match entry.get_item("nodes")? {
                     Some(v) if !v.is_none() => {
@@ -1699,8 +1691,8 @@ pub mod pyo3_impl {
     /// One handle's node, read through the graph's registry — ONE point read,
     /// the boundary's unit operation. A handle an edge row names but the registry
     /// does not hold is a corrupt graph, never a blank ref.
-    fn handle_node(store: &EngineBox, ns: u16, handle: Handle) -> Result<NodeRef, String> {
-        okm_core::Handles::new(store, okm_core::model::document::address_in(store, ns)?)
+    fn handle_node(store: &EngineBox, addr: [u8; 2], handle: Handle) -> Result<NodeRef, String> {
+        okm_core::Handles::new(store, addr)
             .node(handle)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
@@ -1715,13 +1707,13 @@ pub mod pyo3_impl {
     /// materialisation of several steps pays, instead of one read per step.
     fn handles_nodes(
         store: &EngineBox,
-        ns: u16,
+        addr: [u8; 2],
         handles: &[Handle],
     ) -> Result<Vec<NodeRef>, String> {
         let mut sorted: Vec<Handle> = handles.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        let refs = okm_core::Handles::new(store, okm_core::model::document::address_in(store, ns)?)
+        let refs = okm_core::Handles::new(store, addr)
             .nodes(&sorted)
             .map_err(|e| e.to_string())?;
         handles
@@ -1805,7 +1797,7 @@ pub mod pyo3_impl {
     fn step_to_py(
         py: Python<'_>,
         store: &EngineBox,
-        ns: u16,
+        addr: [u8; 2],
         view: &StepView,
     ) -> PyResult<Py<PyAny>> {
         let dict = pyo3::types::PyDict::new(py);
@@ -1816,7 +1808,7 @@ pub mod pyo3_impl {
         head.set_item("dst", node_to_py(py, &view.dst)?)?;
         head.set_item(
             "predicate",
-            predicate_name(store, ns, view.predicate).map_err(PyValueError::new_err)?,
+            predicate_name(store, addr, view.predicate).map_err(PyValueError::new_err)?,
         )?;
         dict.set_item("head", head)?;
         Ok(dict.into_any().unbind())
@@ -1825,13 +1817,13 @@ pub mod pyo3_impl {
     fn write_report_to_py(
         py: Python<'_>,
         store: &EngineBox,
-        ns: u16,
+        addr: [u8; 2],
         report: &WriteReport,
     ) -> PyResult<Py<PyAny>> {
         let dict = pyo3::types::PyDict::new(py);
         let edges = pyo3::types::PyList::empty(py);
         for key in &report.edges {
-            edges.append(head_to_py(py, store, ns, key)?)?;
+            edges.append(head_to_py(py, store, addr, key)?)?;
         }
         dict.set_item("edges", edges)?;
         // Each allocated group answers `(kind id, cluster id)` with the word the
@@ -1887,6 +1879,11 @@ pub mod pyo3_impl {
         /// `inner` across its own calls.
         store: EngineBox,
         ns: u16,
+        /// The graph's own ADDRESS — the ns with its layout generation's bit (ADR-0075 §2). Every
+        /// face, the handle registry, both vocabularies and the cluster rows live at this range,
+        /// so the boundary hands it to the helpers instead of asking the store to re-derive it:
+        /// a graph assembled from a schema has no meta row to ask.
+        addr: [u8; 2],
         /// The declared endpoint widths ([`Members`]): what turns "where does
         /// this endpoint end" into a lookup — the whole reason an edge key needs
         /// no length prefix (ADR-0067). Captured at assembly because a cursor
@@ -1921,10 +1918,14 @@ pub mod pyo3_impl {
             }
             let inner = DynGraph::new(store.clone(), ns, schema.clone());
             let members = inner.member_widths().clone();
+            // The declarations this graph knows are claims a script may write a node by identity
+            // against: its members (`member_widths` carries their addresses) and itself.
+            register_schema(&schema);
             Ok(Graph {
                 inner: Arc::new(Mutex::new(inner)),
                 store,
                 ns,
+                addr,
                 members,
             })
         }
@@ -1985,7 +1986,7 @@ pub mod pyo3_impl {
         pub fn out_dyn(&self, node: &NodeRef) -> EdgeStream {
             EdgeStream::open(
                 self.store.clone(),
-                self.ns,
+                self.addr,
                 Direction::Out,
                 node.clone(),
                 self.members.clone(),
@@ -1996,7 +1997,7 @@ pub mod pyo3_impl {
         pub fn inn_dyn(&self, node: &NodeRef) -> EdgeStream {
             EdgeStream::open(
                 self.store.clone(),
-                self.ns,
+                self.addr,
                 Direction::In,
                 node.clone(),
                 self.members.clone(),
@@ -2160,7 +2161,7 @@ pub mod pyo3_impl {
         /// `None` when no edge ever interned the predicate: no row can hold
         /// that edge, so a read answers nothing and a delete is nothing to do.
         pub fn key_of(&self, head: &Bound<'_, PyAny>, what: &str) -> PyResult<Option<EdgeKey>> {
-            head_key(&self.store, self.ns, head, what)
+            head_key(&self.store, self.addr, head, what)
         }
 
         pub fn lookup_dyn(
@@ -2246,11 +2247,11 @@ pub mod pyo3_impl {
         /// supplied is not in either list). A head feeds straight back into
         /// `edge` / `member_of` / `edge_sets_of` / a `retract`.
         fn incorporate(&self, fragment: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-            let fragment = fragment_of(fragment, ReadFor::Write, &self.store, self.ns)?;
+            let fragment = fragment_of(fragment, ReadFor::Write, &self.store, self.addr)?;
             let report = self
                 .incorporate_dyn(fragment)
                 .map_err(PyValueError::new_err)?;
-            Python::attach(|py| write_report_to_py(py, &self.store, self.ns, &report))
+            Python::attach(|py| write_report_to_py(py, &self.store, self.addr, &report))
         }
 
         /// Remove — the inverse verb, same fragment shape:
@@ -2282,7 +2283,7 @@ pub mod pyo3_impl {
         ///
         /// Answers `{"nodes": n, "edges": n, "memberships": n}`.
         fn retract(&self, fragment: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-            let fragment = fragment_of(fragment, ReadFor::Delete, &self.store, self.ns)?;
+            let fragment = fragment_of(fragment, ReadFor::Delete, &self.store, self.addr)?;
             let report = self.retract_dyn(fragment).map_err(PyValueError::new_err)?;
             Python::attach(|py| retract_report_to_py(py, &report))
         }
@@ -2349,7 +2350,7 @@ pub mod pyo3_impl {
             cluster: u64,
             head: &Bound<'_, PyAny>,
         ) -> PyResult<bool> {
-            let kind = kind_arg(&self.store, self.ns, kind, "member_of")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "member_of")?;
             let Some(key) = self.key_of(head, "member_of")? else {
                 return Ok(false);
             };
@@ -2361,13 +2362,13 @@ pub mod pyo3_impl {
         /// the authority face. One HEAD per member — `{src, dst, predicate}`,
         /// the shape `member_of` / `edge_sets_of` / `edge` take back.
         fn edge_members(&self, kind: &Bound<'_, PyAny>, cluster: u64) -> PyResult<Vec<Py<PyAny>>> {
-            let kind = kind_arg(&self.store, self.ns, kind, "members")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "members")?;
             let keys = self
                 .edge_members_dyn(kind, cluster)
                 .map_err(PyValueError::new_err)?;
             Python::attach(|py| {
                 keys.iter()
-                    .map(|key| head_to_py(py, &self.store, self.ns, key))
+                    .map(|key| head_to_py(py, &self.store, self.addr, key))
                     .collect()
             })
         }
@@ -2376,7 +2377,7 @@ pub mod pyo3_impl {
         /// scan of the authority face plus one registry batch. One dict per
         /// member — `{"ns": int, "key": bytes}`, the shape `delete_nodes` reads.
         fn node_members(&self, kind: &Bound<'_, PyAny>, cluster: u64) -> PyResult<Vec<Py<PyAny>>> {
-            let kind = kind_arg(&self.store, self.ns, kind, "nodes")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "nodes")?;
             let nodes = self
                 .node_members_dyn(kind, cluster)
                 .map_err(PyValueError::new_err)?;
@@ -2392,7 +2393,7 @@ pub mod pyo3_impl {
             cluster: u64,
             node: &Bound<'_, PyAny>,
         ) -> PyResult<bool> {
-            let kind = kind_arg(&self.store, self.ns, kind, "node_member_of")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "node_member_of")?;
             let node = node_of(node, "node_member_of")?;
             self.node_member_of_dyn(kind, cluster, &node)
                 .map_err(PyValueError::new_err)
@@ -2400,7 +2401,7 @@ pub mod pyo3_impl {
 
         /// The node count the cluster row states (0 when it has no row).
         fn node_count(&self, kind: &Bound<'_, PyAny>, id: u64) -> PyResult<u64> {
-            let kind = kind_arg(&self.store, self.ns, kind, "node_count")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "node_count")?;
             self.node_count_dyn(kind, id).map_err(PyValueError::new_err)
         }
 
@@ -2425,7 +2426,7 @@ pub mod pyo3_impl {
 
         /// The label a kind was interned under; `None` for a number nobody minted.
         fn kind_label(&self, kind: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
-            let kind = kind_arg(&self.store, self.ns, kind, "kind_label")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "kind_label")?;
             self.kind_label_dyn(kind).map_err(PyValueError::new_err)
         }
 
@@ -2436,7 +2437,7 @@ pub mod pyo3_impl {
 
         /// The children of one cluster: one scan of the child index.
         fn children(&self, kind: &Bound<'_, PyAny>, parent: u64) -> PyResult<Vec<u64>> {
-            let kind = kind_arg(&self.store, self.ns, kind, "children")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "children")?;
             self.children_dyn(kind, parent)
                 .map_err(PyValueError::new_err)
         }
@@ -2446,7 +2447,7 @@ pub mod pyo3_impl {
         /// parent"; the two counts are the numbers the row states, one per
         /// member kind (ADR-0068).
         fn lookup(&self, kind: &Bound<'_, PyAny>, id: u64) -> PyResult<Option<Py<PyAny>>> {
-            let kind = kind_arg(&self.store, self.ns, kind, "lookup")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "lookup")?;
             let Some(row) = self.lookup_dyn(kind, id).map_err(PyValueError::new_err)? else {
                 return Ok(None);
             };
@@ -2464,13 +2465,13 @@ pub mod pyo3_impl {
 
         /// The parent of one cluster — one point read; `0` = no parent.
         fn parent(&self, kind: &Bound<'_, PyAny>, id: u64) -> PyResult<u64> {
-            let kind = kind_arg(&self.store, self.ns, kind, "parent")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "parent")?;
             self.parent_dyn(kind, id).map_err(PyValueError::new_err)
         }
 
         /// Every cluster of one kind, in id order.
         fn clusters(&self, kind: &Bound<'_, PyAny>) -> PyResult<Vec<u64>> {
-            let kind = kind_arg(&self.store, self.ns, kind, "clusters")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "clusters")?;
             self.clusters_dyn(kind).map_err(PyValueError::new_err)
         }
 
@@ -2482,7 +2483,7 @@ pub mod pyo3_impl {
 
         /// The member count the cluster row states (0 when it has no row).
         fn edge_count(&self, kind: &Bound<'_, PyAny>, id: u64) -> PyResult<u64> {
-            let kind = kind_arg(&self.store, self.ns, kind, "edge_count")?;
+            let kind = kind_arg(&self.store, self.addr, kind, "edge_count")?;
             self.edge_count_dyn(kind, id).map_err(PyValueError::new_err)
         }
 
@@ -2530,7 +2531,6 @@ pub mod pyo3_impl {
     #[pyclass(unsendable)]
     pub struct EdgeStream {
         store: EngineBox,
-        ns: u16,
         /// The graph's ADDRESS: `[ns][slot]` faces live at the plain ns OR'd with
         /// the declaration's generation bit (ADR-0075 §2).
         addr: [u8; 2],
@@ -2570,15 +2570,14 @@ pub mod pyo3_impl {
         /// keeps its `_doc` methods beside the `#[pymethods]` shell).
         pub fn open(
             store: EngineBox,
-            ns: u16,
+            addr: [u8; 2],
             dir: Direction,
             node: NodeRef,
             members: Members,
         ) -> Self {
             let mut stream = EdgeStream {
                 store,
-                ns,
-                addr: ns.to_be_bytes(),
+                addr,
                 members,
                 dir,
                 node,
@@ -2603,10 +2602,6 @@ pub mod pyo3_impl {
             // handle, so a node the graph never saw has no face at all (an empty
             // walk, not a fault) — and the near side of every head this cursor
             // reports is the ref it was opened on.
-            match okm_core::model::document::address_in(&stream.store, ns) {
-                Ok(addr) => stream.addr = addr,
-                Err(e) => stream.err = Some(e),
-            }
             match okm_core::Handles::new(&stream.store, stream.addr).handle_of(&stream.node) {
                 Ok(Some(handle)) => {
                     stream.handle = handle;
@@ -2702,7 +2697,7 @@ pub mod pyo3_impl {
 
         /// One materialised step: the far handle through the registry, once.
         fn view(&self, key: Vec<u8>, step: &EdgeStep) -> Result<StepView, String> {
-            let far = handle_node(&self.store, self.ns, step.far_handle)?;
+            let far = handle_node(&self.store, self.addr, step.far_handle)?;
             Ok(StepView::new(key, &step.head, self.handle, &self.node, far))
         }
 
@@ -2711,7 +2706,7 @@ pub mod pyo3_impl {
         /// read per step. The same views `next_view` answers one at a time.
         pub fn views(&self, steps: &[(Vec<u8>, EdgeStep)]) -> Result<Vec<StepView>, String> {
             let handles: Vec<Handle> = steps.iter().map(|(_, step)| step.far_handle).collect();
-            let far = handles_nodes(&self.store, self.ns, &handles)?;
+            let far = handles_nodes(&self.store, self.addr, &handles)?;
             Ok(steps
                 .iter()
                 .zip(far)
@@ -2729,17 +2724,15 @@ pub mod pyo3_impl {
         /// edge can carry a predicate nobody wrote.
         pub fn filtered(
             store: EngineBox,
-            ns: u16,
+            addr: [u8; 2],
             dir: Direction,
             node: NodeRef,
             predicate: &str,
             members: Members,
         ) -> Result<Self, String> {
-            let addr = okm_core::model::document::address_in(&store, ns)?;
             let filter = okm_core::model::dynamic_graph::predicate_id_in(&store, &addr, predicate)?;
             let mut stream = EdgeStream {
                 store,
-                ns,
                 addr,
                 members,
                 dir,
@@ -2816,7 +2809,7 @@ pub mod pyo3_impl {
         fn __next__(&mut self) -> PyResult<Option<Py<PyAny>>> {
             match self.next_view() {
                 Ok(Some(view)) => {
-                    Python::attach(|py| step_to_py(py, &self.store, self.ns, &view).map(Some))
+                    Python::attach(|py| step_to_py(py, &self.store, self.addr, &view).map(Some))
                 }
                 Ok(None) => match (&self.err, self.err_raised) {
                     (Some(e), false) => {
@@ -2841,7 +2834,7 @@ pub mod pyo3_impl {
         fn by(&self, predicate: &str) -> PyResult<Self> {
             EdgeStream::filtered(
                 self.store.clone(),
-                self.ns,
+                self.addr,
                 self.dir,
                 self.node.clone(),
                 predicate,
