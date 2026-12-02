@@ -298,6 +298,10 @@ impl std::fmt::Debug for Log {
     }
 }
 
+/// One stream: its bucket, its partition (`None` = the log itself when nothing is declared),
+/// and its parts in offset order.
+type Stream = (u64, Option<String>, Vec<std::path::PathBuf>);
+
 /// The read half's own methods: everything that only looks at bytes on disk. `Log` delegates
 /// to these so that a reader and a writer answer with the same code, and `LogReader` exposes
 /// them without the write half existing at all.
@@ -332,30 +336,61 @@ impl ReadSide {
         from: u64,
         max: usize,
     ) -> Result<Vec<(u64, u64, Body)>, Error> {
+        // `max` is a budget over the ANSWER, and the answer is ordered by time across streams.
+        // A stream's own rows are already in that order (the part writer refuses a record older
+        // than its predecessor, and the log clamps a stepped clock), so the earliest `max` rows
+        // of the union all lie inside the earliest `max` rows of some stream. That is what lets
+        // every stream be read with the full budget and the answers merged afterwards.
+        //
+        // A flat loop over parts spent the budget in the order the DIRECTORY handed them over:
+        // a part that came first ate it with rows that were not the earliest, and the sort
+        // afterwards only reordered what survived. Two streams interleaved six milliseconds
+        // apart answered "the first two by time" with one stream's 3 ms and 9 ms and dropped
+        // the other's 8 ms.
         let mut rows = Vec::new();
-        for (_, partition, path) in self.parts_by_offset()? {
-            if rows.len() >= max {
-                break;
-            }
+        for (_, partition, paths) in self.streams()? {
             if !which.covers(partition.as_deref()) {
                 continue;
             }
-            let reader = self.reader_for(&path)?;
-            let (start, end) = reader.offset_span();
-            if end <= from {
-                continue;
+            let mut mine = Vec::new();
+            for path in &paths {
+                if mine.len() >= max {
+                    break;
+                }
+                let reader = self.reader_for(path)?;
+                let (start, end) = reader.offset_span();
+                if end <= from {
+                    continue;
+                }
+                // An offset that retention (or a lost tail) took away starts at the oldest
+                // record the log still has: the caller sees the gap in the offsets.
+                reader.read_from(from.max(start), max, &mut mine)?;
             }
-            // An offset that retention (or a lost tail) took away starts at the oldest
-            // record the log still has: the caller sees the gap in the offsets.
-            reader.read_from(from.max(start), max, &mut rows)?;
+            rows.extend(mine);
         }
         if which.is_every_stream() {
-            // Across partitions the parts arrive in directory order, so the caller gets a
+            // Across partitions the streams have independent clocks, so the caller gets the
             // time order it can act on rather than a directory order it did not ask for. One
             // stream is already in that order — its parts are sorted by offset.
             rows.sort_by_key(|(ts, offset, _)| (*ts, *offset));
+            rows.truncate(max);
         }
         Ok(rows)
+    }
+
+    /// Every stream's parts, each stream's own parts in offset order: `(bucket, partition)`
+    /// names a stream, and an offset counts inside one (ADR-0046 §9), so a stream is the unit a
+    /// read spends its budget on and the unit a merge starts from.
+    fn streams(&self) -> Result<Vec<Stream>, Error> {
+        let mut by_stream: std::collections::BTreeMap<(u64, Option<String>), Vec<PathBuf>> =
+            std::collections::BTreeMap::new();
+        for (bucket, partition, path) in self.parts_by_offset()? {
+            by_stream.entry((bucket, partition)).or_default().push(path);
+        }
+        Ok(by_stream
+            .into_iter()
+            .map(|((bucket, partition), paths)| (bucket, partition, paths))
+            .collect())
     }
 
     /// Read every record whose timestamp is in `[from_ts, to_ts]`, up to `max`, across
@@ -387,24 +422,31 @@ impl ReadSide {
         to_ts: u64,
         max: usize,
     ) -> Result<Vec<(u64, u64, Body)>, Error> {
+        // The same budget rule as `read_streams`, inside a window: a part is skipped by its ts
+        // span, but the order the parts are VISITED in is not the order the answer is in.
         let mut rows = Vec::new();
-        for (_, partition, path) in self.parts_by_offset()? {
-            if rows.len() >= max {
-                break;
-            }
+        for (_, partition, paths) in self.streams()? {
             if !which.covers(partition.as_deref()) {
                 continue;
             }
-            let reader = self.reader_for(&path)?;
-            match reader.ts_span() {
-                Some((first, last)) if last < from_ts || first > to_ts => continue,
-                Some(_) => {}
-                None => continue,
+            let mut mine = Vec::new();
+            for path in &paths {
+                if mine.len() >= max {
+                    break;
+                }
+                let reader = self.reader_for(path)?;
+                match reader.ts_span() {
+                    Some((first, last)) if last < from_ts || first > to_ts => continue,
+                    Some(_) => {}
+                    None => continue,
+                }
+                reader.read_by_time(from_ts, to_ts, max, &mut mine)?;
             }
-            reader.read_by_time(from_ts, to_ts, max, &mut rows)?;
+            rows.extend(mine);
         }
         if which.is_every_stream() {
             rows.sort_by_key(|(ts, offset, _)| (*ts, *offset));
+            rows.truncate(max);
         }
         Ok(rows)
     }

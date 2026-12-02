@@ -131,3 +131,68 @@ fn a_time_window_can_be_asked_of_one_stream() {
         .expect("read stream window");
     assert!(narrow.is_empty(), "nothing that late was written");
 }
+
+// ---------------------------------------------------------------------------
+// The budget, across streams
+// ---------------------------------------------------------------------------
+
+/// The union's `max` is a budget over the ANSWER, not over the directory: the rows it must
+/// return are the earliest ones by time, and each stream's rows are in time order (the writer
+/// refuses a record older than its predecessor). Reading parts in the order the directory hands
+/// them over spends the budget in a mixed order and then drops what did not fit BEFORE the
+/// sort — so a later part's older rows were lost to a sort nobody got to see.
+fn earliest(all: &[(u64, u64, Body)], max: usize) -> Vec<(u64, u64)> {
+    let mut keyed: Vec<(u64, u64)> = all.iter().map(|(ts, offset, _)| (*ts, *offset)).collect();
+    keyed.sort();
+    keyed.truncate(max);
+    keyed
+}
+
+#[test]
+fn a_union_read_spends_its_budget_on_the_earliest_records() {
+    let (_dir, root) = populated();
+    let log = Log::open(&root, partition_config()).expect("reopen");
+
+    let all = log.read(0, 100).expect("read all");
+    assert_eq!(all.len(), 6, "two streams of three");
+    let want = earliest(&all, usize::MAX); // every row, in the order the answer must be in
+
+    for max in [1usize, 2, 4, 5] {
+        let got: Vec<(u64, u64)> = log
+            .read(0, max)
+            .expect("read a window")
+            .iter()
+            .map(|(ts, offset, _)| (*ts, *offset))
+            .collect();
+        assert_eq!(
+            got,
+            want[..max],
+            "max={max}: the budget is spent on the earliest rows across streams, not on \
+             whatever the directory offered first"
+        );
+    }
+}
+
+#[test]
+fn a_time_window_read_spends_its_budget_on_the_earliest_records() {
+    let (_dir, root) = populated();
+    let log = Log::open(&root, partition_config()).expect("reopen");
+
+    let all = log.read_by_time(0, u64::MAX, 100).expect("read all");
+    assert_eq!(all.len(), 6, "two streams of three");
+    let want = earliest(&all, usize::MAX); // every row, in the order the answer must be in
+
+    for max in [1usize, 2, 4, 5] {
+        let got: Vec<(u64, u64)> = log
+            .read_by_time(0, u64::MAX, max)
+            .expect("read a window")
+            .iter()
+            .map(|(ts, offset, _)| (*ts, *offset))
+            .collect();
+        assert_eq!(
+            got,
+            want[..max],
+            "max={max}: the same budget rule inside a time window"
+        );
+    }
+}
