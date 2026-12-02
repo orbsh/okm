@@ -33,6 +33,50 @@ pub struct UserV3 {
     pub region: String,
 }
 
+/// The codec's schema handles live in the process, keyed by schema TEXT: the
+/// same declaration parses to the same handle, so a script that re-evaluates
+/// its declarations does not grow the map, and a VM built on one thread can use
+/// a handle another thread created.
+#[test]
+fn the_same_schema_text_answers_the_same_handle() {
+    let schema = CollectionSchema::of::<UserKey, UserV3>();
+    let schema_json = serde_json::to_string(&schema).unwrap();
+    let escaped = schema_json.replace('"', "\\\"");
+    let program = format!(
+        r#"
+(define a (okm-schema-from-json! "{escaped}"))
+(define b (okm-schema-from-json! "{escaped}"))
+(list a b (= a b) (okm-schema-version! a))
+"#
+    );
+
+    let mut vm = Engine::new();
+    okm_steel::register(&mut vm);
+    let out = vm.run(program).expect("the schema handles");
+    let Some(steel::SteelVal::ListV(items)) = out.last() else {
+        panic!("expected a list, got {:?}", out.last());
+    };
+    let items: Vec<steel::SteelVal> = items.iter().cloned().collect();
+    assert_eq!(items[0], items[1], "one handle per schema text");
+    assert!(
+        matches!(items[2], steel::SteelVal::BoolV(true)),
+        "`=` agrees: {items:?}"
+    );
+
+    // And a handle made on THIS thread answers on another: the registry is not
+    // thread-local, which is the whole reason it moved out of `thread_local!`.
+    let elsewhere = {
+        let id = match items[0] {
+            steel::SteelVal::IntV(id) => id,
+            ref other => panic!("expected an integer handle, got {other:?}"),
+        };
+        std::thread::spawn(move || okm_steel::schema_version_of(id))
+            .join()
+            .expect("the worker thread")
+    };
+    assert_eq!(elsewhere, Some(3), "the declaration's layout version");
+}
+
 #[test]
 fn steel_vm_roundtrip() {
     let schema = CollectionSchema::of::<UserKey, UserV3>();

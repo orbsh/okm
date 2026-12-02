@@ -214,30 +214,74 @@ pub(crate) fn meta_to_steel(meta: &okm_core::TableMeta) -> Result<SteelVal, Stri
 // - `(okm-encode-payload! schema hash)` → bytevector
 // - `(okm-decode-key! schema bytes)` → hash
 // - `(okm-decode-payload! schema bytes)` → hash
-thread_local! {
-    static SCHEMAS: std::cell::RefCell<std::collections::HashMap<u64, std::sync::Arc<CollectionSchema>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+/// The schemas the `okm-*-!` codec functions hold, keyed by handle.
+///
+/// PROCESS-WIDE, not a `thread_local`: these functions can run on a thread other
+/// than the one that built the VM — the same reason the collection and graph
+/// registries are shared — and a thread-local copy would answer "unknown schema
+/// handle" there. The handle is stable per schema TEXT, so a script that
+/// re-evaluates its declarations reuses one entry instead of growing the map.
+type Schemas = std::collections::HashMap<u64, Arc<CollectionSchema>>;
+
+fn schemas() -> &'static std::sync::Mutex<Schemas> {
+    static SCHEMAS: std::sync::OnceLock<std::sync::Mutex<Schemas>> = std::sync::OnceLock::new();
+    SCHEMAS.get_or_init(std::sync::Mutex::default)
 }
+
+fn schema_ids() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+    static IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    IDS.get_or_init(std::sync::Mutex::default)
+}
+
+/// The handle for a schema text, registering it the first time: both maps are
+/// taken in the same order (ids, then schemas), so no caller can deadlock
+/// against another.
+fn schema_handle(json: &str) -> Result<isize, String> {
+    let mut ids = schema_ids()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(id) = ids.get(json) {
+        return Ok(*id as isize);
+    }
+    let schema: CollectionSchema =
+        serde_json::from_str(json).map_err(|e| format!("bad schema json: {e}"))?;
+    let id = next_schema_id();
+    schemas()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id, std::sync::Arc::new(schema));
+    ids.insert(json.to_string(), id);
+    Ok(id as isize)
+}
+
 fn next_schema_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     std::sync::atomic::AtomicU64::fetch_add(&NEXT, 1, std::sync::atomic::Ordering::Relaxed)
 }
 fn with_schema<T>(id: isize, f: impl FnOnce(&CollectionSchema) -> T) -> Result<T, String> {
-    SCHEMAS.with(|r| {
-        r.borrow()
-            .get(&(id as u64))
-            .map(|s| f(s))
-            .ok_or_else(|| format!("okm: unknown schema handle {id}"))
-    })
+    schemas()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(id as u64))
+        .map(|s| f(s))
+        .ok_or_else(|| format!("okm: unknown schema handle {id}"))
 }
 fn get_schema(id: isize) -> Result<std::sync::Arc<CollectionSchema>, String> {
-    SCHEMAS.with(|r| {
-        r.borrow()
-            .get(&(id as u64))
-            .cloned()
-            .ok_or_else(|| format!("okm: unknown schema handle {id}"))
-    })
+    schemas()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(id as u64))
+        .cloned()
+        .ok_or_else(|| format!("okm: unknown schema handle {id}"))
 }
+/// The layout version behind a schema handle, or `None` when the handle names
+/// nothing — how a caller OUTSIDE a VM (a carrier's check, a test) asks what a
+/// script's handle means.
+pub fn schema_version_of(id: isize) -> Option<u16> {
+    with_schema(id, |s| u16::from(s.layout_version)).ok()
+}
+
 pub(crate) fn steel_hash_to_map_for(id: isize, vals: SteelVal) -> Result<Dict, String> {
     let s = get_schema(id)?;
     steel_hash_to_map(&s, &vals)
@@ -246,13 +290,7 @@ pub(crate) fn steel_hash_to_map_for(id: isize, vals: SteelVal) -> Result<Dict, S
 pub fn register(vm: &mut Engine) {
     vm.register_fn(
         "okm-schema-from-json!",
-        |json: String| -> Result<SteelVal, String> {
-            let schema: CollectionSchema =
-                serde_json::from_str(&json).map_err(|e| format!("bad schema json: {e}"))?;
-            let id = next_schema_id();
-            SCHEMAS.with(|r| r.borrow_mut().insert(id, Arc::new(schema)));
-            Ok(IntV(id as isize))
-        },
+        |json: String| -> Result<SteelVal, String> { Ok(IntV(schema_handle(&json)?)) },
     );
     vm.register_fn(
         "okm-schema-version!",
