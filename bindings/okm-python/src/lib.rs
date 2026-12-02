@@ -50,7 +50,7 @@ pub mod pyo3_impl {
                 Value::U64(x) => x.into_pyobject(py)?.unbind().into_any(),
                 Value::I64(x) => x.into_pyobject(py)?.unbind().into_any(),
                 Value::F64(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::Bool(x) => x.into_pyobject(py)?.unbind().into_any(),
+                Value::Bool(x) => pyo3::types::PyBool::new(py, *x).to_owned().unbind().into_any(),
                 Value::Null => py.None(),
                 Value::Str(s) => s.into_pyobject(py)?.unbind().into_any(),
                 Value::Bytes(b) => b.into_pyobject(py)?.unbind().into_any(),
@@ -186,6 +186,15 @@ pub mod pyo3_impl {
         Ok(dict.unbind().into_any())
     }
 
+    /// The ADDRESS of a table at `ns` under the declaration's layout: the plain ns
+    /// with the generation bit (ADR-0075 §2). Every face a binding opens — edge
+    /// faces, the handle registry, vocabularies, reduce rows — lives at the address;
+    /// a handle built from the plain ns reads a range no writer touched.
+    fn addr_of(ns: u16, schema: &okm_core::schema::CollectionSchema) -> PyResult<[u8; 2]> {
+        okm_core::model::document::ns_address(ns, u16::from(schema.layout_version))
+            .map_err(PyValueError::new_err)
+    }
+
     /// A Python-owned dynamic collection: the embedded-mode facade (ADR-0022).
     /// Python holds the engine (in-process TestStore), registers host
     /// callables at binding time, and drives put/get/delete/scan — the
@@ -199,6 +208,10 @@ pub mod pyo3_impl {
         inner: Arc<Mutex<okm_core::model::dynamic_collection::DynamicCollection<EngineBox>>>,
         schema: okm_core::schema::CollectionSchema,
         ns: u16,
+        /// The table's ADDRESS: the plain ns with the declaration's generation
+        /// bit (ADR-0075 §2). Every face this binding opens needs the address —
+        /// a reader on the plain ns opens a range no writer touched.
+        addr: [u8; 2],
     }
 
     impl Collection {
@@ -233,10 +246,12 @@ pub mod pyo3_impl {
             let (schema, table) =
                 okm_entry::collection_from_entry(EngineBox::Injected(engine), entry, ns)
                     .map_err(PyValueError::new_err)?;
+            let addr = addr_of(ns, &schema)?;
             Ok(Collection {
                 inner: Arc::new(Mutex::new(table)),
                 schema,
                 ns,
+                addr,
             })
         }
 
@@ -349,15 +364,20 @@ pub mod pyo3_impl {
         /// is the single writer by construction).
         #[new]
         fn new(schema: &Schema, ns: u16) -> PyResult<Self> {
+            let declared = schema.inner.as_ref().clone();
+            let addr = addr_of(ns, &declared)?;
             Ok(Collection {
-                inner: Arc::new(Mutex::new(okm_core::model::dynamic_collection::DynamicCollection::new(
-                    EngineBox::Test(okm_async::TestStore::slatedb_mem()),
-                    ns,
-                    schema.inner.as_ref().clone(),
-                    Vec::new(),
-                ))),
-                schema: schema.inner.as_ref().clone(),
+                inner: Arc::new(Mutex::new(
+                    okm_core::model::dynamic_collection::DynamicCollection::new(
+                        EngineBox::Test(okm_async::TestStore::slatedb_mem()),
+                        ns,
+                        declared.clone(),
+                        Vec::new(),
+                    ),
+                )),
+                schema: declared,
                 ns,
+                addr,
             })
         }
 
@@ -386,10 +406,12 @@ pub mod pyo3_impl {
             let inner = okm_core::model::dynamic_collection::DynamicCollection::open(engine, ns)
                 .map_err(PyValueError::new_err)?;
             let schema = inner.schema().clone();
+            let addr = addr_of(ns, &schema)?;
             Ok(Collection {
                 inner: Arc::new(Mutex::new(inner)),
                 schema,
                 ns,
+                addr,
             })
         }
 
@@ -536,7 +558,7 @@ pub mod pyo3_impl {
             let status = guard.faces_status().map_err(PyValueError::new_err)?;
             // `Match` carries no bytes of its own — the stored stamp IS the number,
             // so read it once and report it as both sides.
-            let header = self.ns.to_be_bytes();
+            let header = self.addr;
             let stamped = okm_core::meta::read(guard.store(), &header)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?
                 .and_then(|m| m.faces());
@@ -739,7 +761,7 @@ pub mod pyo3_impl {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            okm_core::model::byte_reduce::scan_reduces(t.store(), &self.ns.to_be_bytes(), slot)
+            okm_core::model::byte_reduce::scan_reduces(t.store(), &self.addr, slot)
                 .map_err(PyValueError::new_err)
         }
 
@@ -1140,7 +1162,7 @@ pub mod pyo3_impl {
     fn predicate_name(store: &EngineBox, ns: u16, id: u16) -> Result<String, String> {
         okm_core::obj_vocab::vocab_label(
             store,
-            &ns.to_be_bytes(),
+            &okm_core::model::document::address_in(store, ns)?,
             okm_core::obj_vocab::PREDICATE_VOCAB,
             &id.to_be_bytes(),
         )
@@ -1162,8 +1184,12 @@ pub mod pyo3_impl {
         what: &str,
     ) -> PyResult<Option<EdgeKey>> {
         let head = head_of(obj, what)?;
-        let id = okm_core::model::dynamic_graph::predicate_id_in(store, &ns.to_be_bytes(), &head.predicate)
-            .map_err(PyValueError::new_err)?;
+        let id = okm_core::model::dynamic_graph::predicate_id_in(
+            store,
+            &okm_core::model::document::address_in(store, ns).map_err(PyValueError::new_err)?,
+            &head.predicate,
+        )
+        .map_err(PyValueError::new_err)?;
         Ok(id.map(|predicate| EdgeKey::new(head.src, predicate, head.dst)))
     }
 
@@ -1204,8 +1230,12 @@ pub mod pyo3_impl {
     /// takes a kind.
     fn kind_arg(store: &EngineBox, ns: u16, obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Kind> {
         if let Ok(label) = obj.extract::<String>() {
-            return okm_core::model::dynamic_cluster::intern_kind(store, &ns.to_be_bytes(), &label)
-                .map_err(PyValueError::new_err);
+            return okm_core::model::dynamic_cluster::intern_kind(
+                store,
+                &okm_core::model::document::address_in(store, ns).map_err(PyValueError::new_err)?,
+                &label,
+            )
+            .map_err(PyValueError::new_err);
         }
         kind_of(obj, what)
     }
@@ -1303,8 +1333,6 @@ pub mod pyo3_impl {
     /// `nodes` declares node members — `[{ns, key}, …]`, the same node shape
     /// `delete_nodes` takes (ADR-0068).
     fn cluster_decl_of(
-        store: &EngineBox,
-        ns: u16,
         obj: &Bound<'_, PyAny>,
         what: &str,
     ) -> PyResult<Cluster> {
@@ -1447,7 +1475,7 @@ pub mod pyo3_impl {
             if verb == ReadFor::Delete && cluster_is_target(&item) {
                 cluster_deletes.push(cluster_ref_of(store, ns, &item, "clusters")?);
             } else {
-                cluster_decls.push(cluster_decl_of(store, ns, &item, "clusters")?);
+                cluster_decls.push(cluster_decl_of(&item, "clusters")?);
             }
         }
 
@@ -1610,7 +1638,7 @@ pub mod pyo3_impl {
     /// the boundary's unit operation. A handle an edge row names but the registry
     /// does not hold is a corrupt graph, never a blank ref.
     fn handle_node(store: &EngineBox, ns: u16, handle: Handle) -> Result<NodeRef, String> {
-        okm_core::Handles::new(store, ns.to_be_bytes())
+        okm_core::Handles::new(store, okm_core::model::document::address_in(store, ns)?)
             .node(handle)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
@@ -1631,10 +1659,10 @@ pub mod pyo3_impl {
         let mut sorted: Vec<Handle> = handles.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        let refs = okm_core::Handles::new(store, ns.to_be_bytes())
+        let refs = okm_core::Handles::new(store, okm_core::model::document::address_in(store, ns)?)
             .nodes(&sorted)
             .map_err(|e| e.to_string())?;
-        Ok(handles
+        handles
             .iter()
             .map(|wanted| {
                 sorted
@@ -1648,7 +1676,7 @@ pub mod pyo3_impl {
                         )
                     })
             })
-            .collect::<Result<Vec<NodeRef>, String>>()?)
+            .collect::<Result<Vec<NodeRef>, String>>()
     }
 
     /// One step, RESOLVED at the boundary: the refs the Python dict names.
@@ -1815,7 +1843,14 @@ pub mod pyo3_impl {
             schema: okm_core::schema::CollectionSchema,
             ns: u16,
         ) -> Result<Self, String> {
-            if !schema.ns_prefix.is_empty() && schema.ns_prefix != ns.to_be_bytes() {
+            let addr = okm_core::model::document::ns_address(ns, u16::from(schema.layout_version))?;
+            // The declaration's prefix may carry the identity bits only, so the
+            // generation bit is masked — the same rule `DynGraph::new` applies.
+            let agrees = schema.ns_prefix.is_empty()
+                || (schema.ns_prefix.len() == 2
+                    && schema.ns_prefix[0] & 0x7F == addr[0] & 0x7F
+                    && schema.ns_prefix[1] == addr[1]);
+            if !agrees {
                 return Err(format!(
                     "graph assembly: ns {ns} disagrees with the schema's declared ns {:?} — the \
                      pair comes from one declaration, never from two",
@@ -2434,6 +2469,9 @@ pub mod pyo3_impl {
     pub struct EdgeStream {
         store: EngineBox,
         ns: u16,
+        /// The graph's ADDRESS: `[ns][slot]` faces live at the plain ns OR'd with
+        /// the declaration's generation bit (ADR-0075 §2).
+        addr: [u8; 2],
         /// The declared endpoint widths — the cursor OWNS its scan, so it owns
         /// the table that says where each endpoint ends (ADR-0067: no length
         /// prefix in the key, the declaration delimits it).
@@ -2478,6 +2516,7 @@ pub mod pyo3_impl {
             let mut stream = EdgeStream {
                 store,
                 ns,
+                addr: ns.to_be_bytes(),
                 members,
                 dir,
                 node,
@@ -2495,7 +2534,11 @@ pub mod pyo3_impl {
             // handle, so a node the graph never saw has no face at all (an empty
             // walk, not a fault) — and the near side of every head this cursor
             // reports is the ref it was opened on.
-            match okm_core::Handles::new(&stream.store, ns.to_be_bytes()).handle_of(&stream.node) {
+            match okm_core::model::document::address_in(&stream.store, ns) {
+                Ok(addr) => stream.addr = addr,
+                Err(e) => stream.err = Some(e),
+            }
+            match okm_core::Handles::new(&stream.store, stream.addr).handle_of(&stream.node) {
                 Ok(Some(handle)) => {
                     stream.handle = handle;
                     stream.reopen(None);
@@ -2507,7 +2550,12 @@ pub mod pyo3_impl {
         }
 
         fn prefix(&self) -> Vec<u8> {
-            okm_core::model::dynamic_graph::edge_face_prefix(self.ns.to_be_bytes(), self.dir, self.filter, self.handle)
+            okm_core::model::dynamic_graph::edge_face_prefix(
+                self.addr,
+                self.dir,
+                self.filter,
+                self.handle,
+            )
         }
 
         /// Point the cursor at (possibly) another face and re-fill it. A filter
@@ -2618,10 +2666,12 @@ pub mod pyo3_impl {
             predicate: &str,
             members: Members,
         ) -> Result<Self, String> {
-            let filter = okm_core::model::dynamic_graph::predicate_id_in(&store, &ns.to_be_bytes(), predicate)?;
+            let addr = okm_core::model::document::address_in(&store, ns)?;
+            let filter = okm_core::model::dynamic_graph::predicate_id_in(&store, &addr, predicate)?;
             let mut stream = EdgeStream {
                 store,
                 ns,
+                addr,
                 members,
                 dir,
                 node,
@@ -2638,7 +2688,7 @@ pub mod pyo3_impl {
             // One resolution at the open, like `open`: the face is the
             // predicate's AND the node's handle, so an unknown predicate or a
             // node the graph never saw is an empty cursor with no scan behind it.
-            let handle = okm_core::Handles::new(&stream.store, ns.to_be_bytes())
+            let handle = okm_core::Handles::new(&stream.store, addr)
                 .handle_of(&stream.node)
                 .map_err(|e| e.to_string())?;
             if let (Some(id), Some(handle)) = (filter, handle) {
