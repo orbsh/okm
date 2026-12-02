@@ -18,17 +18,77 @@ use slatedb::object_store::ObjectStore;
 use std::ops::RangeFull;
 use std::sync::Arc;
 
-/// Owned lazy adapter over the slatedb driver thread: the iterator
-/// consumes a per-item channel the driver fills (one `block_on` batch
-/// on the driver thread, zero `block_on` on the consumer thread — the
-/// consumer may live INSIDE a tokio context; a runtime-driven block_on
-/// there panics). Backwards walk (`next_back`) has no native
-/// counterpart — it drains the remaining range once and reads from the
-/// tail (laziness lost, semantics kept — the old shape's trade).
+/// Owned lazy adapter over the slatedb driver thread: the iterator holds a cursor the DRIVER
+/// keeps, and pulls a batch at a time.
+///
+/// It used to hold a per-item channel the driver filled by looping over the range inside its
+/// command loop — so one open scan stopped every other command until it ended, and a slow
+/// consumer grew an unbounded buffer in the driver. Pull-shaped now: the driver answers
+/// `ScanNext` with up to [`SCAN_BATCH`] entries and then goes back to serving commands, so the
+/// cost of an open scan is one round trip per batch and the consumer pays only for what it
+/// reads. Backwards walk (`next_back`) has no native counterpart — it drains the rest of the
+/// range once and reads from the tail (laziness lost, semantics kept — the old shape's trade).
 pub struct SlatedbIter {
-    rx: ItemStream,
+    /// The driver, so the iterator can ask for its next batch. A dead driver is a fault item.
+    tx: Arc<std::sync::mpsc::Sender<Cmd>>,
+    /// The driver's cursor. `None` once the range is exhausted or the driver is gone.
+    id: Option<u64>,
+    /// Entries pulled but not handed out yet.
+    buf: std::collections::VecDeque<(Vec<u8>, Vec<u8>)>,
     done: bool,
     back_buf: Option<BackBuf>,
+}
+
+/// How many entries one `ScanNext` brings back.
+///
+/// One entry per round trip would make a walk pay a channel crossing per key; unbounded batches
+/// are what the old channel did. This is the middle: the driver does a fixed amount of work
+/// before it answers, so a second command queued behind a scan waits for a batch, not a range.
+pub(crate) const SCAN_BATCH: usize = 128;
+
+/// One batch an open range hands back: the entries, and whether the range ended with them (so
+/// the consumer knows this was the last pull without asking again).
+type ScanBatch = (Vec<(Vec<u8>, Vec<u8>)>, bool);
+
+/// The driver's answer to one `ScanNext`: a batch, the end of the range, or a fault.
+type ScanReply = std::sync::mpsc::Sender<Result<Option<ScanBatch>, String>>;
+
+/// Entries an iterator has pulled but not handed out yet.
+type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
+impl SlatedbIter {
+    /// Ask the driver for one batch. `Ok(None)` is the end of the range.
+    fn pull(&mut self) -> Result<Option<Entries>, String> {
+        let Some(id) = self.id else {
+            return Ok(None);
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.tx.send(Cmd::ScanNext { id, reply: tx }).is_err() {
+            self.id = None;
+            return Err("slatedb driver gone mid-scan".to_string());
+        }
+        match rx.recv() {
+            Ok(Ok(Some((batch, finished)))) => {
+                if finished {
+                    self.id = None;
+                }
+                Ok(Some(batch))
+            }
+            // The driver walked the range to its end: nothing more will come.
+            Ok(Ok(None)) => {
+                self.id = None;
+                Ok(None)
+            }
+            Ok(Err(text)) => {
+                self.id = None;
+                Err(text)
+            }
+            Err(e) => {
+                self.id = None;
+                Err(format!("slatedb driver reply missing: {e}"))
+            }
+        }
+    }
 }
 
 impl Iterator for SlatedbIter {
@@ -42,24 +102,21 @@ impl Iterator for SlatedbIter {
             // not reached.
             return self.back_buf.as_mut().and_then(|b| b.next_back());
         }
-        match self.rx.recv() {
-            Ok(Some(Ok(kv))) => Some(Ok(kv)),
-            // The driver reported a fault: the item says so and the stream ends.
-            Ok(Some(Err(text))) => {
-                self.done = true;
-                Some(Err(okm_core::error::Error::Engine(text)))
+        loop {
+            if let Some(kv) = self.buf.pop_front() {
+                return Some(Ok(kv));
             }
-            Ok(None) => {
-                self.done = true;
-                None
-            }
-            // The driver thread is gone mid-stream: a fault, not the end of the
-            // range — say it once, then stop.
-            Err(e) => {
-                self.done = true;
-                Some(Err(okm_core::error::Error::Engine(format!(
-                    "slatedb driver gone mid-scan: {e}"
-                ))))
+            match self.pull() {
+                Ok(Some(batch)) => self.buf.extend(batch),
+                // The driver reported a fault: the item says so and the scan ends.
+                Ok(None) => {
+                    self.done = true;
+                    return None;
+                }
+                Err(text) => {
+                    self.done = true;
+                    return Some(Err(okm_core::error::Error::Engine(text)));
+                }
             }
         }
     }
@@ -68,32 +125,31 @@ impl Iterator for SlatedbIter {
 impl DoubleEndedIterator for SlatedbIter {
     fn next_back(&mut self) -> Option<Self::Item> {
         if self.back_buf.is_none() {
-            // Materialize everything not yet consumed into a reversed
-            // tail buffer (the old `fill_back_buf` semantics) — a
-            // BLOCKING drain to the stream's end sentinel (a try_iter
-            // would race the driver and silently drop items it has
-            // not sent yet).
-            let mut tail: Vec<okm_core::error::Result<(Vec<u8>, Vec<u8>)>> = self
-                .rx
-                .iter()
-                .flatten()
-                .map(|item| item.map_err(okm_core::error::Error::Engine))
-                .collect();
+            // Everything not yet consumed, in reverse: what the iterator is holding plus the
+            // rest of the range, pulled batch by batch to its end.
+            let mut tail: Vec<okm_core::error::Result<(Vec<u8>, Vec<u8>)>> =
+                self.buf.drain(..).map(Ok).collect();
+            while let Ok(Some(batch)) = self.pull() {
+                tail.extend(batch.into_iter().map(Ok));
+            }
             tail.reverse();
             self.back_buf = Some(tail.into_iter());
             self.done = true;
+            self.buf.clear();
         }
         self.back_buf.as_mut().and_then(std::iter::Iterator::next)
     }
 }
 
-/// The per-item channel of a lazy scan stream (the driver produces
-/// `Some((k, v))` items, `None` ends the range; a dropped consumer
-/// stops the producer on its send error).
-/// Items carry the driver's verdict: a read fault rides the ITEM (ADR-0038 — a
-/// failed read is not an absent row), so the iterator reports it instead of the
-/// driver thread dying with nobody to tell.
-type ItemStream = std::sync::mpsc::Receiver<Option<Result<(Vec<u8>, Vec<u8>), String>>>;
+impl Drop for SlatedbIter {
+    /// Tell the driver to forget a cursor nobody will read again. Exhaustion already did it;
+    /// this is the other exit — a consumer that stopped early.
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let _ = self.tx.send(Cmd::ScanClose { id });
+        }
+    }
+}
 
 /// The reverse buffer `next_back` drains into (pairs, or the one fault item).
 type BackBuf = std::vec::IntoIter<okm_core::error::Result<(Vec<u8>, Vec<u8>)>>;
@@ -131,14 +187,33 @@ enum Cmd {
         prefix: Vec<u8>,
         reply: std::sync::mpsc::Sender<Result<Vec<Vec<u8>>, String>>,
     },
-    /// Lazy forward stream: the driver produces `(key, value)` items
-    /// until drained or the consumer drops the iterator (send fails).
-    /// `end: None` = unbounded tail.
-    ScanStream {
+    /// Open a range: the driver keeps its place and answers an id, then goes back to serving
+    /// commands. Reading happens in `ScanNext`, a batch at a time.
+    ScanOpen {
         begin: Vec<u8>,
         end: Option<Vec<u8>>,
-        reply: std::sync::mpsc::Sender<ItemStream>,
+        reply: std::sync::mpsc::Sender<u64>,
     },
+    /// Take up to `SCAN_BATCH` entries from an open range. The flag says the range ended, so
+    /// the consumer knows this batch was its last; `Ok(None)` means it was over already.
+    ScanNext {
+        id: u64,
+        reply: ScanReply,
+    },
+    /// Forget a range whose consumer stopped reading (`Drop`, not exhaustion).
+    ScanClose { id: u64 },
+}
+
+/// Where an open scan stands: the range, and the last key it handed out.
+///
+/// The cursor is a KEY, not a live iterator. That is what lets the driver do a fixed amount of
+/// work per command: a slatedb iterator is only good inside the `block_on` that created it —
+/// created in one and advanced in another, it answers "end of range" at once — so each batch
+/// re-opens the range just past this key.
+struct ScanCursor {
+    begin: Vec<u8>,
+    end: Option<Vec<u8>>,
+    last: Option<Vec<u8>>,
 }
 
 /// Sync facade over a slatedb instance: a DEDICATED driver thread owns
@@ -168,6 +243,10 @@ pub struct SlatedbSync {
 /// flush, whose default interval is 100 ms, so a serial put loop runs at 10
 /// writes/second (measured: 101 ms per put, flat, no matter how big the store is).
 fn drive(rt: tokio::runtime::Runtime, db: Db, rx: std::sync::mpsc::Receiver<Cmd>, durable: bool) {
+    // Open scans, owned by this thread. A cursor lives between commands, which is what makes a
+    // scan pull-shaped: the driver advances it by one batch and returns to the queue.
+    let mut cursors: std::collections::HashMap<u64, ScanCursor> = std::collections::HashMap::new();
+    let mut next_cursor: u64 = 0;
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Put { key, value, reply } => {
@@ -224,48 +303,63 @@ fn drive(rt: tokio::runtime::Runtime, db: Db, rx: std::sync::mpsc::Receiver<Cmd>
                 });
                 let _ = reply.send(out.map_err(|e| e.to_string()));
             }
-            Cmd::ScanStream { begin, end, reply } => {
-                let (item_tx, item_rx) = std::sync::mpsc::channel();
-                // Hand the consumer its receiver FIRST, then produce.
-                if reply.send(item_rx).is_err() {
+            Cmd::ScanOpen { begin, end, reply } => {
+                cursors.insert(
+                    next_cursor,
+                    ScanCursor {
+                        begin,
+                        end,
+                        last: None,
+                    },
+                );
+                next_cursor += 1;
+                let _ = reply.send(next_cursor - 1);
+            }
+            Cmd::ScanNext { id, reply } => {
+                let Some(cursor) = cursors.get_mut(&id) else {
+                    let _ = reply.send(Err(format!("scan {id} is not open")));
                     continue;
-                }
-                // Every failure — opening the range or a bad step inside it —
-                // rides the stream as one Err item, so the consumer learns what
-                // happened instead of watching the thread die.
-                let opened = rt.block_on(async {
-                    match &end {
-                        Some(end) => db.scan_prefix(b"", begin.as_slice()..end.as_slice()).await,
-                        None => db.scan_prefix(b"", begin.as_slice()..).await,
-                    }
-                });
-                let mut it = match opened {
-                    Ok(it) => it,
-                    Err(e) => {
-                        let _ = item_tx.send(Some(Err(e.to_string())));
-                        continue;
-                    }
                 };
-                loop {
-                    match rt.block_on(it.next()) {
-                        Ok(Some(kv)) => {
-                            if item_tx
-                                .send(Some(Ok((kv.key.to_vec(), kv.value.to_vec()))))
-                                .is_err()
-                            {
-                                break; // consumer dropped the iterator
+                let step = rt.block_on(async {
+                    use std::ops::Bound;
+                    // Just past the last key handed out: the range is re-opened, never
+                    // resumed, because the iterator that made it cannot outlive this call.
+                    let lower = match &cursor.last {
+                        Some(last) => Bound::Excluded(last.clone()),
+                        None => Bound::Included(cursor.begin.clone()),
+                    };
+                    let upper = match &cursor.end {
+                        Some(end) => Bound::Excluded(end.clone()),
+                        None => Bound::Unbounded,
+                    };
+                    let mut it = db.scan_prefix(b"", (lower, upper)).await?;
+                    let mut batch = Vec::with_capacity(SCAN_BATCH.min(64));
+                    let mut ended = false;
+                    while batch.len() < SCAN_BATCH {
+                        match it.next().await? {
+                            Some(kv) => {
+                                cursor.last = Some(kv.key.to_vec());
+                                batch.push((kv.key.to_vec(), kv.value.to_vec()));
+                            }
+                            // The range is finished inside this batch: say so with it, so the
+                            // consumer does not need one more round trip to learn it.
+                            None => {
+                                ended = true;
+                                break;
                             }
                         }
-                        Ok(None) => {
-                            let _ = item_tx.send(None);
-                            break;
-                        }
-                        Err(e) => {
-                            let _ = item_tx.send(Some(Err(e.to_string())));
-                            break;
-                        }
                     }
+                    Ok::<_, slatedb::Error>(Some((batch, ended)))
+                });
+                let step = step.map_err(|e| e.to_string());
+                if matches!(&step, Ok(None) | Err(_)) {
+                    cursors.remove(&id);
                 }
+                let _ = reply.send(step);
+            }
+            // A consumer that stopped reading early: nothing is owed to it.
+            Cmd::ScanClose { id } => {
+                cursors.remove(&id);
             }
         }
     }
@@ -349,14 +443,13 @@ impl SlatedbSync {
         }
     }
 
-    /// The one arm whose answer is a live STREAM rather than a value.
-    fn request_stream(
-        &self,
-        make: impl FnOnce(std::sync::mpsc::Sender<ItemStream>) -> Cmd,
-    ) -> okm_core::error::Result<ItemStream> {
-        let (tx, rx) = std::sync::mpsc::channel();
+    /// Open a range and answer its id — the consumer then pulls batches from it.
+    fn open_scan(&self, begin: &[u8], end: Option<&[u8]>) -> okm_core::error::Result<u64> {
+        let begin = begin.to_vec();
+        let end = end.map(|e| e.to_vec());
+        let (reply, rx) = std::sync::mpsc::channel();
         self.tx
-            .send(make(tx))
+            .send(Cmd::ScanOpen { begin, end, reply })
             .map_err(|e| okm_core::error::Error::Engine(format!("slatedb driver gone: {e}")))?;
         rx.recv().map_err(|e| {
             okm_core::error::Error::Engine(format!("slatedb driver reply missing: {e}"))
@@ -582,13 +675,15 @@ impl SlatedbSync {
         }
         let begin = begin.to_vec();
         let end = end.map(|e| e.to_vec());
-        match self.request_stream(|reply| Cmd::ScanStream { begin, end, reply }) {
+        match self.open_scan(&begin, end.as_deref()) {
             // Lazy across the crate boundary: the sync contract's `ScanIter`
             // opens one type-erased arm for engines that live out here
             // (ADR-0059), so the consumer still pays only for what it reads.
-            Ok(rx) => okm_core::engine::storage::ScanIter::External(
+            Ok(id) => okm_core::engine::storage::ScanIter::External(
                 okm_core::engine::storage::ExternalScan::new(Box::new(SlatedbIter {
-                    rx,
+                    tx: Arc::clone(&self.tx),
+                    id: Some(id),
+                    buf: std::collections::VecDeque::new(),
                     done: false,
                     back_buf: None,
                 })),
