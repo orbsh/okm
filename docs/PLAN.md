@@ -100,8 +100,7 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
 - [ ] Audit leftovers (2026-12-01) — reviewed, not fixed; each line names the decision that unblocks it:
-  - [ ] The python binding still fabricates an address: `bindings/okm-python/src/lib.rs` builds a node reference straight from the script's ns, so a script that names a table by its identity gets a range nothing lives in — steel reads the address from its schema registry (and refuses an identity two generations claim), python needs the same
-  - [ ] The dynamic graph cannot hold the rule: `DynGraph::new` receives one schema (the graph's own), so it has no member addresses to compare a node reference against — a dynamic caller is unchecked, and the shape of that check is a decision (member schemas in the exported graph schema, or an address in the `NodeRef` the boundary hands over)
+  - [ ] The python binding still fabricates an address: `bindings/okm-python/src/lib.rs` builds a node reference straight from the script's ns, so a script that names a table by its identity gets a range nothing lives in — steel reads the address from its schema registry (and refuses an identity two generations claim), python needs the same; the core now refuses such a reference at every entry, so the script fails loudly instead of writing into a dead range
 
 ## Closed — decided against
 
