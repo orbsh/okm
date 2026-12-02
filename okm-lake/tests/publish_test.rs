@@ -103,6 +103,25 @@ fn a_published_table_reads_back_as_its_newest_version() {
 }
 
 #[test]
+fn a_missing_live_file_makes_the_size_unknown_not_smaller() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lake, table) = published(dir.path(), &[&[10, 20, 30]]);
+
+    let known = status::status(&lake, &table, false).expect("status");
+    assert!(known.live_bytes.is_some_and(|bytes| bytes > 0));
+    assert!(known.missing.is_empty());
+
+    // The log still names the file; the store no longer has it. Reporting zero bytes would be
+    // an undercount announced as a fact — the table cannot be read whole, and `status` says so.
+    lake.delete(&format!("{table}/data/pub-0.parquet")).unwrap();
+
+    let report = status::status(&lake, &table, false).expect("status");
+    assert_eq!(report.live_bytes, None, "a missing file is not zero bytes");
+    assert_eq!(report.missing, vec!["data/pub-0.parquet".to_string()]);
+    assert_eq!(report.live_files, 1, "the log still names it");
+}
+
+#[test]
 fn a_publish_states_its_row_count_and_key_range() {
     let dir = tempfile::tempdir().unwrap();
     let (lake, table) = published(dir.path(), &[&[10, 20, 30]]);

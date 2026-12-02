@@ -21,8 +21,15 @@ pub struct TableStatus {
     pub latest_version: u64,
     /// Files the table reads now.
     pub live_files: usize,
-    /// Bytes those files take.
-    pub live_bytes: u64,
+    /// Bytes those files take — `None` when the log names a live file the store does not have.
+    ///
+    /// A missing file is not zero bytes, and a sum that quietly drops it is an undercount
+    /// presented as a fact. The missing names are in [`TableStatus::missing`], because that is
+    /// the part an operator can act on.
+    pub live_bytes: Option<u64>,
+    /// Live files the store does not have, in log order. Non-empty means the table cannot be
+    /// read whole, whatever the other numbers say.
+    pub missing: Vec<String>,
     /// Change rows across the live files, summed from their manifests — `None` when a file
     /// has none (an export written before manifests, or a fold from before they carried one).
     pub change_rows: Option<usize>,
@@ -49,15 +56,20 @@ pub fn status(store: &dyn LakeStore, table: &str, count_rows: bool) -> Result<Ta
         live_files: live.len(),
         ..TableStatus::default()
     };
+    status.live_bytes = Some(0);
     let mut rows = Some(0usize);
     let mut deletes = Some(0usize);
     for rel in &live {
         // The size comes from the store, not from a `stat`: on a bucket that is the only
-        // question that has an answer.
-        status.live_bytes += store
-            .head(&table_key(table, rel))?
-            .map(|entry| entry.size)
-            .unwrap_or(0);
+        // question that has an answer. A file the store does not have is NOT zero bytes — it
+        // is a table that cannot be read whole, so the sum stops being a number.
+        match store.head(&table_key(table, rel))? {
+            Some(entry) => status.live_bytes = status.live_bytes.map(|n| n + entry.size),
+            None => {
+                status.live_bytes = None;
+                status.missing.push(rel.clone());
+            }
+        }
         match manifest_at(store, table, rel) {
             Some(manifest) => {
                 rows = rows.map(|n| n + manifest.rows);

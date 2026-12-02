@@ -118,12 +118,16 @@ fn status(parsed: &cli::StatusArgs) -> Result<i32, String> {
                 None => format!("{n} change row(s)"),
             })
             .unwrap_or_else(|| "change rows unknown (a file has no manifest)".to_string());
+        let bytes = match status.live_bytes {
+            Some(bytes) => human(bytes),
+            None => "bytes unknown (a live file is missing)".to_string(),
+        };
         println!("{table}");
         println!(
             "  v{}: {} live file(s), {}, {}, {}",
             status.latest_version,
             status.live_files,
-            human(status.live_bytes),
+            bytes,
             rows,
             if status.folded {
                 "folded"
@@ -131,6 +135,9 @@ fn status(parsed: &cli::StatusArgs) -> Result<i32, String> {
                 "change files as drained"
             },
         );
+        for rel in &status.missing {
+            println!("  missing: {rel} — the log names it and the store does not have it");
+        }
         if let Some(live) = status.live_rows {
             println!("  current state: {live} row(s)");
         }

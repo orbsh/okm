@@ -390,8 +390,23 @@ fn maybe_fold(
         delta::files_in_order(store, table).map_err(|e| DrainError::new(format!("delta: {e}")))?;
     let bytes: u64 = files
         .iter()
-        .filter_map(|rel| store.head(&table_key(table, rel)).ok().flatten())
-        .map(|entry| entry.size)
+        .map(|rel| {
+            // A store error here used to read as "zero bytes", which silently lowered the
+            // threshold's input. The policy decides on a table's size, and a size nobody could
+            // read is not small — it is unknown, and the run stops rather than folding on a
+            // number that was never measured.
+            store
+                .head(&table_key(table, rel))
+                .map_err(|e| DrainError::new(format!("{rel}: {e}")))?
+                .map(|entry| entry.size)
+                .ok_or_else(|| {
+                    DrainError::new(format!(
+                        "{rel}: the log names it and the store does not have it"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<u64>>>()?
+        .into_iter()
         .sum();
     if !policy.met(files.len(), bytes) {
         return Ok(());
