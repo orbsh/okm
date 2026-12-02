@@ -134,7 +134,6 @@ impl Dict {
         header[4] = VERSION;
         file.write_all(&header)?;
         file.sync_all()?;
-        write_tail(path, 0)?;
         Ok(Dict {
             path: path.to_path_buf(),
             file: Some(file),
@@ -400,7 +399,6 @@ impl Dict {
         file.sync_data()?;
         self.file_offset = at + DICT_BLOCK_HEADER_LEN + bytes.len() as u64;
         self.blocks[self.open].file_offset = at;
-        write_tail(&self.path, at)?;
         Ok(())
     }
 
@@ -520,27 +518,6 @@ fn read_block(file: &mut File, at: u64) -> Result<Option<(DecodedBlock, u64)>, E
     }
     let next = at + DICT_BLOCK_HEADER_LEN + len_c as u64;
     Ok(Some((DecodedBlock { width, entries }, next)))
-}
-
-/// The newest block's offset, replaced by rename: growing the dictionary is an append
-/// plus a rename, never a patch of a header.
-fn write_tail(dict_path: &Path, offset: u64) -> Result<(), Error> {
-    let tail = tail_path_for(dict_path)?;
-    let temp = tail.with_extension("tail.tmp");
-    {
-        let mut file = File::create(&temp)?;
-        file.write_all(&offset.to_be_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&temp, &tail)?;
-    Ok(())
-}
-
-pub fn tail_path_for(dict_path: &Path) -> Result<PathBuf, Error> {
-    let stem = dict_path.file_stem().ok_or(Error::BadPath)?;
-    let mut name = stem.to_os_string();
-    name.push(".dict.tail");
-    Ok(dict_path.with_file_name(name))
 }
 
 pub fn dict_path_for(part: &Path) -> Result<PathBuf, Error> {
