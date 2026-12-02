@@ -56,6 +56,41 @@ pub fn address_of(schema: &CollectionSchema) -> Vec<u8> {
     ns
 }
 
+/// The ns a BOUNDARY is given is a table's IDENTITY; the reference it must build is the
+/// ADDRESS (ADR-0075 §2).
+///
+/// A boundary that holds declarations — a script's binding — can answer instead of guessing:
+/// one claim means that schema's address, two claims mean two live generations and no way to
+/// tell which one the caller meant, and no claim means nothing registered can say where the
+/// rows are, so the ns is left alone. An ns that already carries the generation bit is an
+/// address and is never touched; that is what lets a caller that knows the address be exact.
+///
+/// The claims are `(declaration name, address)` pairs, name only for the refusal's message.
+pub fn resolve_identity(ns: u16, claims: &[(String, u16)]) -> Result<u16, String> {
+    use crate::model::document::IDENTITY_MASK;
+    if ns & !IDENTITY_MASK != 0 {
+        return Ok(ns);
+    }
+    let mut found: Vec<&(String, u16)> = claims
+        .iter()
+        .filter(|(_, address)| address & IDENTITY_MASK == ns)
+        .collect();
+    found.dedup_by_key(|(_, address)| *address);
+    match found.as_slice() {
+        [] => Ok(ns),
+        [only] => Ok(only.1),
+        many => Err(format!(
+            "ns {ns} is claimed by {} declarations ({}); two generations are live, so the caller \
+             cannot say which one it means — name the address itself",
+            many.len(),
+            many.iter()
+                .map(|(name, address)| format!("`{name}` at 0x{address:04X}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 impl TablePlan {
     /// Compile a declaration at compile time — the constructor `Document::PLAN` uses.
     ///

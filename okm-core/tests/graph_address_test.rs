@@ -134,3 +134,30 @@ fn the_eager_read_refuses_the_same_reference() {
         "the identity does not answer \"no edges\" — it is the wrong space, and that is an error"
     );
 }
+
+/// A boundary that holds declarations resolves an identity instead of guessing.
+///
+/// The three answers are the whole rule: one claim is that table's address, two claims are two
+/// live generations and the caller has to be exact, and no claim leaves the ns alone because
+/// nothing registered knows where its rows are. An address is never re-resolved.
+#[test]
+fn a_boundary_resolves_an_identity_through_the_declarations_it_holds() {
+    use okm_core::model::table_plan::resolve_identity;
+
+    let one = [("Person".to_string(), 0x8040u16)];
+    assert_eq!(resolve_identity(0x0040, &one).unwrap(), 0x8040);
+    // An address passes through untouched, even when a declaration claims its identity.
+    assert_eq!(resolve_identity(0x8040, &one).unwrap(), 0x8040);
+    // Nothing claims it: the caller's ns is already the only answer there is.
+    assert_eq!(resolve_identity(0x0055, &one).unwrap(), 0x0055);
+
+    let two = [
+        ("Person v1".to_string(), 0x8040u16),
+        ("Person v2".to_string(), 0x0040u16),
+    ];
+    let text = resolve_identity(0x0040, &two).expect_err("two generations cannot be guessed");
+    assert!(
+        text.contains("0x8040") && text.contains("0x0040") && text.contains("Person v1"),
+        "the refusal names every claim: {text}"
+    );
+}

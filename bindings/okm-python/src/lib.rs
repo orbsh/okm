@@ -854,6 +854,46 @@ pub mod pyo3_impl {
         Ok(Some(m))
     }
 
+    /// Every schema a script has built, as `(declaration name, ADDRESS)` — the registry the
+    /// node boundary resolves through (ADR-0075 §2).
+    ///
+    /// A script names a table by its IDENTITY (`ns: 16`), while a node reference has to carry
+    /// the ADDRESS its rows live at. Steel reads that from the declarations its session holds;
+    /// python has no session, so the `Schema` objects themselves are the registry — they are
+    /// exactly the declarations the script made, and `okm.Schema(json)` is the one door every
+    /// one of them comes through.
+    fn claims() -> std::sync::MutexGuard<'static, Vec<(String, u16)>> {
+        static CLAIMS: std::sync::OnceLock<Mutex<Vec<(String, u16)>>> = std::sync::OnceLock::new();
+        CLAIMS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Record one declaration: its name and where its rows live, when it names a table at all.
+    ///
+    /// A GRAPH schema declares its members as data — `member_widths` is `(address, key width)` —
+    /// so one `okm.Schema(graph_json)` is enough to resolve the tables it points at: a script need
+    /// not build a separate `Schema` per node collection to write a node reference by identity.
+    fn register_schema(schema: &okm_core::schema::CollectionSchema) {
+        let mut claims = claims();
+        let mut remember = |name: String, address: u16| {
+            let entry = (name, address);
+            if !claims.contains(&entry) {
+                claims.push(entry);
+            }
+        };
+        if schema.ns_prefix.len() == 2 {
+            let address = okm_core::model::table_plan::address_of(schema);
+            if let [high, low] = address.as_slice() {
+                remember(schema.name.clone(), u16::from_be_bytes([*high, *low]));
+            }
+        }
+        for (address, _width) in &schema.member_widths {
+            remember(format!("member 0x{:04X}", address), *address);
+        }
+    }
+
     /// A parsed OKM table schema (re-exported from the codec module so the
     /// Collection constructor takes the same object the codec surface returns).
     #[pyclass]
@@ -869,6 +909,7 @@ pub mod pyo3_impl {
         fn from_json(json: &str) -> PyResult<Self> {
             let schema: okm_core::schema::CollectionSchema = serde_json::from_str(json)
                 .map_err(|e| PyValueError::new_err(format!("bad schema json: {e}")))?;
+            register_schema(&schema);
             Ok(Schema {
                 inner: Arc::new(schema),
             })
@@ -1068,6 +1109,18 @@ pub mod pyo3_impl {
     // dynamic form is schema-as-data, which is exactly what lets a graph
     // and a document collection coexist in one keyspace.
 
+    /// The ns a script writes is the table's IDENTITY; the reference it gets is the ADDRESS its
+    /// rows live at (ADR-0075 §2), read from the declarations this binding holds — never guessed.
+    ///
+    /// An address passes through, one claim answers that table's address, two claims are refused
+    /// with both named (a script cannot say which generation it means), and an ns nobody declared
+    /// is left alone: nothing registered can say where its rows are.
+    fn resolve_node_ns(ns: u16, what: &str) -> PyResult<u16> {
+        let claims = claims();
+        okm_core::model::table_plan::resolve_identity(ns, &claims)
+            .map_err(|e| PyValueError::new_err(format!("{what}: {e}")))
+    }
+
     /// A node reference across the boundary: `{"ns": 16, "key": b"…"}` in,
     /// the same shape out — so a step's `far` can be fed straight back into
     /// `out` / `inn` / a delete. A `(ns, key)` pair is accepted too: it is the
@@ -1082,10 +1135,19 @@ pub mod pyo3_impl {
                 .get_item("key")?
                 .ok_or_else(|| PyValueError::new_err(format!("{what}: a node dict needs `key`")))?
                 .extract()?;
+            let ns = resolve_node_ns(ns, what)?;
             return Ok(NodeRef::new(&ns.to_be_bytes(), &key));
         }
         obj.extract::<(u16, Vec<u8>)>()
-            .map(|(ns, key)| NodeRef::new(&ns.to_be_bytes(), &key))
+            .map_err(|_| {
+                PyTypeError::new_err(format!(
+                    "{what}: a node is {{\"ns\": int, \"key\": bytes}} or (ns, key)"
+                ))
+            })
+            .and_then(|(ns, key)| {
+                let ns = resolve_node_ns(ns, what)?;
+                Ok(NodeRef::new(&ns.to_be_bytes(), &key))
+            })
             .map_err(|_| {
                 PyTypeError::new_err(format!(
                     "{what}: a node is {{\"ns\": int, \"key\": bytes}} or (ns, key)"
@@ -2530,6 +2592,13 @@ pub mod pyo3_impl {
                 pulled: 0,
                 steps: 0,
             };
+            // The row-level rule at the open, as the core cursor holds it: an identity names no
+            // range to walk, and this cursor answers that in its fault channel rather than as an
+            // empty walk (ADR-0075 §2).
+            if let Err(e) = stream.members.check_address(&stream.node) {
+                stream.err = Some(e.to_string());
+                return stream;
+            }
             // ONE resolution at the open: the face is keyed by the node's
             // handle, so a node the graph never saw has no face at all (an empty
             // walk, not a fault) — and the near side of every head this cursor
