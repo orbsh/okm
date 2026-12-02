@@ -110,7 +110,8 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
   - [ ] `status`/`maybe_fold` read a store error, and a missing live file, as zero bytes (the `okm_op` half of this finding is fixed) — the honest answer is "unknown", which the status shape has no room for
   - [ ] Encoding is infallible by signature (`ByteReduce::seed`, `encode_payload`, the Python reduce seed): a value nested too deep and a seed that raises are both silently dropped — a fallible encode is an ADR-0012 decision, not a patch
   - [ ] `includes(Secret)` is accepted where `fields(Secret)` is refused, so ciphertext is copied into index values — ADR-0069 surface decision
-  - [ ] Binding leftovers, each a small surface fix with no decision behind it: steel decodes u64/i64 through `as isize` while its encode side is range-checked; steel's codec-schema `thread_local` has no release path; entry drops non-string map names silently; `F23` is dead code from the retired spaced-type arms
+  - [ ] Binding leftovers, each a small surface fix with no decision behind it: steel's codec-schema `thread_local` has no release path; entry drops non-string map names silently
+  - [ ] A member node's ns crosses the boundary as an IDENTITY (a script says `(list 16 …)`), while the handle registry keys by the member's ADDRESS: a member table declared with an odd layout generation resolves to no handle and its walks answer empty — the boundary needs the member's declaration, or a `NodeRef` that carries the address
 
 ## Closed — decided against
 
