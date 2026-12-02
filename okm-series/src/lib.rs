@@ -43,7 +43,7 @@ pub mod part;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -82,6 +82,10 @@ pub enum Error {
     /// A partitioned log got a record without the declared partition field. Refused
     /// rather than filed somewhere plausible: a layout that lies cannot be read back.
     MissingPartition(u16),
+    /// Another process holds the log's OS lock. The number is the holder's pid when it has
+    /// got as far as recording it (`0` when the loser read the file inside the moment
+    /// between the lock being taken and the pid being written) — a label for this message,
+    /// never the thing the decision was made on.
     Locked(u32),
     /// A second `Log` for the same root inside one process. The `LOCK` file names a pid,
     /// which cannot distinguish two writers that share one, and two writers over one part
@@ -105,6 +109,7 @@ impl std::fmt::Display for Error {
             Error::MissingPartition(tag) => {
                 write!(f, "the record has no partition field (tag {tag})")
             }
+            Error::Locked(0) => write!(f, "the log is held by another process"),
             Error::Locked(pid) => write!(f, "the log is held by process {pid}"),
             Error::AlreadyOpen(root) => write!(
                 f,
@@ -239,6 +244,10 @@ pub struct Log {
     /// The in-process claim on this root. Held for its `Drop` — dropping the log (or an
     /// open that fails after the claim) releases it, so reopening after a close works.
     _claim: RootClaim,
+    /// The OS lock on `<root>/LOCK`, i.e. the claim between processes. Held for its `Drop`:
+    /// closing the file releases the lock, and so does the process dying — which is why
+    /// there is no stale-pid rule to get wrong.
+    _lock: File,
     /// One writer per (bucket, partition): a partition is a file's worth of writer, and
     /// the single-writer rule is per file.
     active: Vec<Active>,
@@ -567,16 +576,26 @@ impl ReadSide {
 }
 
 impl Log {
-    /// Open (or create) a log. The `LOCK` file names the writer; a stale pid is taken
-    /// over, a live one is refused.
+    /// Open (or create) a log. One writer per root, across processes (an OS lock on
+    /// `<root>/LOCK`) and within one (a registry keyed by the canonical root).
     pub fn open(root: &Path, config: Config) -> Result<Self, Error> {
         std::fs::create_dir_all(root)?;
-        let meta = read_or_create_meta(root, &config)?;
-        acquire_lock(root)?;
-        // The LOCK file is a pid, so it stops another process and says nothing about a
-        // second `Log` here. Two writers over one part interleave their bytes into a
-        // record neither of them wrote, so the claim is taken before any writer exists.
+        // A log that already exists states its identity, and a caller with the wrong config
+        // should hear that rather than "someone holds it" — so the check runs first: it
+        // creates nothing and takes no claim. Creation itself waits for the claims below.
+        let meta_path = root.join("log.meta");
+        if meta_path.exists() {
+            check_meta(&read_meta(&meta_path)?, &config)?;
+        }
+        // Both claims come before anything is CREATED, not just before a writer exists: a
+        // fresh root has no `log.meta` yet, and two openers racing to create it would each
+        // write the same temp name — one renames it, the other's rename finds nothing. The
+        // registry answers "the same process" and the OS lock answers "another process", so
+        // the registry goes first: two `Log`s in one process must be told apart as
+        // `AlreadyOpen` (a lock held by this very process would only ever say `Locked`).
         let claim = RootClaim::claim(std::fs::canonicalize(root)?)?;
+        let lock = acquire_lock(root)?;
+        let meta = read_or_create_meta(root, &config)?;
 
         let dict_config = config.dict.clone();
         let block_bytes = config.block_bytes;
@@ -590,6 +609,7 @@ impl Log {
                 readers: Mutex::new(HashMap::new()),
             },
             _claim: claim,
+            _lock: lock,
             active: Vec::new(),
             last_ts: HashMap::new(),
         };
@@ -1200,10 +1220,12 @@ fn write_meta(path: &Path, meta: &Meta) -> Result<(), Error> {
 
 /// The roots this process holds open, keyed by canonical path.
 ///
-/// `LOCK` names a pid, so it enforces one writer per PROCESS, not one writer per root: a
-/// second `Log` for the same directory inside this process passes the pid check and
-/// interleaves its appends into the same part. That hole is what the registry closes, and
-/// it is why the key is canonical — `root`, `root/.`, and a symlink to `root` are one root.
+/// The OS lock on `LOCK` answers "another process", and it cannot answer "this one": a lock
+/// taken again by the same process on a second open file description is refused like any
+/// other, so a second `Log` here would be reported as held by ourselves and the caller could
+/// never tell which mistake it made. The registry keyed by the canonical path is that answer
+/// — `root`, `root/.`, and a symlink to `root` are one root — and it refuses with
+/// `AlreadyOpen` before the lock is touched.
 fn open_roots() -> &'static Mutex<HashSet<PathBuf>> {
     static OPEN_ROOTS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
     OPEN_ROOTS.get_or_init(|| Mutex::new(HashSet::new()))
@@ -1237,23 +1259,50 @@ impl Drop for RootClaim {
     }
 }
 
-fn acquire_lock(root: &Path) -> Result<(), Error> {
+/// Claim the log for this process: an OS lock on `<root>/LOCK`, and the pid written inside.
+///
+/// The file is where the claim LIVES, the lock is the claim. `try_lock` is atomic — there is
+/// no read-then-write window — and the kernel drops the lock when the holder exits, `kill -9`
+/// included, so no stale rule is needed and no clock or `/proc` is consulted. The pid inside
+/// is a label for the next process's error message; deciding ownership from it was the bug
+/// this replaced: `/proc` answers "is a process with this number alive", which is not the
+/// same question as "is the holder alive" — a reused pid looks alive forever, and a holder
+/// that has not yet been reused looks dead.
+fn acquire_lock(root: &Path) -> Result<File, Error> {
     let path = root.join("LOCK");
-    if let Ok(text) = std::fs::read_to_string(&path)
-        && let Ok(pid) = text.trim().parse::<u32>()
-        && pid != std::process::id()
-        && Path::new(&format!("/proc/{pid}")).exists()
-    {
-        return Err(Error::Locked(pid));
-    }
     let mut file = OpenOptions::new()
         .create(true)
-        .truncate(true)
+        .read(true)
+        .truncate(false)
         .write(true)
         .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(Error::Locked(holder_pid(&path)));
+        }
+        Err(std::fs::TryLockError::Error(error)) => return Err(Error::Io(error)),
+    }
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
     file.write_all(format!("{}\n", std::process::id()).as_bytes())?;
     file.sync_all()?;
-    Ok(())
+    Ok(file)
+}
+
+/// The pid the holder recorded, or `0` if the loser arrived between the lock being taken and
+/// the pid being written. A short retry, because that window is real: the write is the first
+/// thing the winner does after locking, but it is not atomic with the lock.
+fn holder_pid(path: &Path) -> u32 {
+    for _ in 0..20 {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    0
 }
 
 /// Wall clock in the log's precision. Seconds/millis/micros are exact; nanos come from
