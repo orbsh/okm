@@ -797,7 +797,10 @@ fn next_free_cluster<S: VirtualStorage + ?Sized>(
     ns: &[u8; 2],
     kind: Kind,
 ) -> Result<u64> {
-    if let Some(next) = store.get(&cursor_key(ns, kind))?.and_then(|raw| be_u64(&raw)) {
+    if let Some(next) = store
+        .get(&cursor_key(ns, kind))?
+        .and_then(|raw| be_u64(&raw))
+    {
         return Ok(next.max(1));
     }
     let mut next = 1u64;
@@ -1377,7 +1380,13 @@ impl<'a, S: VirtualStorage> ClusterStream<'a, S> {
             edge: None,
             edge_form: false,
             node: Some(node.clone()),
-            out: Some(EdgeStream::new(store, ns, Direction::Out, node.clone())),
+            out: Some(EdgeStream::new(
+                store,
+                ns,
+                Direction::Out,
+                node.clone(),
+                None,
+            )),
             inn: None,
             mirror_open: false,
             last: None,
@@ -1412,7 +1421,13 @@ impl<'a, S: VirtualStorage> ClusterStream<'a, S> {
         if done_with_out {
             self.out = None;
             let node = self.node.as_ref()?.clone();
-            self.inn = Some(EdgeStream::new(self.store, self.ns, Direction::In, node));
+            self.inn = Some(EdgeStream::new(
+                self.store,
+                self.ns,
+                Direction::In,
+                node,
+                None,
+            ));
         }
         self.inn.as_mut()?.next()
     }
