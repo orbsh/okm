@@ -100,7 +100,6 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
 - [ ] Audit leftovers (2026-12-01) — reviewed, not fixed; each line names the decision that unblocks it:
-  - [ ] `vacuum` cannot reclaim a file removed before the newest checkpoint (an unbounded leak): the checkpoint carries no remove, so pre-checkpoint deletions leave state entirely — needs tombstones in the checkpoint
   - [ ] Encoding is infallible by signature (`ByteReduce::seed`, `encode_payload`, the Python reduce seed): a value nested too deep and a seed that raises are both silently dropped — a fallible encode is an ADR-0012 decision, not a patch
   - [ ] The python binding still fabricates an address: `bindings/okm-python/src/lib.rs` builds a node reference straight from the script's ns, so a script that names a table by its identity gets a range nothing lives in — steel reads the address from its schema registry (and refuses an identity two generations claim), python needs the same
   - [ ] The dynamic graph cannot hold the rule: `DynGraph::new` receives one schema (the graph's own), so it has no member addresses to compare a node reference against — a dynamic caller is unchecked, and the shape of that check is a decision (member schemas in the exported graph schema, or an address in the `NodeRef` the boundary hands over)
