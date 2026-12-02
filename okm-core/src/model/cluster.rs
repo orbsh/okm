@@ -2544,6 +2544,10 @@ impl<G: GraphEncode + Default> Fragment<G> {
                 if node_handle.contains_key(&slot) {
                     continue;
                 }
+                // A membership row is keyed by a handle, and a handle is per generation: the
+                // entity's ns has to be its address, so the graph is asked before one is
+                // issued (ADR-0075 §2).
+                graph.check_node(node)?;
                 let handle = handles.issue_into(batch, node)?;
                 node_handle.insert(slot, handle);
             }
@@ -2552,6 +2556,9 @@ impl<G: GraphEncode + Default> Fragment<G> {
                 if node_handle.contains_key(&slot) {
                     continue;
                 }
+                // Nor does a removal: an identity here would find no handle and quietly leave
+                // the membership in place, which reads as "the removal did nothing".
+                graph.check_node(node)?;
                 if let Some(handle) = handles.handle_of(node)? {
                     node_handle.insert(slot, handle);
                 }

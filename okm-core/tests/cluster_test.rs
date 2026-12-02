@@ -2101,6 +2101,39 @@ fn a_removed_declaration_leaves_the_assertion_alone() {
 }
 
 #[test]
+fn a_cluster_member_declared_by_identity_is_refused() {
+    for (engine, store) in TestStore::matrix() {
+        // The same node, named twice: once where its rows live and once by the table's
+        // identity. `Cluster::nodes` takes references, so this is the caller-facing seam the
+        // graph's own write verbs do not cover (ADR-0075 §2).
+        let address = Person::NS_PREFIX;
+        let identity = (u16::from_be_bytes([address[0], address[1]])
+            & okm_core::model::document::IDENTITY_MASK)
+            .to_be_bytes();
+        let by_identity = NodeRef::new(&identity, &PersonId { id: 1 }.encode());
+
+        let mut fragment = Fragment::<Employment>::new([]);
+        fragment.cluster(Cluster::nodes(SCOPE, Dict::new(), [by_identity]));
+        let text = graph(&store)
+            .incorporate(fragment)
+            .expect_err("a membership row is keyed by a handle, and a handle is per address")
+            .to_string();
+        assert!(
+            text.contains(&format!("0x{:04X}", person(1).ns_id()))
+                && text.contains(&format!("0x{:04X}", u16::from_be_bytes(identity))),
+            "{engine}: the refusal names the address and the identity: {text}"
+        );
+
+        let hy = clusters(&store);
+        assert!(
+            !hy.node_member_of(NodeSet::new(kid(&store, SCOPE), 1), &person(1))
+                .expect("point read"),
+            "{engine}: a refused fragment leaves no membership behind"
+        );
+    }
+}
+
+#[test]
 fn a_declaration_wins_over_a_removal_in_one_fragment() {
     for (engine, store) in TestStore::matrix() {
         let a = person(1);

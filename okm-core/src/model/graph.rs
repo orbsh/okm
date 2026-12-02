@@ -1039,6 +1039,10 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
                 graph_ns: self.ns(),
             });
         };
+        // Membership is a table question and masks; the ROW the open is about to key is not,
+        // so the address rule is asked here too (ADR-0075 §2). A caller holding the identity
+        // would otherwise write its handle into a range nothing lives in.
+        self.members.check_address(node)?;
         if node.pkey.len() != width {
             return Err(crate::error::Error::Corrupt {
                 what: format!(
@@ -1410,6 +1414,13 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     ) -> crate::error::Result<()> {
         batch.del(&self.dynamic_key(row));
         self.unlink_into(batch, row)
+    }
+
+    /// The address rule for a caller this crate's own modules talk to: the cluster layer issues
+    /// handles for entities a declaration named, and those declarations carry `NodeRef`s
+    /// (ADR-0075 §2 — `Members::check_address` is the rule, this is the reach).
+    pub(crate) fn check_node(&self, node: &NodeRef) -> crate::error::Result<()> {
+        self.members.check_address(node)
     }
 
     /// The rows behind a set of handles, resolved at the boundary: ONE registry
