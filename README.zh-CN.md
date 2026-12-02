@@ -311,7 +311,9 @@ users.purge(&key)?;
 okm-core = { version = "0.1", features = ["fjall"] }    # 或 "redb"；异步引擎在 okm-async
 ```
 
-- **ephemeral**（同步，始终可用）：`EphemeralStore::new()` — okm 的非持久化模式（ADR-0072）。无文件、无 journal、无恢复、无压缩：读写锁后面一棵建立在一块块定长 chunk 上的打包 B+tree，随句柄创建与销毁。键空间、扫描、面、reduce 与任何其他引擎相同；放弃的只有持久性，`len()` / `bytes()` 留给需要给它设上限的宿主。
+- **ephemeral**（同步，始终可用）：`EphemeralStore::new()` — okm 的非持久化模式（ADR-0072）。无文件、无 journal、无恢复、无压缩：读写锁后面一棵建立在一块块定长 chunk 上的打包 B+tree，随句柄创建与销毁。键空间、扫描、面、reduce 与任何其他引擎相同；放弃的只有持久性。
+  - *它交给宿主什么*：`new()`/`Default` 是 O(1)——一把锁加一个 attach 集合，没有进程级池子；`Clone` 与 `shared_handle()` 是同一个键空间（同一个 `Arc`），最后一个句柄落地时把它分配过的每个字节都还回去。它报的大小是它自己的：`len()`、`is_empty()`、以及把已分配和已浪费都算进去的 `bytes()`，ADR-0072 用计数分配器核过这个数。别的后端都不答这三项——给一个活在宿主内存里的存储设上限，正是它欠宿主的。
+  - *它在哪里划线*：一条记录或一个节点将要越过 `u32::MAX` 时返回 `Error::Engine`（"reference limit"）而不是截断；它唯一的家务是重建——活字节到 64 KiB 及以上且浪费超过一半时重写活的部分，那是回收，不是磁盘上代际的压缩（ADR-0042）。`commit_batch` 对整批持一把写锁，并发读要么看不见、要么看见全部；而扫描是每条重新加一次读锁、从不冻结整个范围（ADR-0021 对分页扫描的那条契约）；`note_table` 用的是 trait 的空实现，因为这里不留历史，`ChangelogStore` 也没人往一个不写持久字节的存储上套。
 - **fjall**（同步）：`FjallStore::open(path, name)` — 本地 LSM 引擎，单 `Database` 句柄，按需 `persist`。
 - **redb**（同步）：`RedbStore::open(path)` — 单文件上的 COW B-tree；独占文件锁意味着第二个进程开同一个文件会失败。
 - **slatedb**（异步）：`SlatedbStore::open(path, Arc<dyn ObjectStore>)` — 对象存储后端；构造 store 用 `slatedb::object_store` 的 re-export，版本永远和 slatedb 内部一致。异步遍历走对应的 async 迭代器。不是部署后端（ADR-0073）：它是测试矩阵里最不像 okm 的那一臂——同步桥后面的异步、对象存储持久化、自己的压缩与 flush 节奏——因为只在彼此一致的引擎上测过的抽象，等于没测。
