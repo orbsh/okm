@@ -47,6 +47,17 @@ the Delta writer, so `write_actions` is one function.
 - **`publish::replace_table`** — the producer's entry point: put the Parquet file, commit a
   version that REPLACES the previous one's files, delete what it replaced. A service that owns
   its state publishes one file per table per snapshot; it never needs the change-log path.
+- **A data path is written once.** Putting the file before committing the version that names it
+  leaves one hole, and it is not a retry problem: two producers that pick the same name (a
+  fixed `current.parquet` is the obvious one) land the second one's bytes under the first one's
+  version, and every number that version recorded — the size in the log, the rows and key
+  bounds in the manifest beside the file, the version a checkpoint states — then describes a
+  file nobody wrote, silently, because each was computed from the bytes its own writer held.
+  `store::put_immutable` closes it at the one place bytes enter: bytes already at the path must
+  match, identical bytes are a retry (nothing is written), and different bytes are refused with
+  the path named. The drain writes through it too — a window's file name carries the window, so
+  a retry is the same name and the same bytes — and so does the fold, whose names carry their
+  version, so what the refusal catches there is a version number handed out twice.
 - **`snapshot::parquet_io`** gained `batch_bytes`, `export_parquet_with_variant_bytes` and
   `export_reduces_bytes`: what a bucket needs is bytes, and a caller holding a store should not
   have to route a file through a temporary directory to get them.
