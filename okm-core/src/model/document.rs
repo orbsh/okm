@@ -145,6 +145,36 @@ fn segment_start<I: KvIndex>(header: &[u8]) -> usize {
 /// an address is where rows live. Where a value crosses from one to the other, this is the mask.
 pub const IDENTITY_MASK: u16 = 0x7FFF;
 
+/// The ADDRESS of a table's ns: the plain ns with the declaration's generation
+/// bit (ADR-0075 §2). A caller that holds only a schema — a binding, a replay —
+/// asks here rather than re-deriving the rule: a handle that addressed the plain
+/// ns would read a range no writer opens.
+pub fn ns_address(ns: u16, layout_version: u16) -> Result<[u8; 2], String> {
+    if ns & !IDENTITY_MASK != 0 {
+        return Err(format!(
+            "ns {ns} is out of range: the high bit of the first ns byte is the layout \
+             generation (ADR-0075)"
+        ));
+    }
+    let mut bytes = ns.to_be_bytes();
+    bytes[0] |= ((layout_version & 1) as u8) << 7;
+    Ok(bytes)
+}
+
+/// The ADDRESS of the table at `ns`, read from the STORE: the store's meta row
+/// — not the caller — says which layout generation it holds (ADR-0075 §2), and
+/// `current` probes both parities. A store with no row for `ns` answers the
+/// plain ns, because nothing is attached there to find.
+pub fn address_in<S: crate::engine::storage::VirtualStorage + ?Sized>(
+    store: &S,
+    ns: u16,
+) -> Result<[u8; 2], String> {
+    match crate::model::meta::current(store, &ns.to_be_bytes(), 0).map_err(|e| e.to_string())? {
+        Some((_, header, _)) if header.len() == 2 => Ok([header[0], header[1]]),
+        _ => Ok(ns.to_be_bytes()),
+    }
+}
+
 /// A handle's ns bytes: the plain ns with this build's generation bit (ADR-0075 §2).
 ///
 /// Used by the two constructors that take an ns at runtime (`with_ns`, `rebased`) — a mapped
