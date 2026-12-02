@@ -20,9 +20,13 @@ None of these is a mistake in isolation: they are what a field normally does. Th
 
 **2. `Secret` is a type, and the guard rails hang on it.** `okm_core::Secret` is a newtype over the same bytes with one difference: `Debug` prints `Secret(<redacted>, N bytes)`. It is the only spelling that carries secret semantics, so the protections below are properties of the type rather than a sentence in a document that the next field violates.
 
-**3. What may enter an index is decided by what the key can be USED as, not by whether the bytes are random.** An index entry's key is readable by anything that can scan it, and an equality probe on that key is an enumeration oracle. Two sides:
+**3. What may enter an index is decided by what the key can be USED as, not by whether the bytes are random.** An index entry's key is readable by anything that can scan it, and an equality probe on that key is an enumeration oracle. Three cases follow:
 
 *A secret cannot be indexed, and saying so is a compile error.* `#[ok_index(fields(…))]` naming a `Secret` field is refused by the derive, not at run time, and `Secret` implements no key codec, so it cannot be a key field either. The reason is (1) above: an index is a sorted copy, and a sorted copy of a secret is the secret.
+
+*The same rule covers `includes(…)`, and for the same reason.* An included field is copied into the entry VALUE so a scan can answer without a read-back — the entry value is as readable as the entry key, so including a secret puts a second copy of the ciphertext in a face that export redaction never touches. Refused at expansion too, the message naming which half of the declaration the field appeared in.
+
+The dynamic surface cannot state this rule, because on the wire a secret is `FieldType::Bytes` (§1) and carries no mark: a schema written as data has no secret to name. That is not a gap in the rule — it is the consequence of the guard being a property of the type (§2), and a caller that hand-writes a schema is writing `Bytes`, which it may index only if the bytes really are indexable.
 
 *A one-way digest can be indexed, when its preimage cannot be walked.* This is the shape for a credential that is verified BY presentation: the application hashes the presented token (SHA-256; no salt and no stretching, because the input is 128 bits of randomness, not a guessable string), stores the digest as `[u8; 32]` — `FieldType::FixedBytes`, fixed width, so it may sit anywhere in `fields(…)` — and looks a row up by the digest. The digest is not the credential and cannot be turned back into one, so equality on it is not an oracle. A digest of an ENUMERABLE preimage — a six-digit code, a password, a name — is still the value, and stays out of every key.
 
@@ -50,6 +54,6 @@ None of these is a mistake in isolation: they are what a field normally does. Th
 
 - A `Secret` field round-trips byte-for-byte identically to its `Bytes` twin (the layout claim in Decision 1).
 - `Debug` on a row holding a secret contains no plaintext byte of it.
-- `#[ok_index(fields(secret))]` is a compile error (`okm-core/tests/compilefail/`), and a `Secret` key field does not compile because the type has no key codec.
+- `#[ok_index(fields(secret))]` is a compile error (`okm-core/tests/compilefail/`), and so is `#[ok_index(includes(secret))]` — the two halves of the entry, one rule; a `Secret` key field does not compile because the type has no key codec.
 - A 32-byte digest field is indexable at a position that is not last — the token-verification shape of §3 — and the entry key carries the digest, never the token.
 - The lake bridge writes ciphertext for a secret column and null under `#[ok_redact]`, with the column still present.
