@@ -211,3 +211,129 @@ fn a_change_tables_fold_agrees_across_a_checkpoint() {
     .expect("a table of one file");
     assert_eq!(published.commit.version, 0);
 }
+
+// ---------------------------------------------------------------------------
+// A checkpoint carries the removals it collapses
+// ---------------------------------------------------------------------------
+
+/// A fold takes a file out of the TABLE and leaves it in `data/` for readers of a kept version
+/// (ADR-0058); vacuum reclaims it once no kept version can see it. The checkpoint is what makes
+/// the versions behind it unreachable, so it has to carry those removals itself — otherwise the
+/// artifact that lets the old versions go is what forgets the files they removed, and nothing
+/// ever names them again.
+///
+/// (A publisher is not the fixture for this: it deletes the replaced file itself, so there is
+/// nothing left to name. The fold is the writer that leaves the bytes behind on purpose.)
+
+#[test]
+fn a_checkpoint_keeps_the_removals_it_collapses_so_vacuum_can_still_find_them() {
+    let log = tempfile::tempdir().expect("log");
+    let lake_dir = tempfile::tempdir().expect("lake");
+    let cfg = DrainConfig::new(lake_dir.path(), "fold");
+
+    // Two windows of change files, then a fold that condenses them into one current-state file.
+    write(log.path(), 1, 1);
+    let first = drain(log.path(), &cfg).expect("window 1");
+    write(log.path(), 1, 2);
+    drain(log.path(), &cfg).expect("window 2");
+    let table_dir = first.files[0]
+        .parent()
+        .expect("data/")
+        .parent()
+        .expect("the table directory")
+        .to_path_buf();
+    let lake = LocalFs::new(table_dir.parent().expect("the lake root"));
+    let table = table_dir
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .to_string();
+
+    assert_eq!(delta::files_in_order(&lake, &table).unwrap().len(), 2);
+    okm_lake::read::condense(&lake, &table).expect("the fold");
+
+    let live = delta::files_in_order(&lake, &table).unwrap();
+    assert_eq!(live.len(), 1, "the fold leaves one current-state file");
+    let (gone_before, latest) = delta::removed_files(&lake, &table).expect("the log reads");
+    let doomed: Vec<String> = gone_before.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(doomed.len(), 2, "the two change files are out of the table");
+    for path in &doomed {
+        assert!(
+            lake.head(&format!("{table}/{path}"))
+                .expect("head")
+                .is_some(),
+            "{path} is still in the store: a fold leaves the bytes for a kept version"
+        );
+    }
+
+    // Reclaim what the checkpoint makes unnecessary: every version it states and below.
+    delta::write_checkpoint(&lake, &table).expect("checkpoint");
+    for version in 0..=latest {
+        lake.delete(&format!("{table}/_delta_log/{version:020}.json"))
+            .expect("delete an old version");
+    }
+    assert_eq!(delta::checkpoint_at(&lake, &table).unwrap(), Some(latest));
+
+    // From the checkpoint alone, the log still knows what it removed.
+    let (gone, _) = delta::removed_files(&lake, &table).expect("the log reads");
+    let named: Vec<String> = gone.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(
+        named.len(),
+        doomed.len(),
+        "the checkpoint names every removal: {named:?}"
+    );
+
+    // And a vacuum that keeps nothing puts those bytes away.
+    let report = okm_lake::vacuum::vacuum(&lake, &table, 0, None, false).expect("vacuum");
+    assert_eq!(report.deleted, doomed.len(), "{report:?}");
+    for path in &doomed {
+        assert!(
+            lake.head(&format!("{table}/{path}"))
+                .expect("head")
+                .is_none(),
+            "{path} is gone from the store"
+        );
+    }
+    assert_eq!(delta::files_in_order(&lake, &table).unwrap().len(), 1);
+}
+
+/// The tombstones do not accumulate once the files they name are gone: a checkpoint restates a
+/// removal only while there is something to reclaim, so a table that folds forever does not pay
+/// for its whole history in every checkpoint.
+#[test]
+fn a_checkpoint_stops_restating_a_removal_once_its_file_is_gone() {
+    let log = tempfile::tempdir().expect("log");
+    let lake_dir = tempfile::tempdir().expect("lake");
+    let cfg = DrainConfig::new(lake_dir.path(), "swept");
+
+    write(log.path(), 1, 1);
+    let first = drain(log.path(), &cfg).expect("window 1");
+    write(log.path(), 1, 2);
+    drain(log.path(), &cfg).expect("window 2");
+    let table_dir = first.files[0]
+        .parent()
+        .expect("data/")
+        .parent()
+        .expect("the table directory")
+        .to_path_buf();
+    let lake = LocalFs::new(table_dir.parent().expect("the lake root"));
+    let table = table_dir
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .to_string();
+
+    okm_lake::read::condense(&lake, &table).expect("the fold");
+    okm_lake::vacuum::vacuum(&lake, &table, 0, None, false).expect("first vacuum");
+
+    // A fresh checkpoint after the sweep has nothing left to carry.
+    let checkpoint = delta::write_checkpoint(&lake, &table).expect("checkpoint");
+    let body = lake
+        .get(&checkpoint.path)
+        .expect("the checkpoint is in the store");
+    let text = String::from_utf8(body).expect("utf8");
+    assert!(
+        !text.contains("\"remove\""),
+        "every removal in it names a file that is already gone: {text}"
+    );
+}

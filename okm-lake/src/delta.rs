@@ -473,7 +473,15 @@ fn absorb(state: &mut LogState, action: &serde_json::Value, version: Option<u64>
     {
         state.files.remove(p);
         state.order.retain(|kept| kept != p);
-        state.removed.push((p.to_string(), version.unwrap_or(0)));
+        // A checkpoint restates the removals a reader would otherwise have to replay, so the
+        // version that removed the file travels IN the action: the version of the artifact the
+        // action sits in is the checkpoint's, and retention is decided on the removal's.
+        let removed_at = remove
+            .get("removedAtVersion")
+            .and_then(|v| v.as_u64())
+            .or(version)
+            .unwrap_or(0);
+        state.removed.push((p.to_string(), removed_at));
     }
 }
 
@@ -889,6 +897,40 @@ pub fn write_checkpoint(store: &dyn LakeStore, table: &str) -> Result<Checkpoint
                 "size": size,
                 "modificationTime": now_ms(),
                 // A checkpoint restates files a reader already had; it changes no data.
+                "dataChange": false,
+            }
+        }));
+    }
+    // A checkpoint exists to make the versions behind it unreachable, so it has to carry what
+    // those versions said. A `remove` whose file is still in `data/` is the only thing naming a
+    // byte vacuum may reclaim, and forgetting it here leaks that file for good: the versions
+    // that named it are gone, the live set never names it, and no reader would miss it.
+    //
+    // A removal whose file is already gone is NOT restated — there is nothing left to reclaim,
+    // and a table that folds forever must not carry its whole history in every checkpoint. The
+    // newest of two removals of one path wins, because retention is decided on it.
+    let mut tombstones: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+    for (gone, removed_at) in &state.removed {
+        if state.files.contains(gone) {
+            // Removed and added again: the file is live, and it is restated above.
+            continue;
+        }
+        tombstones
+            .entry(gone.as_str())
+            .and_modify(|kept| *kept = (*kept).max(*removed_at))
+            .or_insert(*removed_at);
+    }
+    for (gone, removed_at) in tombstones {
+        if store.head(&crate::store::table_key(table, gone))?.is_none() {
+            continue;
+        }
+        actions.push(serde_json::json!({
+            "remove": {
+                "path": gone,
+                // The version that removed it, restated: a reader of the checkpoint has to be
+                // able to decide retention without the version file that said so.
+                "removedAtVersion": removed_at,
+                "deletionTimestamp": now_ms(),
                 "dataChange": false,
             }
         }));
