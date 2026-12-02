@@ -185,7 +185,11 @@ pub fn replace_files_with(
     let placed = placed(files, keys)?;
     let live = delta::files_in_order(store, table)?;
     for file in &placed {
-        store.put(&table_key(table, &file.relative), file.bytes)?;
+        // Never by overwriting: two publishers that pick the same name (a fixed
+        // `current.parquet`, two writers of one table) would otherwise land the second one's
+        // bytes under the first one's version, leaving its size, its manifest and any
+        // checkpoint naming a file nobody wrote.
+        crate::store::put_immutable(store, &table_key(table, &file.relative), file.bytes)?;
         // The manifest goes down BEFORE the commit that names the file: a reader that sees the
         // version must find the description of what it points at, and `status` must never
         // report "unknown" for a file this writer just measured.
@@ -474,5 +478,56 @@ mod tests {
         assert_eq!(again.version, 6);
         assert_eq!(again.files, 1, "a publisher keeps one current-state file");
         assert_eq!(delta::checkpoint_at(&lake, "log").unwrap(), Some(6));
+    }
+
+    #[test]
+    fn a_version_never_rewrites_bytes_at_a_name_it_already_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let lake = LocalFs::new(dir.path());
+        let keys = vec!["id".to_string()];
+
+        let first = replace_table(&lake, "log", "current.parquet", &parquet(3), &keys).unwrap();
+        assert_eq!(first.commit.version, 0);
+
+        // A second publisher that picks the same name (a fixed `current.parquet` is the obvious
+        // one) would otherwise land its bytes under version 0's record: the size in the log and
+        // the rows in the manifest would describe a file nobody wrote.
+        let refused = replace_table(&lake, "log", "current.parquet", &parquet(5), &keys)
+            .expect_err("different bytes at a named path");
+        assert!(refused.contains("immutable"), "{refused}");
+
+        // Nothing moved: one live file, its bytes are version 0's, and no version was added.
+        assert_eq!(
+            delta::files_in_order(&lake, "log").unwrap(),
+            vec!["data/current.parquet".to_string()]
+        );
+        assert_eq!(
+            lake.get("log/data/current.parquet").unwrap(),
+            parquet(3),
+            "the refused publish leaves the file alone"
+        );
+        assert_eq!(
+            delta::next_version(&lake, "log").unwrap(),
+            1,
+            "no version was added"
+        );
+    }
+
+    #[test]
+    fn the_same_bytes_at_the_same_name_are_a_retry_not_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let lake = LocalFs::new(dir.path());
+        let keys = vec!["id".to_string()];
+
+        replace_table(&lake, "log", "current.parquet", &parquet(3), &keys).unwrap();
+        let again = replace_table(&lake, "log", "current.parquet", &parquet(3), &keys)
+            .expect("the same bytes are the same file");
+        assert_eq!(again.commit.version, 1);
+        assert_eq!(
+            delta::files_in_order(&lake, "log").unwrap(),
+            vec!["data/current.parquet".to_string()],
+            "one live file, still the one the first version named"
+        );
+        assert_eq!(lake.get("log/data/current.parquet").unwrap(), parquet(3));
     }
 }

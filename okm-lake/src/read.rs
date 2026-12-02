@@ -865,7 +865,11 @@ pub fn condense_on(store: &dyn LakeStore, table: &str, max_rows: usize) -> Resul
             // The bytes are the file: a store has no `stat`, and the writer just made them.
             let bytes = crate::snapshot::parquet_io::batch_bytes(chunk)
                 .map_err(|e| ReadError::new(format!("{relative}: {e}")))?;
-            store.put(&table_key(table, &relative), &bytes)?;
+            // A fold's name carries its version, so this is a fresh path every time; the guard
+            // is here for the case that is not: a version number handed out twice would put
+            // one fold's bytes where another version's record already points.
+            crate::store::put_immutable(store, &table_key(table, &relative), &bytes)
+                .map_err(ReadError::new)?;
 
             // A folded file gets a manifest too: it carries the segments the files it
             // replaced described, so provenance survives a fold and `status` can still

@@ -477,7 +477,11 @@ fn drain_one(
             let name = format!("{}-{first}-{last}{suffix}.parquet", win.table);
             let relative = format!("{dir}/{name}");
             let bytes = crate::snapshot::parquet_io::batch_bytes(rows)?;
-            store.put(&table_key(&win.table, &relative), &bytes)?;
+            // The same window read twice writes the same name and the same bytes, so a retry
+            // is free; different bytes under a name a version already names is the one thing
+            // this writer will not do silently — the version's size and the manifest's rows
+            // were computed from the bytes the previous attempt held.
+            crate::store::put_immutable(store, &table_key(&win.table, &relative), &bytes)?;
 
             // The manifest lands with the file: a sink records provenance from it without
             // opening the Parquet, and an operator answers "did window N land".

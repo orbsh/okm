@@ -502,6 +502,28 @@ pub fn table_key(table: &str, relative: &str) -> String {
     )
 }
 
+/// Write a data key the way a version needs it written: never by changing bytes already there.
+///
+/// A data file is immutable once a version names it. That version records the file's size, the
+/// manifest beside it records rows and key bounds, and a checkpoint states the version — so a
+/// second writer that lands different bytes at the same path leaves all three describing a file
+/// nobody wrote, and it does so silently, because every one of those numbers was computed from
+/// the bytes the writer was holding. Refusing is the only answer that keeps them true.
+///
+/// The same bytes at the same path are a retry, not a rewrite: the publish is idempotent and
+/// nothing is written.
+pub fn put_immutable(store: &dyn LakeStore, key: &str, bytes: &[u8]) -> Result<(), String> {
+    match store.head(key)? {
+        None => store.put(key, bytes),
+        Some(entry) if entry.size == bytes.len() as u64 && store.get(key)? == bytes => Ok(()),
+        Some(_) => Err(format!(
+            "{key}: a data file is immutable — this path already holds other bytes, and the \
+             version, manifest and checkpoint that name it would go on describing a file nobody \
+             wrote; give this version's file a name of its own"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
