@@ -339,6 +339,10 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     /// application created for it, so a partial import becomes possible without a
     /// second declaration per destination. The tables are otherwise identical, so
     /// a reader that opens `ns` sees exactly the rows the source table held.
+    ///
+    /// The caller is OUTSIDE this tree (krystallizer's export path), which is why the pair stays
+    /// although no test in this repository constructs one: an unused-in-repo public constructor is
+    /// not an unused one.
     pub fn with_ns(store: S, ns: u16) -> Self {
         Self {
             store,
@@ -357,7 +361,8 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     }
 
     /// The same handle rooted at another ns, over the same engine — the
-    /// restore's mapping (ADR-0062) without naming the key and row types again.
+    /// restore's mapping (ADR-0062) without naming the key and row types again. Its consumer is
+    /// `krystallizer`, outside this tree, so it has no in-repo caller by design.
     pub fn rebased(&self, ns: u16) -> Self
     where
         S: Clone,

@@ -111,7 +111,6 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 ## Open
 
-- [ ] `Collection::with_ns` has no caller in the tree — decide whether the restore path is meant to use it, it narrows to `pub(crate)`, or it goes — ADR-0062
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
 

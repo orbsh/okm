@@ -837,7 +837,8 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         Ok(self.store.get(&self.out_key(row))?.is_some())
     }
 
-    /// The same graph rooted at another ns, over the same engine (ADR-0062).
+    /// The same graph rooted at another ns, over the same engine (ADR-0062). Part of the same
+    /// mapping pair as `Collection::rebased`, whose consumers live outside this tree.
     pub fn rebased(&self, ns: u16) -> Self
     where
         S: Clone,
