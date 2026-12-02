@@ -522,13 +522,15 @@ fn every_slot_is_classified_and_only_the_truth_half_is_carried() {
     // and its edge members (0x0D), which are assertions the edge rows cannot
     // reproduce (ADR-0066) — and the graph's own assertions (ADR-0067/0068):
     // the edge row (0x06, which IS the payload), the handle registry's forward
-    // face (0x10) and a cluster's node members (0x12). Everything else in
-    // 0x00–0x1F is derived — the graph's traversal mirrors (0x07–0x09), the
-    // cluster's child index (0x0E) and edge → cluster index (0x0F), the handle
-    // reverse face (0x11) and node → cluster index (0x13), the vector snapshot
-    // (0x1E) and the table meta row (0x1F).
+    // face (0x10), a cluster's node members (0x12) and each kind's cluster-id
+    // high water (0x14 — after a delete no row states where the numbering stood,
+    // so it is not derived). Everything else in 0x00–0x1F is derived — the
+    // graph's traversal mirrors (0x07–0x09), the cluster's child index (0x0E) and
+    // edge → cluster index (0x0F), the handle reverse face (0x11) and node →
+    // cluster index (0x13), the vector snapshot (0x1E) and the table meta row
+    // (0x1F).
     let fixed_truth = [
-        0x00u16, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0A, 0x0B, 0x0C, 0x0D, 0x10, 0x12,
+        0x00u16, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0A, 0x0B, 0x0C, 0x0D, 0x10, 0x12, 0x14,
     ];
     for slot in 0u16..=0x1F {
         let want = if fixed_truth.contains(&slot) {

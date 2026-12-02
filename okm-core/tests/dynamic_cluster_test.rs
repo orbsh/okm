@@ -19,6 +19,9 @@
 //! 7. A traversal is lazy: `find` reads a few entries of a 50-entry face, the
 //!    predicate pushdown reads the predicate's own entries, and the stream is
 //!    `Seekable`, so `okm-query`'s `intersect_seek` applies unchanged.
+//! 8. Allocation reads ONE point per kind: a high water at the row prefix with a
+//!    zero-length suffix, written in the same batch as the ids it hands out, and
+//!    never a reissue when the cursor is missing.
 
 #![allow(
     clippy::unwrap_used,
@@ -781,6 +784,105 @@ fn the_derived_faces_rebuild_to_the_write_paths_bytes() {
                 .expect("members"),
             ids,
             "{engine}: the authority was never touched"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Allocation: one point read at the kind's high water
+// ---------------------------------------------------------------------------
+
+/// The high water's key: `[ns][0x14][kind]` — a face of its own, so no lister of
+/// the cluster rows has to bound its key length.
+fn high_water_key(kind: Kind) -> Vec<u8> {
+    let mut k = Vec::with_capacity(3 + 1 + 2);
+    k.extend_from_slice(&ns_bytes());
+    k.push(0x14);
+    k.extend_from_slice(&kind.0.to_be_bytes());
+    k
+}
+
+#[test]
+fn allocation_advances_one_high_water_per_kind() {
+    for (engine, store) in TestStore::matrix() {
+        let mut g = graph(&store);
+        let mut fragment = DynFragment::new([]);
+        fragment.cluster(Cluster::edges("community", Dict::new()));
+        fragment.cluster(Cluster::edges("community", Dict::new()));
+        let report = g
+            .incorporate(fragment)
+            .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
+        assert_eq!(
+            report.edge_sets.iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![1, 2],
+            "{engine}: ids in declaration order, from 1"
+        );
+
+        // The cursor states the NEXT free id, and it rode the same batch as the
+        // rows: a commit that never landed could not leave it pointing past
+        // nothing.
+        let kind = kid(&store, "community");
+        let cursor = store
+            .get(&high_water_key(kind))
+            .expect("read")
+            .unwrap_or_else(|| panic!("{engine}: the high water is written"));
+        assert_eq!(
+            cursor,
+            3u64.to_be_bytes().to_vec(),
+            "{engine}: the high water is the id after the last one handed out"
+        );
+
+        // The next batch continues at 3 — one point read, not a walk of the rows.
+        let mut fragment = DynFragment::new([]);
+        fragment.cluster(Cluster::edges("community", Dict::new()));
+        let report = g
+            .incorporate(fragment)
+            .unwrap_or_else(|e| panic!("{engine}: second commit: {e}"));
+        assert_eq!(report.edge_sets[0].id, 3, "{engine}: continues above");
+
+        // And the cursor is not a row: the listing answers the live clusters only.
+        assert_eq!(
+            g.all_clusters().expect("clusters").len(),
+            3,
+            "{engine}: a zero-length suffix is not a cluster"
+        );
+    }
+}
+
+/// A store written before cursors existed has rows and no high water: the fallback
+/// scans what is there, and the next id is above every live one — never a reissue.
+#[test]
+fn a_store_without_a_high_water_allocates_above_its_rows() {
+    for (engine, store) in TestStore::matrix() {
+        let mut g = graph(&store);
+        let mut fragment = DynFragment::new([]);
+        fragment.cluster(Cluster::edges("community", Dict::new()));
+        fragment.cluster(Cluster::edges("community", Dict::new()));
+        g.incorporate(fragment)
+            .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
+
+        let kind = kid(&store, "community");
+        store
+            .del(&high_water_key(kind))
+            .expect("delete the cursor");
+
+        let mut fragment = DynFragment::new([]);
+        fragment.cluster(Cluster::edges("community", Dict::new()));
+        let report = g
+            .incorporate(fragment)
+            .unwrap_or_else(|e| panic!("{engine}: commit without a cursor: {e}"));
+        assert_eq!(
+            report.edge_sets[0].id, 3,
+            "{engine}: the rows say where allocation stands"
+        );
+        let cursor = store
+            .get(&high_water_key(kind))
+            .expect("read")
+            .unwrap_or_else(|| panic!("{engine}: the cursor is restated"));
+        assert_eq!(
+            cursor,
+            4u64.to_be_bytes().to_vec(),
+            "{engine}: the next allocation is above the repaired high water"
         );
     }
 }

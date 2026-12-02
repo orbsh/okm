@@ -158,8 +158,8 @@ use crate::model::obj_vocab::{CLUSTER_KIND, FIELD_VOCAB, Faces, Names, Vocabular
 /// (0x0A/0x0B) are numbered in [`crate::model::layout`] — the band table lives
 /// there, once.
 pub use crate::model::layout::{
-    CHILD_INDEX_SLOT, CLUSTER_SLOT, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT, NODE_CLUSTER_SLOT,
-    NODE_MEMBER_SLOT,
+    CHILD_INDEX_SLOT, CLUSTER_CURSOR_SLOT, CLUSTER_SLOT, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT,
+    NODE_CLUSTER_SLOT, NODE_MEMBER_SLOT,
 };
 
 /// Payload name carrying the number of member EDGES, maintained by the write
@@ -774,15 +774,32 @@ fn read_cluster<S: VirtualStorage + ?Sized>(
     Ok(state)
 }
 
-/// The next cluster id no row holds, for one kind: the highest `cluster_id` under
-/// `[ns][0x0A][kind]` plus one. Ids start at **1**: `0` is the head's reserved
-/// "no parent" value (ADR-0066 §4), so a cluster that could never be a parent
-/// would be the one thing the numbering must not hand out.
+/// The allocation HIGH WATER for one kind: `[ns][0x14][kind]` → the next free id.
+/// A face of its own, so no lister of the cluster rows has to bound its key
+/// length; the dynamic twin is [`crate::model::dynamic_cluster`]'s `cursor_key`,
+/// and both write it.
+fn cursor_key(ns: &[u8; 2], kind: Kind) -> Vec<u8> {
+    let mut key = face_prefix(ns, CLUSTER_CURSOR_SLOT);
+    key.extend_from_slice(&kind.0.to_be_bytes());
+    key
+}
+
+/// The next cluster id no row holds, for one kind — ONE point read at the high
+/// water, and a scan of the rows only when the cursor is missing or unreadable.
+///
+/// Ids start at **1**: `0` is the head's reserved "no parent" value (ADR-0066
+/// §4), so a cluster that could never be a parent would be the one thing the
+/// numbering must not hand out. The scan is what a store written before cursors
+/// existed answers, so it keeps allocating above its rows instead of reissuing
+/// them.
 fn next_free_cluster<S: VirtualStorage + ?Sized>(
     store: &S,
     ns: &[u8; 2],
     kind: Kind,
 ) -> Result<u64> {
+    if let Some(next) = store.get(&cursor_key(ns, kind))?.and_then(|raw| be_u64(&raw)) {
+        return Ok(next.max(1));
+    }
     let mut next = 1u64;
     // Keys only: each value here is a cluster payload, and this walk reads one u64.
     for suffix in store.scan_suffix(&clusters_prefix(ns, kind))? {
@@ -2393,6 +2410,13 @@ impl<G: GraphEncode + Default> Fragment<G> {
                     }
                 }
             }
+        }
+
+        // The high water rides the SAME batch as the rows it hands out: an
+        // allocation that never lands cannot leave a cursor pointing past
+        // nothing, and a kind this batch did not move keeps the value it had.
+        for (kind, next) in &next_id {
+            batch.put(cursor_key(&ns, Kind(*kind)), next.to_be_bytes().to_vec());
         }
 
         // ---- 4. The plan: one record per cluster this batch touches ----

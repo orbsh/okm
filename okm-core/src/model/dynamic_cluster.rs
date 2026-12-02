@@ -56,7 +56,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::cluster::{
-    CHILD_INDEX_SLOT, CLUSTER_SLOT, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT, NODE_CLUSTER_SLOT,
+    CHILD_INDEX_SLOT, CLUSTER_CURSOR_SLOT, CLUSTER_SLOT, EDGE_CLUSTER_SLOT, EDGE_MEMBER_SLOT,
+    NODE_CLUSTER_SLOT,
     NODE_MEMBER_SLOT, child_key, children_prefix, cluster_key, cluster_value, clusters_prefix,
     edge_cluster_key, edge_clusters_prefix, edge_member_key, members_prefix, node_cluster_key,
     node_clusters_prefix, node_member_key, node_members_prefix,
@@ -401,15 +402,40 @@ fn read_cluster<S: VirtualStorage + ?Sized>(
     Ok(state)
 }
 
-/// The next cluster id no row holds, for one kind: the highest `cluster_id` under
-/// `[ns][0x0A][kind]` plus one. Ids start at **1**: `0` is the head's reserved
-/// "no parent" value, so a cluster that could never be a parent would be the
-/// one thing the numbering must not hand out.
+/// The allocation HIGH WATER for one kind: `[ns][0x14][kind]` → the next free id.
+///
+/// A face of its own (see [`CLUSTER_CURSOR_SLOT`]) so no lister of the cluster
+/// rows has to bound its key length, and ONE point read per kind instead of a
+/// scan of every row that kind ever wrote.
+fn cursor_key(ns: &[u8; 2], kind: Kind) -> Vec<u8> {
+    let mut key = face_prefix(ns, CLUSTER_CURSOR_SLOT);
+    key.extend_from_slice(&kind.0.to_be_bytes());
+    key
+}
+
+/// The next cluster id no row holds, for one kind — ONE point read at the high
+/// water, and a scan of the rows only when the cursor is missing or unreadable.
+///
+/// Ids start at **1**: `0` is the head's reserved "no parent" value, so a cluster
+/// that could never be a parent would be the one thing the numbering must not
+/// hand out.
+///
+/// The scan is what a store written before cursors existed answers, and what a
+/// cursor deleted out from under the face answers. It is never reached once the
+/// cursor is written, and it never returns an id a row already holds — so an old
+/// store keeps allocating above its rows instead of reissuing them.
 fn next_free_cluster<S: VirtualStorage + ?Sized>(
     store: &S,
     ns: &[u8; 2],
     kind: Kind,
 ) -> Result<u64, String> {
+    let next = store
+        .get(&cursor_key(ns, kind))
+        .map_err(|e| e.to_string())?
+        .and_then(|raw| be_u64(&raw));
+    if let Some(next) = next {
+        return Ok(next.max(1));
+    }
     let mut next = 1u64;
     // Keys only: each value here is a cluster payload, and this walk reads one u64.
     for suffix in store
@@ -1257,6 +1283,13 @@ impl DynFragment {
                     }
                 }
             }
+        }
+
+        // The high water rides the SAME batch as the rows it hands out: an
+        // allocation that never lands cannot leave a cursor pointing past
+        // nothing, and a kind this batch did not move keeps the value it had.
+        for (kind, next) in &next_id {
+            batch.put(cursor_key(&ns, Kind(*kind)), next.to_be_bytes().to_vec());
         }
 
         // ---- 3. The plan: one record per cluster this batch touches ----

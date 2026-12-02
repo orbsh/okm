@@ -132,6 +132,16 @@ pub const NODE_MEMBER_SLOT: Slot = 0x12;
 /// The derived NODE → CLUSTER index `[handle][kind][cluster_id]`.
 pub const NODE_CLUSTER_SLOT: Slot = 0x13;
 
+/// A kind's cluster-id allocation high water: `[kind]` → the next free id (u64 BE).
+///
+/// A face of its own rather than a zero-length entry under the cluster rows: the
+/// cluster row's face is scanned by every lister, and a cursor sharing it would
+/// make each of them bound its key length to avoid reading the number as a row
+/// (ADR-0066 §4 is exactly why that face has no such test). The value is not
+/// derivable from the rows — a deleted cluster's id must never be handed out
+/// again — so the changelog classifies it Truth.
+pub const CLUSTER_CURSOR_SLOT: Slot = 0x14;
+
 /// The Extension face: each subkind owns its own contract (ADR-0030).
 pub const EXTENSION_SLOT: Slot = 0x1E;
 /// The table's META entry — name → bytes (ADR-0043).

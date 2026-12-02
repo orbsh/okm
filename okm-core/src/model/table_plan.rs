@@ -65,7 +65,7 @@ impl TablePlan {
     /// construction rather than by discipline.
     pub const fn of(header: &'static [u8], slots: SlotMap) -> Self {
         let mut sides = [0u64; BITMAP_SLOTS / 64];
-        let named: [Slot; 13] = [
+        let named: [Slot; 14] = [
             slots.primary,
             slots.dynamic,
             slots.field_vocab_id,
@@ -79,6 +79,10 @@ impl TablePlan {
             crate::model::layout::EDGE_OUT_SLOT,
             crate::model::layout::HANDLE_NODE_SLOT,
             crate::model::layout::NODE_MEMBER_SLOT,
+            // The per-kind cluster-id high water: Truth, because a deleted
+            // cluster's id must never be reissued and no row states it after the
+            // delete (ADR-0066 §4).
+            crate::model::layout::CLUSTER_CURSOR_SLOT,
         ];
         let mut i = 0;
         while i < named.len() {

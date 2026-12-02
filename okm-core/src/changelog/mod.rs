@@ -117,7 +117,12 @@ pub fn side_of(slots: &SlotMap, slot: u16) -> Side {
     // of the edge rows produces it (two sets over the same edges are different
     // sets). The child index is the derived half, so it stays off the log: it
     // rebuilds from `parent_id` in the cluster rows.
-    if slot == crate::model::layout::CLUSTER_SLOT || slot == crate::model::layout::EDGE_MEMBER_SLOT
+    if slot == crate::model::layout::CLUSTER_SLOT
+        || slot == crate::model::layout::EDGE_MEMBER_SLOT
+        // The allocation high water (0x14) is Truth, not derived: a deleted
+        // cluster's id must never be handed out again, and after the delete no
+        // row states where the numbering stood.
+        || slot == crate::model::layout::CLUSTER_CURSOR_SLOT
     {
         return Side::Truth;
     }
