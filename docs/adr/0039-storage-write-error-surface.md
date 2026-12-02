@@ -100,16 +100,15 @@ refused write is a store saying no, and the writer is the party that must hear i
   has to be a compile-time no-op for everyone downstream. Matching `Error` from
   another crate costs one `_ =>` arm, which is the price of being able to answer
   a new failure at all.
-- **The read arms answer too**: the slatedb driver's `Get`, `ScanRange`,
-  `ScanSuffix` and `ScanStream` answer `Result<_, String>` over the channel
-  (`SlatedbSync::request` returns `crate::error::Result`, and a scan that cannot
-  open hands back an iterator whose ONE item is the error), and redb's
-  `scan_range_iter` reports a failed `begin_read`/`range` the same way — the item
-  carries the fault, per ADR-0038, because a streaming constructor cannot answer
-  for it. What remains in the engine layer is construction and invariants only:
-  `SlatedbSync::open_mem`'s runtime/thread spawn (a path that runs once), `nest`'s
-  executor invariants (exec_rx lock, serve twice, engine lock, begin present),
-  and the test engines' open helpers — all registered in ADR-0040.
+- **The read arms answer too**: the slatedb driver's `Get`, `ScanRange`, `ScanSuffix`,
+  `ScanOpen`, `ScanNext` and `ScanClose` answer over the channel (`SlatedbSync::request`
+  returns `crate::error::Result`, and `ScanNext` carries the fault on the item, per
+  ADR-0038, because a scan that has already been opened cannot answer for a read that fails
+  later), and redb's `scan_range_iter` reports a failed `begin_read`/`range` the same way —
+  the item carries the fault. What remains in the engine layer is construction and
+  invariants only: `SlatedbSync::open_mem`'s runtime/thread spawn (a path that runs once),
+  `nest`'s executor invariants (exec_rx lock, serve twice, engine lock, begin present), and
+  the test engines' open helpers — all registered in ADR-0040.
 - **A refused write comes back as `Err`, and tests lock it**:
   `write_refusal_test::a_refused_write_comes_back_as_the_engines_text` drives a
   store that refuses through `Collection::put` and asserts the engine's own text,
