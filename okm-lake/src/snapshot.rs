@@ -688,8 +688,10 @@ pub mod parquet_io {
     /// The endpoints arrive as `(table name, raw key)` pairs — one edge table spans
     /// node collections, so the key cannot be decoded without the declaration of
     /// the collection it belongs to; `ns_of` turns a name into that collection's
-    /// `[ns 2B]` header. An unknown name is a REFUSAL naming the row, never a
-    /// guessed ns. The edge id rides the first key column, so a restore keeps the
+    /// ADDRESS (`[ns 2B]` with the layout generation's bit — the range its rows
+    /// live in, ADR-0075 §2), never its identity, because a node reference is
+    /// where rows are and an identity names a range nothing was written to. An
+    /// unknown name is a REFUSAL naming the row, never a guessed ns. The edge id rides the first key column, so a restore keeps the
     /// ids the backup carries instead of renumbering (§5's rule for watermarks,
     /// applied to the edge sequence).
     /// The restore half of the edge table: write it back through the graph's own

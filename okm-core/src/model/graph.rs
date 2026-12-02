@@ -202,6 +202,43 @@ impl Members {
             .map(|(_, width)| *width)
     }
 
+    /// The row-level half of ADR-0075 §2: a node reference names WHERE ROWS LIVE.
+    ///
+    /// [`key_len`](Self::key_len) masks on purpose — "is this table mine" is a question about a
+    /// table, and its answer must not move when the layout bumps. A registry row is not a table
+    /// question: it lives inside one generation's range, so the reference that names it has to
+    /// be that generation's ADDRESS. A caller holding the identity has named a range nobody
+    /// wrote to, and a walk that answers "no edges" for it reports a mistake as an absence.
+    ///
+    /// A namespace that is not a member at all is left alone: this set has no opinion about
+    /// where another table's rows are, and the registry is what answers for those.
+    pub fn check_address(&self, node: &NodeRef) -> crate::error::Result<()> {
+        let ns = node.ns_id();
+        if self.key_len(ns).is_none() {
+            return Ok(());
+        }
+        if self.0.iter().any(|(address, _)| *address == ns) {
+            return Ok(());
+        }
+        let declared = self
+            .0
+            .iter()
+            .find(|(address, _)| {
+                (*address & crate::model::document::IDENTITY_MASK)
+                    == (ns & crate::model::document::IDENTITY_MASK)
+            })
+            .map(|(address, _)| *address);
+        Err(crate::error::Error::NodeAddress {
+            what: match declared {
+                Some(address) => format!(
+                    "ns 0x{ns:04X} is a member table's identity; its rows are at 0x{address:04X} \
+                     (the layout generation's bit is part of the address — ADR-0075 §2)"
+                ),
+                None => format!("ns 0x{ns:04X} is not one of this graph's member addresses"),
+            },
+        })
+    }
+
     /// Is `ns` a member of this graph?
     pub fn contains(&self, ns: u16) -> bool {
         self.key_len(ns).is_some()
@@ -860,6 +897,9 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         node: &NodeRef,
         cache: &mut HandleCache,
     ) -> crate::error::Result<Handle> {
+        // A node reference names a range; a write under an identity would create the row in a
+        // range no table lives in, and the walk back would never find it (ADR-0075 §2).
+        self.members.check_address(node)?;
         if let Some(handle) = cache.get(node) {
             return Ok(handle);
         }
@@ -873,6 +913,8 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     /// when either endpoint never appeared in an edge, because then no row can
     /// name it.
     pub(crate) fn row_of(&self, key: &EdgeKey) -> crate::error::Result<Option<HandleKey>> {
+        self.members.check_address(&key.src)?;
+        self.members.check_address(&key.dst)?;
         let registry = self.handles();
         let (Some(src), Some(dst)) = (registry.handle_of(&key.src)?, registry.handle_of(&key.dst)?)
         else {
@@ -1398,6 +1440,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     /// Out-edges of one node (0x06). A 0x06 entry's suffix is the rest of the
     /// row: the predicate and the far endpoint's handle.
     pub fn out_edges(&self, src: &NodeRef) -> crate::error::Result<Vec<EdgeKey>> {
+        self.members.check_address(src)?;
         let Some(near) = self.handles().handle_of(src)? else {
             // A node the graph never saw as an endpoint has no out face.
             return Ok(Vec::new());
@@ -1413,6 +1456,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
 
     /// In-edges of one node (0x07). The face states `[predicate][src_h]`.
     pub fn in_edges(&self, dst: &NodeRef) -> crate::error::Result<Vec<EdgeKey>> {
+        self.members.check_address(dst)?;
         let Some(near) = self.handles().handle_of(dst)? else {
             return Ok(Vec::new());
         };
@@ -1893,7 +1937,13 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     /// not read as "no more neighbours" (the rule
     /// [`SeekScan::error`](crate::model::document::SeekScan::error) states).
     pub fn out(&self, node: &NodeRef) -> EdgeStream<'_, S> {
-        EdgeStream::new(&self.store, self.ns, Direction::Out, node.clone())
+        EdgeStream::new(
+            &self.store,
+            self.ns,
+            Direction::Out,
+            node.clone(),
+            Some(&self.members),
+        )
     }
 
     /// The in-edges of one node as the same [`EdgeStream`] over face 0x07 —
@@ -1904,7 +1954,13 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     /// already materialized. No second index is involved, so "who points at this"
     /// costs exactly what "what does this point at" does.
     pub fn inn(&self, node: &NodeRef) -> EdgeStream<'_, S> {
-        EdgeStream::new(&self.store, self.ns, Direction::In, node.clone())
+        EdgeStream::new(
+            &self.store,
+            self.ns,
+            Direction::In,
+            node.clone(),
+            Some(&self.members),
+        )
     }
 
     /// One hop out of `node` — the chainable spelling of [`out`](Self::out).
@@ -2077,7 +2133,13 @@ impl<'a, S: VirtualStorage> EdgeStream<'a, S> {
     /// `pub(crate)` because the cluster layer's node form flattens the very same
     /// streams ([`crate::model::cluster::ClusterStream`]) rather than opening the
     /// faces a second time.
-    pub(crate) fn new(store: &'a S, ns: [u8; 2], dir: Direction, node: NodeRef) -> Self {
+    pub(crate) fn new(
+        store: &'a S,
+        ns: [u8; 2],
+        dir: Direction,
+        node: NodeRef,
+        members: Option<&'a Members>,
+    ) -> Self {
         let mut stream = Self {
             store,
             ns,
@@ -2090,6 +2152,15 @@ impl<'a, S: VirtualStorage> EdgeStream<'a, S> {
             cur: None,
             err: None,
         };
+        // The rule the write and the eager read hold, at the open: a reference that names a
+        // member table by its IDENTITY has no range to walk (ADR-0075 §2), and that is a fault
+        // rather than an empty answer — `error()` is how a stream says which one happened.
+        if let Some(members) = members
+            && let Err(e) = members.check_address(&stream.node)
+        {
+            stream.err = Some(e);
+            return stream;
+        }
         // ONE resolution per walk, here at the open: the face is keyed by the
         // node's handle, and a node the graph never saw has no face at all
         // (an empty walk, not a fault — nothing names it).

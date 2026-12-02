@@ -90,12 +90,14 @@ pub struct LogRow {
     seq: u64,
 }
 
+/// A node reference is where the rows live: the declaration's own header, generation bit
+/// included (ADR-0075 §2) — the identity `#[ok_ns(10)]` names would be a range nobody wrote to.
 fn user(id: u64) -> NodeRef {
-    NodeRef::new(&10u16.to_be_bytes(), &id.to_be_bytes())
+    NodeRef::new(User::NS_PREFIX, &id.to_be_bytes())
 }
 
 fn org(id: u64) -> NodeRef {
-    NodeRef::new(&11u16.to_be_bytes(), &id.to_be_bytes())
+    NodeRef::new(Org::NS_PREFIX, &id.to_be_bytes())
 }
 
 fn head(src: NodeRef, dst: NodeRef, predicate: &str) -> EdgeHead {
@@ -107,7 +109,9 @@ fn head(src: NodeRef, dst: NodeRef, predicate: &str) -> EdgeHead {
 }
 
 fn name_of(ns: u16) -> Option<String> {
-    match ns {
+    // A name is a TABLE, so the question masks: an address carries the layout generation's bit
+    // and a name does not care which generation asked (ADR-0075 §2).
+    match ns & okm_core::model::document::IDENTITY_MASK {
         10 => Some("users".into()),
         11 => Some("orgs".into()),
         _ => None,
@@ -115,11 +119,15 @@ fn name_of(ns: u16) -> Option<String> {
 }
 
 fn ns_of(name: &str) -> Option<u16> {
-    match name {
-        "users" => Some(10),
-        "orgs" => Some(11),
-        _ => None,
-    }
+    // An endpoint's ns is where its rows live, so this answers the ADDRESS — the declaration's
+    // own header bytes, generation bit included. Answering the identity here would build node
+    // references into a range nothing was written to.
+    let header = match name {
+        "users" => User::NS_PREFIX,
+        "orgs" => Org::NS_PREFIX,
+        _ => return None,
+    };
+    Some(u16::from_be_bytes([header[0], header[1]]))
 }
 
 #[test]

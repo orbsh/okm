@@ -27,12 +27,18 @@ fn node(ns: u16, key: u64) -> NodeRef {
     NodeRef::new(&ns.to_be_bytes(), &key.to_be_bytes())
 }
 
+/// The member tables' ADDRESSES, not their identities: `#[ok_ns(0x10)]` declares the table, and
+/// the rows live one generation bit higher (ADR-0075 §2). A reference that carries the identity
+/// names a range nothing was written to, which the typed graph refuses.
+const PERSON: u16 = 0x8010;
+const ORG: u16 = 0x8011;
+
 fn person(id: u64) -> NodeRef {
-    node(0x10, id)
+    node(PERSON, id)
 }
 
 fn org(id: u64) -> NodeRef {
-    node(0x11, id)
+    node(ORG, id)
 }
 
 fn attrs(since: u16) -> Dict {

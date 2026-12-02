@@ -43,6 +43,14 @@ pub enum Error {
     /// document-shaped reading of it. Refused before anything is written.
     #[error("a whole-document write takes an object; the payload is {got}")]
     NotADocument { got: &'static str },
+    /// A node reference names a member table by its IDENTITY where rows live at its ADDRESS
+    /// (ADR-0075 §2): the layout generation's bit is missing, so there is no range under it to
+    /// read or write.
+    ///
+    /// This is a refusal, not an absence. Answering "no edges" for it is what the graph used
+    /// to do, and that answer is indistinguishable from a node that genuinely has none.
+    #[error("node reference: {what}")]
+    NodeAddress { what: String },
     /// Right kind, unrepresentable value — a number too wide for the declared
     /// field, a byte string of the wrong length. Truncating it would invent
     /// data just as surely as defaulting it.
