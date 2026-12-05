@@ -204,11 +204,11 @@ table with that primary key, OKM a primary entry with that key — so a hop cost
 what a hop costs, not a row assembly. Both deduplicate `(node, depth)`, i.e. the
 arms answer one reachability question, asserted before timing.
 
-| hops | okm (fjall) | sqlite | ns per edge read |
+| hops | okm, a scan per source | okm, one pass when the frontier is dense | sqlite |
 |---|---|---|---|
-| 1 | **9.82 ms** | 14.17 ms | 982 vs 1 417 |
-| 2 | **128.8 ms** | 158.0 ms | 1 171 vs 1 436 |
-| 4 | 2.161 s | **1.867 s** | 1 024 vs 885 |
+| 1 | 9.82 ms | 9.42 ms | 14.17 ms |
+| 2 | **120.5 ms** | 120.9 ms | 158.0 ms |
+| 4 | 2.177 s | **1.223 s** | 1.774 s |
 
 - **The order flips at depth, and each side flips for its own reason.** OKM wins
   one and two hops by 1.4x and 1.2x; SQLite wins four by 1.16x. OKM's cost is
@@ -220,11 +220,17 @@ arms answer one reachability question, asserted before timing.
   so the more edges a hop reads, the better SQLite looks. Deep traversal is the
   one place in this document where the row store wins, and it wins on arithmetic
   rather than on structure.
-- **What that says to do.** The lever for a deep walk is not a faster point read,
-  it is one scan instead of N: a frontier is a sorted set of sources, so N
-  adjacent ones are one range. OKM cannot express that today — every source is
-  its own `scan_keys` — and SQLite cannot either, which is why the fix belongs
-  on the OKM side as a multi-source hop (open for it in PLAN.md).
+- **The lever is a planning decision, and the caller can make it today.** The
+  third column is the same graph walked by code that asks how dense its frontier
+  is: below a quarter of the node space it scans each source, above it reads the
+  whole edge table once and filters. One and two hops take the first path and
+  measure the same as the second column (9.42 vs 9.82, 120.9 vs 120.5 — identical
+  code, so that is the control). Four hops take the second: **1.223 s, 1.45x
+  faster than SQLite and 44 % faster than a scan per source.** So the deep-hop
+  verdict was never structural — it was 10 µs of per-source setup multiplied by a
+  frontier that had covered most of the graph. What OKM cannot express is the
+  middle of that range: a set of adjacent sources as one range, which would beat
+  both paths when the frontier is neither sparse nor saturated (PLAN.md).
 - **What this does not say.** One machine, one thread, warm cache, and the SQLite
   graph ride a 13.9 MiB file with its WAL drained. Out-degree 10 and scattered
   successors: a graph whose neighbours are contiguous in key order would favour
