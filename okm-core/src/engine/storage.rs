@@ -493,6 +493,21 @@ pub struct Batch {
     bytes: Vec<u8>,
     /// Where each op's key and value sit in `bytes`, in write order.
     pub ops: Vec<OpSpan>,
+    /// Key hash → the newest op index holding it (ADR-0083 §2). Consulted by
+    /// [`Batch::pending`]: a batch that reads through itself used to answer by
+    /// walking `ops` backwards, which is one op per read and therefore
+    /// quadratic over a batch (1 000 rows ≈ 4 000 ops ≈ 2 M comparisons per
+    /// commit). `u32` because an op index is already a `u32` span.
+    ///
+    /// Empty until `ops.len()` reaches [`Batch::INDEX_THRESHOLD`]: a small
+    /// batch walks faster than it hashes, and the write path's allocation
+    /// ceilings (`tests/alloc_test.rs`) count every map growth on a warm write.
+    index: std::collections::HashMap<u64, u32>,
+    /// Whether `index` is being maintained. `ops` is `pub` for the plan builders
+    /// that only read it, so a direct push would leave the index short — the flag
+    /// only turns on after a build from the whole list, and `pending` walks
+    /// whenever it is off.
+    index_started: bool,
 }
 
 /// One op of a [`Batch`], by span into the batch's buffer: `(start, end)` for the key, and
@@ -506,6 +521,11 @@ pub struct OpSpan {
 }
 
 impl Batch {
+    /// The op count at which the key index starts paying for its allocations:
+    /// below it the reverse walk is a handful of comparisons, above it the walk
+    /// is what makes a batch quadratic.
+    pub const INDEX_THRESHOLD: usize = 64;
+
     /// How many ops are buffered.
     pub fn len(&self) -> usize {
         self.ops.len()
@@ -530,6 +550,8 @@ impl Batch {
     pub fn clear(&mut self) {
         self.bytes.clear();
         self.ops.clear();
+        self.index.clear();
+        self.index_started = false;
     }
 
     pub fn put(&mut self, key: Vec<u8>, value: Vec<u8>) {
@@ -548,6 +570,7 @@ impl Batch {
             key: (key_start, key_end),
             value: Some((value_start, value_end)),
         });
+        self.note_op(key_hash(key));
     }
 
     pub fn del(&mut self, key: &[u8]) {
@@ -558,6 +581,28 @@ impl Batch {
             key: (start, end),
             value: None,
         });
+        self.note_op(key_hash(key));
+    }
+
+    /// Keep the key index current — only once it exists. Before the threshold the
+    /// index is off and this is a branch.
+    fn note_op(&mut self, hash: u64) {
+        if self.index_started {
+            self.index.insert(hash, self.ops.len() as u32 - 1);
+        }
+    }
+
+    /// Build the key index from the whole op list (ADR-0083 §2). Called when a
+    /// read-through finds the list long enough to be worth it; everything after
+    /// this point maintains it incrementally.
+    fn build_index(&mut self) {
+        self.index.clear();
+        self.index.reserve(self.ops.len());
+        for idx in 0..self.ops.len() {
+            let key = resolve(&self.bytes, self.ops[idx]).0;
+            self.index.insert(key_hash(key), idx as u32);
+        }
+        self.index_started = true;
     }
 
     /// Append another batch's ops, spans rebased onto this buffer — how a plan
@@ -568,11 +613,40 @@ impl Batch {
         self.bytes.extend_from_slice(&other.bytes);
         self.ops.reserve(other.ops.len());
         for op in &other.ops {
+            // The hash comes from the OP'S OWN buffer: its spans are still
+            // relative to `other` at this point.
+            let hash = key_hash(resolve(&other.bytes, *op).0);
             self.ops.push(OpSpan {
                 key: (op.key.0 + base, op.key.1 + base),
                 value: op.value.map(|(start, end)| (start + base, end + base)),
             });
+            self.note_op(hash);
         }
+    }
+
+    /// The newest op for `key`, read through a `&mut` so a big batch can turn the
+    /// index on first: `Some(None)` is a delete that shadows earlier puts,
+    /// `Some(Some(v))` a put, `None` no op at all (ADR-0083 §2).
+    pub fn pending_mut(&mut self, key: &[u8]) -> Option<Option<&[u8]>> {
+        if !self.index_started && self.ops.len() >= Self::INDEX_THRESHOLD {
+            self.build_index();
+        }
+        self.pending(key)
+    }
+
+    /// The newest op for `key` against whatever index state exists: a probe when
+    /// the index is on (the bytes are compared, so a hash collision degrades to
+    /// the walk), the reverse walk the batch used to do in every case otherwise.
+    pub fn pending(&self, key: &[u8]) -> Option<Option<&[u8]>> {
+        if self.index_started {
+            if let Some(&idx) = self.index.get(&key_hash(key)) {
+                let (k, v) = resolve(&self.bytes, self.ops[idx as usize]);
+                if k == key {
+                    return Some(v);
+                }
+            }
+        }
+        self.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v)
     }
 
     /// The batch's ops as `(key, value-when-a-put)`, in write order.
@@ -665,6 +739,18 @@ impl DoubleEndedIterator for Ops<'_> {
 
 impl ExactSizeIterator for Ops<'_> {}
 
+/// FNV-1a, 64-bit — the batch index's key hash (ADR-0083 §2). Not a security
+/// hash: the index compares the bytes after a probe, so a collision costs a
+/// reverse walk, never a wrong answer.
+fn key_hash(key: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in key {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 fn resolve(bytes: &[u8], op: OpSpan) -> (&[u8], Option<&[u8]>) {
     let key = &bytes[op.key.0 as usize..op.key.1 as usize];
     let value = op
@@ -728,15 +814,12 @@ impl<S: VirtualStorage> VirtualStorage for BatchStore<'_, S> {
 
     fn get(&self, key: &[u8]) -> crate::error::Result<Option<Vec<u8>>> {
         // Newest op wins: a put-then-del leaves a `del` that shadows the
-        // put, a del-then-put leaves the put — both answer correctly.
-        let batch = self.batch.borrow();
-        let pending = batch
-            .iter()
-            .rev()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.map(<[u8]>::to_vec));
-        match pending {
-            Some(v) => Ok(v),
+        // put, a del-then-put leaves the put — both answer correctly. The
+        // batch answers it through its key index (ADR-0083 §2), not by walking
+        // the op list.
+        let mut batch = self.batch.borrow_mut();
+        match batch.pending_mut(key) {
+            Some(v) => Ok(v.map(<[u8]>::to_vec)),
             None => self.store.get(key),
         }
     }
@@ -752,5 +835,90 @@ impl<S: VirtualStorage> VirtualStorage for BatchStore<'_, S> {
         // the ITEM, so a scan over a batch answers one failure instead of a
         // partial view.
         ScanIter::Buffered(vec![Err(crate::error::Error::ScanThroughBatch)].into_iter())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Batch;
+
+    fn key(n: u32) -> Vec<u8> {
+        n.to_be_bytes().to_vec()
+    }
+
+    /// The index must never answer differently from the walk it replaced
+    /// (ADR-0083 §2): the same questions before the threshold (walking) and
+    /// after it (probing), with a delete shadowing a put and a put shadowing a
+    /// delete.
+    #[test]
+    fn pending_answers_the_same_before_and_after_the_index_starts() {
+        let mut batch = Batch::default();
+        for n in 0..(Batch::INDEX_THRESHOLD as u32 + 8) {
+            batch.put(key(n), vec![n as u8]);
+        }
+        batch.del(&key(3));
+        batch.put(key(4), vec![9]);
+
+        // Before: no read has happened, so this is the walk.
+        assert!(!batch.index_started);
+        let walked: Vec<_> = (0..(Batch::INDEX_THRESHOLD as u32 + 10))
+            .map(|n| batch.pending(&key(n)).map(|v| v.map(<[u8]>::to_vec)))
+            .collect();
+        assert!(walked[0].is_some() && walked[0].as_ref().unwrap().is_some());
+        assert!(
+            walked[3].as_ref().unwrap().is_none(),
+            "the delete shadows the put"
+        );
+        assert_eq!(walked[4].as_ref().unwrap().as_deref(), Some(&[9u8][..]));
+        assert!(
+            walked[Batch::INDEX_THRESHOLD + 9].is_none(),
+            "never written"
+        );
+
+        // After: the same questions, answered by the index.
+        let _ = batch.pending_mut(&key(0));
+        assert!(batch.index_started);
+        let probed: Vec<_> = (0..(Batch::INDEX_THRESHOLD as u32 + 10))
+            .map(|n| batch.pending_mut(&key(n)).map(|v| v.map(<[u8]>::to_vec)))
+            .collect();
+        assert_eq!(walked, probed);
+    }
+
+    /// `append` hashes each op out of the batch it comes FROM — its spans are
+    /// relative to that buffer until they are rebased.
+    #[test]
+    fn append_indexes_the_keys_of_the_source_batch() {
+        let mut source = Batch::default();
+        source.put(b"alpha".to_vec(), b"1".to_vec());
+        source.put(b"beta".to_vec(), b"2".to_vec());
+
+        let mut target = Batch::default();
+        for _ in 0..Batch::INDEX_THRESHOLD {
+            target.put(b"filler".to_vec(), b"f".to_vec());
+        }
+        target.append(&source);
+
+        let _ = target.pending_mut(b"alpha");
+        assert!(target.index_started);
+        assert_eq!(
+            target.pending(b"beta").map(|v| v.map(<[u8]>::to_vec)),
+            Some(Some(b"2".to_vec()))
+        );
+        assert_eq!(target.pending(b"gamma"), None);
+    }
+
+    /// A reused batch drops the index with its ops: the next batch must not
+    /// inherit the previous one's answers.
+    #[test]
+    fn clear_drops_the_index() {
+        let mut batch = Batch::default();
+        for n in 0..(Batch::INDEX_THRESHOLD as u32) {
+            batch.put(key(n), vec![1]);
+        }
+        let _ = batch.pending_mut(&key(0));
+        assert!(batch.index_started);
+        batch.clear();
+        assert!(!batch.index_started);
+        assert_eq!(batch.pending(&key(0)), None);
     }
 }
