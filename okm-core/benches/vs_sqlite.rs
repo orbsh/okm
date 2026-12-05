@@ -1076,6 +1076,45 @@ fn walk_okm(col: &AdjCol, hops: u8) -> usize {
     reached.len()
 }
 
+/// A hop that knows how dense its frontier is. Costs per SOURCE, so when the
+/// frontier covers a large share of the node space, N prefix scans cost more
+/// than one sequential pass over every edge: the same relation, read the other
+/// way round. The threshold is the crude part — a real planner would price both.
+fn walk_okm_adaptive(col: &AdjCol, hops: u8) -> usize {
+    use std::collections::HashSet;
+    let mut reached: HashSet<(u64, u8)> = (0..SEEDS).map(|n| (n, 0)).collect();
+    let mut frontier: Vec<u64> = (0..SEEDS).collect();
+    for depth in 1..=hops {
+        let dense = (frontier.len() as u64) * 4 > NODES;
+        let members: HashSet<u64> = if dense {
+            frontier.iter().copied().collect()
+        } else {
+            HashSet::new()
+        };
+        let mut next: Vec<u64> = Vec::new();
+        if dense {
+            for k in col.scan_keys(&okm_core::PrefixProbe::empty()) {
+                let k = k.unwrap();
+                if members.contains(&k.src) && reached.insert((k.dst, depth)) {
+                    next.push(k.dst);
+                }
+            }
+        } else {
+            for &src in &frontier {
+                let probe = AdjKey::prefix().src(src).finish();
+                for k in col.scan_keys(&probe) {
+                    let k = k.unwrap();
+                    if reached.insert((k.dst, depth)) {
+                        next.push(k.dst);
+                    }
+                }
+            }
+        }
+        frontier = next;
+    }
+    reached.len()
+}
+
 const HOP_SQL: &str = "
     WITH RECURSIVE reach(n, d) AS (
         SELECT n, 0 FROM seeds
@@ -1135,10 +1174,16 @@ fn graph(c: &mut Criterion) {
 
     // The arms are comparable only if both stores answer the same question: one
     // assertion, at the deepest hop, before anything is timed.
+    let reachable = walk_sqlite(&conn, 4);
     assert_eq!(
         walk_okm(&col, 4) as i64,
-        walk_sqlite(&conn, 4),
+        reachable,
         "the two stores must reach the same set"
+    );
+    assert_eq!(
+        walk_okm_adaptive(&col, 4) as i64,
+        reachable,
+        "the dense arm answers the same question"
     );
 
     let mut g = c.benchmark_group("graph_100000");
@@ -1152,6 +1197,9 @@ fn graph(c: &mut Criterion) {
         });
         g.bench_function(format!("sqlite/{hops}_hop"), |b| {
             b.iter(|| black_box(walk_sqlite(&conn, hops)))
+        });
+        g.bench_function(format!("okm/{hops}_hop_dense"), |b| {
+            b.iter(|| black_box(walk_okm_adaptive(&col, hops)))
         });
     }
     g.finish();
