@@ -54,6 +54,13 @@ impl AttachSet {
 /// each provide an implementation; unit tests run on
 /// [`crate::engine::ephemeral::EphemeralStore`], and the real-engine matrix is
 /// `okm_core::testing::TestStore` (ADR-0059).
+/// How a range visitor answers (ADR-0083 §3): `Continue` reads on, `Break` stops
+/// the walk, and an `Err` is the fail-stop the iterator would have delivered as
+/// an item — a fold has somewhere to put a failure, so it does not have to wait
+/// for one to arrive as data.
+pub type Visit<'a> =
+    &'a mut dyn FnMut(&[u8], &[u8]) -> crate::error::Result<std::ops::ControlFlow<()>>;
+
 pub trait VirtualStorage {
     /// Announce that a table exists, so a wrapper that keeps history can learn about it
     /// (ADR-0074 §3).
@@ -162,6 +169,40 @@ pub trait VirtualStorage {
     /// engine only discovers per key, and swallowing it is how "failed" used
     /// to read as "empty" (ADR-0038).
     fn scan_range(&self, begin: &[u8], end: Option<&[u8]>) -> ScanIter;
+
+    /// The same range, VISITED instead of pulled (ADR-0083 §3).
+    ///
+    /// [`scan_range`](Self::scan_range) hands every entry over as an owned
+    /// `(Vec<u8>, Vec<u8>)`: two allocations and two copies per entry, which a
+    /// caller that only FOLDS the bytes — a rebuild sweep, a reduce pass, a
+    /// counter — pays and then throws away. This form hands the engine's own
+    /// bytes to the visitor and copies nothing.
+    ///
+    /// The visitor's answer is a `ControlFlow`, so a fold can stop early (a
+    /// LIMIT, a first match) without the engine reading on; `Break` ends the
+    /// walk and is not an error. The bytes are valid only for the duration of
+    /// the call: a visitor that keeps them must copy, and one that needs them
+    /// after returning (buffering one side to compare against the other) belongs
+    /// on the iterator — that is the set operators' shape, and they stay there.
+    ///
+    /// The default derives from `scan_range`, so an engine with nothing cheaper
+    /// answers the same entries with the same copies; backends whose range hands
+    /// out borrowed slices (redb's page cache, fjall's refcounted `Slice`)
+    /// override it and skip both.
+    fn scan_range_visit(
+        &self,
+        begin: &[u8],
+        end: Option<&[u8]>,
+        visit: Visit<'_>,
+    ) -> crate::error::Result<()> {
+        for item in self.scan_range(begin, end) {
+            let (key, value) = item?;
+            if visit(&key, &value)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
     /// Prefix scan returning `(key suffix, value)` pairs, in key order,
     /// is NOT a trait method — it lives as the free function
     /// [`scan_suffix_kv`] (ADR-0027).

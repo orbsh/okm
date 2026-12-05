@@ -715,6 +715,33 @@ fn ops(c: &mut Criterion, f: &Fixture) {
                 black_box(n)
             })
         });
+
+        // The same window through the VISITOR (ADR-0083 §3): the fold reads the
+        // engine's bytes where they are, so the difference against the arm
+        // above is exactly the two copies per entry.
+        g.bench_function("fjall/range_visit_1000", |b| {
+            b.iter(|| {
+                let mut n = 0u64;
+                let mut seen = 0usize;
+                f.col
+                    .store()
+                    .scan_range_visit(
+                        black_box(&range_begin),
+                        range_end.as_deref(),
+                        &mut |k, v| {
+                            n += (k.len() + v.len()) as u64;
+                            seen += 1;
+                            Ok(if seen >= RANGE_ROWS {
+                                std::ops::ControlFlow::Break(())
+                            } else {
+                                std::ops::ControlFlow::Continue(())
+                            })
+                        },
+                    )
+                    .unwrap();
+                black_box(n)
+            })
+        });
     }
 
     // --- the same questions on redb: a copy-on-write B-tree in the same

@@ -206,6 +206,33 @@ impl VirtualStorage for RedbStore {
         }
     }
 
+    /// redb's range hands out guards over the page cache, so the visitor reads
+    /// the record where it sits — no `to_vec` per entry (ADR-0083 §3). A table
+    /// that does not exist yet is an empty range, not a fault, exactly as in
+    /// `scan_range`.
+    fn scan_range_visit(
+        &self,
+        begin: &[u8],
+        end: Option<&[u8]>,
+        visit: super::storage::Visit<'_>,
+    ) -> crate::error::Result<()> {
+        let txn = self.db.begin_read().map_err(eng)?;
+        let Ok(table) = txn.open_table(TABLE) else {
+            return Ok(());
+        };
+        let range = match end {
+            Some(end) => table.range(begin..end).map_err(eng)?,
+            None => table.range(begin..).map_err(eng)?,
+        };
+        for item in range {
+            let (key, value) = item.map_err(eng)?;
+            if visit(key.value(), value.value())?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// redb native: ONE write transaction over the whole batch — redb's
     /// own atomicity carries the mapping (the carrier stays
     /// engine-agnostic, Batch, same as fjall).

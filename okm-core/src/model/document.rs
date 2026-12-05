@@ -577,14 +577,28 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             let mut prefix = header.to_vec();
             crate::model::index::write_slot(&mut prefix, decl.slot);
             let end = prefix_end(&prefix);
-            for item in self.store.scan_range(&prefix, end.as_deref()) {
-                let (key, _) = item?;
-                batch.del(&key);
-                report.entries_deleted += 1;
-                if batch.ops.len() >= chunk {
-                    self.store.commit_batch(&std::mem::take(&mut batch))?;
-                    report.chunks += 1;
+            // A delete sweep is the visitor's shape (ADR-0083 §3): the bytes are
+            // read and dropped, so the walk copies neither half. The chunk
+            // commit happens BETWEEN visits — a fold that wrote from inside
+            // would be doing store work under an open range on every entry —
+            // and each round resumes from the face's own prefix, which is a
+            // correct lower bound because the entries it just deleted are gone.
+            loop {
+                self.store
+                    .scan_range_visit(&prefix, end.as_deref(), &mut |key, _| {
+                        batch.del(key);
+                        report.entries_deleted += 1;
+                        Ok(if batch.ops.len() >= chunk {
+                            std::ops::ControlFlow::Break(())
+                        } else {
+                            std::ops::ControlFlow::Continue(())
+                        })
+                    })?;
+                if batch.ops.is_empty() {
+                    break;
                 }
+                self.store.commit_batch(&std::mem::take(&mut batch))?;
+                report.chunks += 1;
             }
             report.faces_swept += 1;
         }

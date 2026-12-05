@@ -119,6 +119,27 @@ impl VirtualStorage for FjallStore {
             end,
         ))
     }
+
+    /// fjall's `Guard::into_inner` hands back its refcounted `Slice`s, so the
+    /// visitor reads the block's bytes where they are — no `to_vec`, which is
+    /// the whole difference between this and the default (ADR-0083 §3).
+    fn scan_range_visit(
+        &self,
+        begin: &[u8],
+        end: Option<&[u8]>,
+        visit: super::storage::Visit<'_>,
+    ) -> crate::error::Result<()> {
+        let snapshot = self.db.snapshot();
+        for guard in open(&snapshot, &self.ks, begin, end) {
+            let (key, value) = guard
+                .into_inner()
+                .map_err(|e| crate::error::Error::Engine(e.to_string()))?;
+            if visit(key.as_ref(), value.as_ref())?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One fjall range walk that can be REPOSITIONED.

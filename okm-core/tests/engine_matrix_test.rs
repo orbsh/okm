@@ -37,6 +37,32 @@ fn verify_engine(store: TestStore) {
         "{name}: scan_suffix"
     );
 
+    // The visitor answers the same entries as the iterator, in the same order,
+    // and stops where the fold says so (ADR-0083 §3). This is the contract every
+    // backend must satisfy whether or not it lends its bytes.
+    let mut visited: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    s.scan_range_visit(b"k", None, &mut |k, v| {
+        visited.push((k.to_vec(), v.to_vec()));
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .expect("{name}: visit");
+    let pulled: Vec<(Vec<u8>, Vec<u8>)> =
+        s.scan_range(b"k", None).map(|item| item.unwrap()).collect();
+    assert_eq!(visited, pulled, "{name}: visit == scan_range");
+
+    let mut stopped_early = 0;
+    s.scan_range_visit(b"k", None, &mut |_, _| {
+        stopped_early += 1;
+        Ok(std::ops::ControlFlow::Break(()))
+    })
+    .expect("{name}: visit with break");
+    assert_eq!(stopped_early, 1, "{name}: break stops the walk");
+    assert_eq!(
+        pulled.len(),
+        2,
+        "{name}: the walk had two entries to stop in"
+    );
+
     // Handle sharing: a clone sees the same keyspace.
     let s2 = store.shared_handle();
     assert_eq!(
