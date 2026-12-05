@@ -584,6 +584,52 @@ impl DecodeIndexFields for () {
 /// ([`KvIndex::Fields`]) and the key the entry's tail carries.
 pub type IndexHit<I> = (<I as KvIndex>::Fields, PrefixKey<<I as KvIndex>::Key>);
 
+/// The primary table as an access method: the one entry per row that every other
+/// access method only points at (ADR-0083 §1).
+///
+/// A scan over an index answers a key and then reads the row back, and that
+/// second read is what a 1 000-row page pays for: 2.07 ms on fjall and 1.39 ms
+/// on redb, while the bare engines walk the same 1 000 entries WITH their values
+/// in 448 and 183 µs. The primary's entries already hold the payload, so asking
+/// for [`Row`](crate::model::parts::Row) through this type is a decode, not a
+/// read.
+///
+/// Nothing is declared and nothing can be written through it: `encode_named`
+/// ignores its arguments, `FIELDS` is empty, and `SLOT` is the primary's own
+/// (0x0000) — a writer that reached this type would produce empty values, which
+/// is why the write path never names it. It is a READ view of a layout that
+/// already exists, so it costs no slot allocation and no schema entry.
+///
+/// ```ignore
+/// t.scan::<Primary<Row>>(&[][..])
+///     .parts::<(parts::Key, parts::Row)>()
+/// ```
+pub struct Primary<R>(std::marker::PhantomData<R>);
+
+impl<R: Document> KvIndex for Primary<R> {
+    type Key = R::Key;
+    type Document = R;
+    /// The primary entry has no field segment: the bytes between the slot and
+    /// the key tail are nothing.
+    type Fields = ();
+    type Covered = ();
+    const SLOT: Slot = PRIMARY_SLOT;
+    const FIELDS: &'static [&'static str] = &[];
+    const INCLUDES: &'static [&'static str] = &[];
+    const KEY_PREFIX: &'static [&'static str] = &[];
+    const CARRIES_ROW: bool = true;
+
+    fn decode_covered(_b: &[u8]) {}
+
+    fn encode_named(
+        _key: &Self::Key,
+        _document: &Self::Document,
+        _names: &[&str],
+        _buf: &mut Vec<u8>,
+    ) {
+    }
+}
+
 pub trait KvIndex {
     type Key: KeyEncode;
     /// The document type this access method reads its index fields from.
@@ -613,6 +659,15 @@ pub trait KvIndex {
     /// the result encoding's order). The query side calls the same path on
     /// its probe value — one declaration drives both encode and scan.
     const FUNC: &'static str = "";
+
+    /// Whether an entry's VALUE is the row itself (ADR-0083 §1).
+    ///
+    /// False for every declared index: the value is the `includes` segment and
+    /// the row sits behind a second read. True for exactly one access method per
+    /// table — [`Primary`], whose entry is `[header][0x0000][key]` with the
+    /// payload as its value. The `Row` part reads the flag and decodes what it
+    /// already holds instead of fetching.
+    const CARRIES_ROW: bool = false;
 
     /// Decode an entry's field segment into `Fields`. Spelled as a method on the
     /// access method so call sites read `I::decode_fields(..)`; the work is

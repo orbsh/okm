@@ -35,6 +35,12 @@ pub type Fetch<'a, I> =
     &'a mut dyn FnMut(&<I as KvIndex>::Key) -> Result<Option<<I as KvIndex>::Document>>;
 use crate::model::key::PrefixKey;
 
+/// Payload bytes into a document, dereferences included — [`Fetch`]'s other
+/// direction, for an access method whose entry value IS the row
+/// ([`KvIndex::CARRIES_ROW`], ADR-0083 §1). Handed in for the same reason: the
+/// part decodes, the collection knows how.
+pub type Decode<'a, I> = &'a mut dyn FnMut(&[u8]) -> Result<<I as KvIndex>::Document>;
+
 /// One entry, before any part is taken: the bytes, plus the ability to fetch the
 /// row. Built by the scan verbs; parts read it and never mutate the entry.
 pub struct Hit<'a, I: KvIndex> {
@@ -43,14 +49,16 @@ pub struct Hit<'a, I: KvIndex> {
     /// pays for it.
     key: std::cell::OnceCell<PrefixKey<I::Key>>,
     fetch: Fetch<'a, I>,
+    decode: Decode<'a, I>,
 }
 
 impl<'a, I: KvIndex> Hit<'a, I> {
-    pub fn new(raw: &'a RawHit, fetch: Fetch<'a, I>) -> Self {
+    pub fn new(raw: &'a RawHit, fetch: Fetch<'a, I>, decode: Decode<'a, I>) -> Self {
         Self {
             raw,
             key: std::cell::OnceCell::new(),
             fetch,
+            decode,
         }
     }
 
@@ -82,10 +90,20 @@ impl<'a, I: KvIndex> Hit<'a, I> {
         &self.raw.value
     }
 
-    /// The row behind this entry — one point read, and only when a part asks. A
-    /// truncated key cannot be fetched back (`None`, not an error: the entry is a
-    /// legitimate hit, its row is simply not addressable from here).
+    /// The row behind this entry. Two shapes, decided by the access method, not
+    /// by the caller:
+    ///
+    /// - an index entry holds a key tail and an `includes` value, so the row is
+    ///   one point read — and only when a part asks. A truncated key cannot be
+    ///   fetched back (`None`, not an error: the entry is a legitimate hit, its
+    ///   row is simply not addressable from here).
+    /// - a primary entry IS the row ([`KvIndex::CARRIES_ROW`]): its value is the
+    ///   payload, so the row costs a decode and no read — and there is no
+    ///   truncation to be careful about, because the bytes are already here.
     pub fn row(&mut self) -> Result<Option<I::Document>> {
+        if I::CARRIES_ROW {
+            return Ok(Some((self.decode)(&self.raw.value)?));
+        }
         let key = self.key().clone();
         if key.taken != I::Key::KEY_LEN {
             return Ok(None);

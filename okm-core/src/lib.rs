@@ -97,7 +97,7 @@ pub use model::graph::{
 pub use model::handles::{FIRST_HANDLE, HANDLE_NODE_SLOT, Handles, NODE_HANDLE_SLOT};
 pub use model::index::{
     DecodeIndexFields, Document, IndexFuncResult, KvIndex, LEAD_SLOT_BASE, META_SLOT, PRIMARY_SLOT,
-    RawFields, RawHit, result_segments, scan_index, scan_index_exact, scan_raw, slot_len,
+    Primary, RawFields, RawHit, result_segments, scan_index, scan_index_exact, scan_raw, slot_len,
     write_slot,
 };
 pub use model::key::{

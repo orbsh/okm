@@ -1032,10 +1032,21 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             Some(v) => v,
             None => return Ok(None),
         };
-        let mut document = R::decode_payload(&v);
+        Ok(Some(self.decode_row(&v)?))
+    }
+
+    /// Payload bytes into a document, dereferences included — the half of
+    /// [`get_row`](Self::get_row) that does no reading.
+    ///
+    /// A scan over the primary answers the row out of the entry's own value
+    /// (ADR-0083 §1); it must land in the same shape as a point read, embedded
+    /// references and vocab labels included, so both halves come through here
+    /// rather than through a second decode path that would drift.
+    pub(crate) fn decode_row(&self, payload: &[u8]) -> crate::error::Result<R> {
+        let mut document = R::decode_payload(payload);
         R::__okm_embed_deref(&mut document, &self.store)?;
         R::__okm_deref_vocab(&mut document, &mut self.vocabs.borrow_mut(), &self.store)?;
-        Ok(Some(document))
+        Ok(document)
     }
 
     /// Is there a row behind this key? One engine point read, no payload decode.
@@ -1851,7 +1862,14 @@ where
             return None;
         }
         let segment_len = full.len() - self.seg_start - self.taken;
-        let matched = if self.exact {
+        let matched = if I::CARRIES_ROW {
+            // A primary entry has no field segment: its bytes after the header
+            // ARE the key, so a probe names a KEY prefix and reaches into the
+            // tail (ADR-0083 §1). The range already fixed the leading bytes, so
+            // the only question left is whether the entry is long enough to
+            // hold what the probe named.
+            !self.exact && self.probe_len <= segment_len + self.taken
+        } else if self.exact {
             segment_len == self.probe_len
         } else {
             segment_len >= self.probe_len
@@ -1873,7 +1891,8 @@ where
         raw: &crate::model::index::RawHit,
     ) -> crate::error::Result<P::Output> {
         let mut fetch = |key: &K| self.col.get_row(key);
-        let mut hit = crate::model::parts::Hit::new(raw, &mut fetch);
+        let mut decode = |payload: &[u8]| self.col.decode_row(payload);
+        let mut hit = crate::model::parts::Hit::new(raw, &mut fetch, &mut decode);
         P::take(&mut hit)
     }
 

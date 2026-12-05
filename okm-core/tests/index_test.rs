@@ -12,7 +12,8 @@
 )]
 
 use okm_core::{
-    Document, DocumentEncode, KeyEncode, KvIndex, PrefixKey, Vector, VectorElem, VirtualStorage,
+    Document, DocumentEncode, KeyEncode, KvIndex, PrefixKey, Primary, Vector, VectorElem,
+    VirtualStorage,
 };
 use okm_value::Variant;
 
@@ -1456,4 +1457,47 @@ fn the_single_buffer_entry_matches_the_recomposed_segments() {
     // 截断的 key 前缀（key(session_id)）：尾段只有 8B，不是 KEY_LEN = 16。
     assert_eq!(<ByKind as KvIndex>::key_prefix_width(), 8);
     assert_eq!(written.len(), 8);
+}
+
+/// 主键本身是一种访问方法（ADR-0083 §1）：主条目就是行——它的值就是载荷，
+/// 所以 `Row` 是一次解码、不是一次读。答案必须与 `scan_keys` + `get_row`
+/// 逐条相同（含行内容），否则「省掉第二次读」就变成了「省掉了一点东西」。
+#[test]
+fn primary_scan_answers_the_row_the_entry_holds() {
+    let t = <Post as Document>::open(TestStore::default()).unwrap();
+    for (id, author, created_at, title_len) in [(1, 7, 10, 3), (2, 7, 20, 4), (3, 9, 30, 5)] {
+        let (key, row) = mk_post(id, author, created_at, title_len);
+        t.put(&key, &row).unwrap();
+    }
+
+    let walked: Vec<(PostKey, Post)> = t
+        .scan::<Primary<Post>>(&[][..])
+        .parts::<(parts::Key, parts::Row)>()
+        .collect::<okm_core::error::Result<Vec<_>>>()
+        .unwrap()
+        .into_iter()
+        .map(|(key, row)| (key.decoded, row.expect("主条目自带行")))
+        .collect();
+
+    // 同一批键走老路：扫主键、再逐条回表。
+    let expected: Vec<(PostKey, Post)> = t
+        .scan_keys(&okm_core::PrefixProbe::empty())
+        .map(|key| {
+            let key = key.unwrap();
+            let row = t.get_row(&key).unwrap().unwrap();
+            (key, row)
+        })
+        .collect();
+
+    assert_eq!(walked, expected);
+
+    // 前缀探测照常收窄：主条目的 key 是完整的，给 8 字节就只扫那一行。
+    let one = t
+        .scan::<Primary<Post>>(&2u64.to_be_bytes()[..])
+        .parts::<(parts::Key, parts::Row)>()
+        .collect::<okm_core::error::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].0.decoded.id, 2);
+    assert_eq!(one[0].1.as_ref().unwrap().created_at, 20);
 }

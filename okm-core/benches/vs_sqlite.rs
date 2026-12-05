@@ -35,8 +35,10 @@
 //! values changed or not, while SQLite leaves an untouched index alone — that
 //! difference IS part of the model's write cost and is left in the number.
 //! `range_rows` pays one point read per key because that is what the typed
-//! primary verb answers (keys, lazily); a caller wanting row bytes without the
-//! second read is asking for the raw door, which is not this comparison.
+//! primary verb answered when this record was written; `primary_rows` is the
+//! same page through the primary AS an access method (ADR-0083 §1), where the
+//! entry already holds the row and the second read is a decode. Both are kept:
+//! the difference between the two columns is the price of the second read.
 //!
 //! Run:
 //!
@@ -64,7 +66,9 @@ use std::time::Duration;
 use okm_core::engine::fjall_backend::FjallStore;
 use okm_core::engine::redb_backend::RedbStore;
 use okm_core::engine::storage::prefix_end;
-use okm_core::{Batch, Collection, DocumentEncode, KeyEncode, KvIndex, VirtualStorage, parts};
+use okm_core::{
+    Batch, Collection, DocumentEncode, KeyEncode, KvIndex, Primary, VirtualStorage, parts,
+};
 
 // ---------- the corpus ----------
 
@@ -563,6 +567,23 @@ fn ops(c: &mut Criterion, f: &Fixture) {
                 black_box(acc)
             })
         });
+        // The same page through the PRIMARY as an access method (ADR-0083 §1):
+        // its entries carry the payload, so `Row` is a decode here, not a read.
+        g.bench_function("okm/primary_rows", |b| {
+            b.iter(|| {
+                let mut acc = 0u64;
+                for item in f
+                    .col
+                    .scan::<Primary<CmpRow>>(black_box(range_probe.as_bytes()))
+                    .parts::<(parts::Key, parts::Row)>()
+                    .take(RANGE_ROWS)
+                {
+                    let (_, row) = item.unwrap();
+                    acc += row.unwrap().amount;
+                }
+                black_box(acc)
+            })
+        });
         g.bench_function("sqlite/range_rows", |b| {
             b.iter(|| {
                 let mut acc = 0i64;
@@ -764,6 +785,21 @@ fn ops(c: &mut Criterion, f: &Fixture) {
                     n += (k.len() + v.len()) as u64;
                 }
                 black_box(n)
+            })
+        });
+        g.bench_function("redb/primary_rows", |b| {
+            b.iter(|| {
+                let mut acc = 0u64;
+                for item in f
+                    .redb_col
+                    .scan::<Primary<CmpRow>>(black_box(range_probe.as_bytes()))
+                    .parts::<(parts::Key, parts::Row)>()
+                    .take(RANGE_ROWS)
+                {
+                    let (_, row) = item.unwrap();
+                    acc += row.unwrap().amount;
+                }
+                black_box(acc)
             })
         });
         g.bench_function("redb/range_rows", |b| {
