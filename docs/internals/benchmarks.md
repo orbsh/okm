@@ -113,6 +113,88 @@ Cost per row, no row reads, one run.
 - **A covered row costs less than half a point get** (500 ns against 1.2 µs through okm, and a sixth of one bare): the index half was never the expensive half; the row reads are, and a batch scenario should avoid them or hand them to Parquet.
 - **So**: point lookups lose to Redis by an order of magnitude, batch scans win by 1.1–1.4x at best, and batch scans are not what a store is for. That is the wiki's critique measured — Redis's problem is not that in-memory is bad, it is that it is ahead in neither direction and still costs a network hop and a process to operate.
 
+## The same rows in a SQLite file: okm against rusqlite, 10 000 to 100 000 rows
+
+`cargo bench -p okm-core --features fjall --bench vs_sqlite`
+
+SQLite is the in-process baseline the README itself names ("if embedding is what you need, rusqlite is the safer choice"), and it is the one comparison here where the other side is the same kind of thing: a library inside the caller's process, one file on the same disk, no network in between. The corpus is the shape used above (`CmpKey` = `u32` tenant + `u64` row id, `CmpRow` = tenant, status, amount, label) with 90 % of the rows in tenant 1 and the rest interleaved over twenty tenants, at 10 000, 50 000 and 100 000 rows — the range where an embedded store is a real application's table and both sides are still a working set in the page cache.
+
+What makes the arms comparable is pinned in the harness rather than argued here: SQLite holds a `WITHOUT ROWID` table keyed `(org_id, row_id)`, clustered on the primary key the way OKM's primary entries are ordered, with the same three secondary indexes OKM declares (`by_org`, `by_org_status`, and `by_org_covered` carrying `amount`) — not a heap plus a second B-tree copy of the key; fjall runs its default buffered write while SQLite runs `journal_mode=WAL, synchronous=NORMAL` — the WAL setting that does not sync on every commit — and the harness prints both values it reads back, so the config is checkable rather than asserted; one connection, prepared statements reused, both corpora seeded once per scale, the fjall memtable sealed and compaction settled before measuring, every page warmed; and no `#[ok_reduce]`, because SQLite has no counterpart and the reduce is priced on its own above.
+
+### Point reads and index reads
+
+Two more arms sit beside each pair: bare fjall and bare redb on the same corpus — the raw entry bytes through the same store, no key struct, no document decode, no fetch-back. They are the only thing that separates a model-layer cost from an engine cost, and the answer differs by question and by engine.
+
+| rows | bare fjall `get` | okm point `get` | bare redb `get` | SQLite `SELECT` by primary key |
+|---|---|---|---|---|
+| 10 000 | 490 ns | 1.61 µs | 1.06 µs | 1.81 µs |
+| 50 000 | 496 ns | 1.78 µs | 1.07 µs | 1.93 µs |
+| 100 000 | 481 ns | 1.78 µs | 1.16 µs | 1.95 µs |
+
+One index value, tenant 2 (50, 250 and 500 rows behind it). The bare engines walk the index entries only, so they belong beside the covered columns:
+
+| rows | fan-out | bare fjall | okm covered | bare redb | okm+redb covered | SQLite covered | okm fetch-back | SQLite rows |
+|---|---|---|---|---|---|---|---|---|
+| 10 000 | 50 | 483 ns/entry | 491 ns/entry | 205 ns/entry | 248 ns/entry | 108 ns/entry | 2.08 µs/row | 226 ns/row |
+| 50 000 | 250 | 390 ns/entry | 453 ns/entry | 180 ns/entry | 226 ns/entry | 83 ns/entry | 2.10 µs/row | 200 ns/row |
+| 100 000 | 500 | 374 ns/entry | 431 ns/entry | 178 ns/entry | 222 ns/entry | 80 ns/entry | 2.20 µs/row | 194 ns/row |
+
+A 1 000-row page in primary-key order — `scan_keys` on `CmpKey::prefix().org_id(1)` for OKM, `WHERE org_id = 1 ORDER BY row_id LIMIT 1000` for SQLite. The bare engines walk the same window as raw `(key, value)` pairs, values included:
+
+| rows | bare fjall (pairs) | okm keys | okm rows | bare redb (pairs) | okm+redb rows | SQLite keys | SQLite rows |
+|---|---|---|---|---|---|---|---|
+| 10 000 | 470 µs | 380 µs | 1.92 ms | 183 µs | 1.30 ms | 80.8 µs | 191 µs |
+| 50 000 | 472 µs | 376 µs | 1.99 ms | 183 µs | 1.31 ms | 79.7 µs | 192 µs |
+| 100 000 | 448 µs | 376 µs | 2.07 ms | 183 µs | 1.39 ms | 80.0 µs | 195 µs |
+
+- **A point read is a tie with SQLite, and both LSM numbers are the engine's.** Bare fjall answers the primary key in 0.48–0.50 µs, bare redb in 1.06–1.16 µs, and a decoded document costs 1.61–1.78 µs on the fjall side — so the key encode, the payload decode and one owned copy of the value are ~1.3 µs on top of the engine read. SQLite's row assembly lands at 1.81–1.95 µs, which is why the tie is real at the question's own scale; it is a tie between OKM's model layer and SQLite's engine, not between two engines. Redb loses this question through the contract rather than the engine: every `get` opens a read transaction and a table handle (0.36 + 0.40 µs) around a 0.30 µs lookup — measured below.
+- **The covered walk splits cleanly by engine.** SQLite's covering index answers in 80–108 ns per entry; bare redb is 178–205 ns, bare fjall 374–483 ns; the model layer adds 15 % on fjall (431 ns at 100 000 rows) and 25 % on redb (222 ns). So the ~4.7x against SQLite on the LSM is an LSM cost — an owned `(key, value)` per entry plus the iterator's per-entry merge across memtable and SSTs with an MVCC key comparison (block compression is off at L0/L1 under fjall's default policy, so it is not the codec) — while a copy-on-write B-tree halves it. The copies are priced separately: the same walk reading fjall's own refcounted `Slice` views instead of copying them into `Vec`s (`fjall/index_scan_nocopy`) is 331 ns/entry against 363 with them — 9 %, and the model's own `RawHit` copies are another ~15 % above that. Borrowed slices would therefore buy about a sixth of the gap; the other 4x is the iterator, and reaching SQLite's 80 ns would also take in-page records instead of separate key/value bytes, which is a B-tree property rather than a model-layer one.
+- **The row page is model-layer work, and it is where the fixable money is.** okm's 2.07 ms on fjall and 1.39 ms on redb are each ~0.38 ms of key walk plus one point read per row, while the bare engines walk the same 1 000 primary entries with their values in 448 µs (fjall) and 183 µs (redb) — bare redb is at SQLite's own row cost (195 µs). About 1.6 ms (fjall) and 1.2 ms (redb) of the typed page is therefore the primary verb answering keys and the row costing a second read; a row-carrying primary scan would land near 0.25–0.45 µs per row on redb — 1.5–2x SQLite instead of 7x — and ~0.6 µs on fjall.
+- **Both page columns are flat in the store's size** (376–380 µs, 80 µs) because the page is bounded by the LIMIT, so these are per-row costs of the walk, not scaling effects.
+
+### Where redb's two numbers come from
+
+Neither is the engine's, so a separate probe (100 000 entries, 30-byte keys, 4-byte values, one write transaction, warm) takes them apart:
+
+| step | cost |
+|---|---|
+| `begin_read()` | 363 ns |
+| `open_table()` | 397 ns |
+| `get()` on an already-open table | 297 ns |
+| range walk, guards only, no copy | 136 ns/entry |
+| the same walk with `to_vec()` on both halves | 135 ns/entry |
+| the same walk without per-item range bounds (`iter()`) | 113 ns/entry |
+| the same walk with 8-byte keys instead of 30 | 127 ns/entry |
+| 100 000 rows seeded in one write transaction | 1.8 µs/row |
+
+So the point read is a 0.30 µs lookup sold at 1.16 µs: the trait's `get(&self, key)` cannot hold a read view, so every call opens a transaction and a table handle — 0.76 µs of ceremony. And the 178 ns covered walk is 136 ns of engine plus ~42 ns of adapter (two `to_vec`s, and `RedbScan::set_pos` copying the key once more to answer `seek`) plus the covered decode; on redb the copies themselves are free (135 against 136), unlike fjall's 32 ns.
+
+The engine floor is still 1.7x SQLite's 80 ns, and three things are measurable in it: the range bound re-checked per item (23 ns), a 30-byte byte-string key compared instead of a 4-byte varint (9 ns), and a refcounted guard per item where SQLite pins a page once and then walks pointers inside it. Both are B-trees; what differs is the unit of work per step — a guard over two separate byte strings against a cursor inside a pinned page.
+
+The ceremony is removable, and the mechanism is smaller than the contract change it looks like: `ReadOnlyTable` owns its `Arc<TransactionGuard>` and carries no lifetime parameter (`redb/src/table.rs:857`), so a store can cache one table handle and drop it on every commit. A point read then costs the 297 ns lookup plus the copy — ~0.33 µs, ahead of bare fjall's 0.48. Two conditions come with it: it must be dropped on every commit or reads stop seeing writes, and while it lives it pins the pages it touched — the same lifetime a scan already has. fjall needs none of this: `Keyspace::get` is `tree.get(key, SeqNo::MAX)`, with no transaction object to open, and its 3.1 `Snapshot` exposes only `seqno()` and `range()`, so there is no handle to cache.
+
+The seeding phase is the other half of the story: `Collection::put` commits per row and redb's default durability is `Immediate`, so that column pays one fsync per row and nothing else; the same 100 000 rows in one write transaction are 1.8 µs per row, ahead of SQLite's 3.07 per row in one transaction.
+
+### Writes and space
+
+| rows | okm overwrite | SQLite `UPDATE` | okm load, 1 put/row | SQLite load, 1 INSERT/row | okm load, 1 000/commit | SQLite load, 1 000/txn |
+|---|---|---|---|---|---|---|
+| 10 000 | 5.62 µs | 11.1 µs | 62.3 ms (6.2 µs/row) | 970 ms (97 µs/row; 0.54–1.36 s) | 141 ms (14.1 µs/row) | 28.1 ms (2.8 µs/row) |
+| 50 000 | 5.72 µs | 11.4 µs | 334 ms (6.7 µs/row) | 8.72 s (174 µs/row; 3.0–16.0 s) | 701 ms (14.0 µs/row) | 184 ms (3.7 µs/row) |
+| 100 000 | 5.88 µs | 11.5 µs | 703 ms (7.0 µs/row) | 15.5 s (155 µs/row; 7.8–25.9 s) | 1.41 s (14.1 µs/row) | 850 ms (8.5 µs/row) |
+
+| rows | okm data files | okm journal | SQLite db | SQLite wal |
+|---|---|---|---|---|
+| 10 000 | 0.7 MiB (73 B/row) | 64.0 MiB | 0.7 MiB (73 B/row) | 0.7 MiB |
+| 50 000 | 3.6 MiB (76 B/row) | 64.0 MiB | 3.4 MiB (71 B/row) | 3.4 MiB |
+| 100 000 | 7.2 MiB (76 B/row) | 64.0 MiB | 13.9 MiB (146 B/row) | 7.0 MiB |
+
+- **An overwrite is OKM's by ~2x.** `put` re-encodes the row and re-writes its three index entries and its primary entry — whether the indexed values changed or not — and still costs 5.6–5.9 µs, because an LSM write is an append. SQLite updates two non-indexed columns and pays 11.1–11.5 µs for the page rewrite and the commit. The asymmetry in the other direction (OKM writes entries SQLite would skip) is inside that number, not added to it.
+- **One commit per row costs SQLite 15–25x what it costs OKM, and neither is paying for the row.** 6.2–7.0 µs per put against 97–174 µs per autocommit INSERT: both write the same row and the same three index entries. The difference is the commit path — an LSM's append to a memtable and a sequential journal against SQLite writing each transaction's dirty pages into the WAL and updating its index, which is also why the SQLite column moves 2–3x from run to run (the quoted ranges are the 10 samples' confidence bounds) while the OKM column does not.
+- **Batched, the order flips — and the reason is a defect, not a verdict.** SQLite at 1 000 rows per transaction is 2.8–8.5 µs per row (the growth tracks the table's page fill, not the row); OKM at 1 000 rows per commit is 14 µs per row, *slower than its own per-row path*. `save_with_prev_into(prev = None)` reads the previous row through `BatchStore`, and `BatchStore::get` answers by scanning the batch's op list backwards — a 1 000-row batch is ~4 000 ops (primary plus three indexes each), so each row's read walks up to 4 000 of them: ~2 M comparisons per commit, the whole of the gap. A one-row batch never pays it. That is a key index missing from `Batch`, not the store's write cost.
+- **The documents are the same size; the files are not.** 73–76 B per row on both sides is the encoding meeting its own claim — OKM stores four entries per row (primary plus three indexes) in that. SQLite's db file is quoted as loaded, with no `VACUUM`: 71 B/row at 50 000 and 146 at 100 000 is a clustered B-tree receiving interleaved inserts, i.e. page fill, which is why the space question is answered properly at five million rows in the section above and only sketched here. fjall's journal is the same fixed 64 MiB allocation as everywhere in this document, excluded from the data column and shown beside it.
+- **What this does not say.** One machine, one thread, warm cache; the SQLite autocommit arm moves 2–3x run to run, so read its column as "hundreds of microseconds per row" and the OKM column as the stable one. Reduce, capture and the changelog are not in these tables, and neither is Parquet: this is the same-kind-of-thing comparison, not the whole case for or against a store.
+
 ## Space: the same rows in OKM, Parquet, PostgreSQL 18 and InnoDB
 
 `cargo run -p okm-core --release --example size_vs_parquet --features fjall`

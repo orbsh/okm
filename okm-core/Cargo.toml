@@ -40,6 +40,10 @@ arrow = { version = "60" }
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 trybuild = "1"
 criterion = "0.5"
+# The in-process baseline the README names ("if embedding is what you need,
+# rusqlite is the safer choice") — a dev-dependency, so the library tree stays
+# free of C and of SQLite (`cargo tree -p okm-core --no-dev`).
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [[bench]]
 name = "core_paths"
@@ -52,6 +56,13 @@ harness = false
 name = "query_cost"
 harness = false
 required-features = ["fjall"]
+
+# The same rows and the same questions against SQLite, 10k/50k/100k rows
+# (docs/internals/benchmarks.md, "okm against SQLite").
+[[bench]]
+name = "vs_sqlite"
+harness = false
+required-features = ["fjall", "redb"]
 
 [[example]]
 name = "py_helper"
