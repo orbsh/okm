@@ -1001,6 +1001,162 @@ fn load(c: &mut Criterion, n: u64) {
     g.finish();
 }
 
+// ---------- the graph: many small hops ----------
+
+/// The traversal corpus: 100 000 nodes at average out-degree 10 — a million
+/// edges — walked from 1 000 seeds. Both stores keep the edge keyed by
+/// `(src, dst)` and only read KEYS on a hop, because the neighbour's identity is
+/// in the key on both sides: a `WITHOUT ROWID` table whose primary key is
+/// `(src, dst)` and a primary entry whose key is the same pair. Neither pays for
+/// a row read per edge, so the number is the hop, not the payload.
+const NODES: u64 = 100_000;
+const DEGREE: u64 = 10;
+const SEEDS: u64 = 1_000;
+/// Hop counts: one step (the unit cost), two (frontier × 10), four (saturated —
+/// the frontier is nearly every node by then).
+const HOPS: [u8; 3] = [1, 2, 4];
+
+#[derive(KeyEncode, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub struct AdjKey {
+    pub src: u64,
+    pub dst: u64,
+}
+
+#[derive(DocumentEncode, Clone, PartialEq, Debug)]
+#[ok_ref(AdjKey)]
+#[ok_ns(13)]
+pub struct AdjEdge {
+    pub weight: u32,
+}
+
+type AdjCol = Collection<FjallStore, AdjKey, AdjEdge>;
+
+fn edge_of(i: u64) -> (AdjKey, AdjEdge) {
+    let src = i / DEGREE;
+    // Scattered successors: a hop really jumps, which is the case a cache would
+    // otherwise flatter.
+    let dst = (i.wrapping_mul(2_654_435_761) >> 8) % NODES;
+    (
+        AdjKey { src, dst },
+        AdjEdge {
+            weight: (i % 97) as u32,
+        },
+    )
+}
+
+/// The graph's schema on the SQLite side: a clustered key on `(src, dst)` and no
+/// other index — the same access the OKM side has.
+const GRAPH_SCHEMA: &str = "
+    PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=NORMAL;
+    CREATE TABLE edges (src INTEGER NOT NULL, dst INTEGER NOT NULL, w INTEGER NOT NULL,
+                        PRIMARY KEY (src, dst)) WITHOUT ROWID;
+    CREATE TEMP TABLE seeds (n INTEGER PRIMARY KEY);
+";
+
+/// okm: k hops from the seeds, deduplicating `(node, depth)` — the same set a
+/// `WITH RECURSIVE ... UNION` produces, so both sides answer one question.
+fn walk_okm(col: &AdjCol, hops: u8) -> usize {
+    use std::collections::HashSet;
+    let mut reached: HashSet<(u64, u8)> = (0..SEEDS).map(|n| (n, 0)).collect();
+    let mut frontier: Vec<u64> = (0..SEEDS).collect();
+    for depth in 1..=hops {
+        let mut next: Vec<u64> = Vec::new();
+        for &src in &frontier {
+            let probe = AdjKey::prefix().src(src).finish();
+            for k in col.scan_keys(&probe) {
+                let k = k.unwrap();
+                if reached.insert((k.dst, depth)) {
+                    next.push(k.dst);
+                }
+            }
+        }
+        frontier = next;
+    }
+    reached.len()
+}
+
+const HOP_SQL: &str = "
+    WITH RECURSIVE reach(n, d) AS (
+        SELECT n, 0 FROM seeds
+        UNION
+        SELECT e.dst, r.d + 1 FROM edges e JOIN reach r ON e.src = r.n WHERE r.d < ?1
+    ) SELECT count(*) FROM reach";
+
+fn walk_sqlite(conn: &Connection, hops: u8) -> i64 {
+    let mut st = conn.prepare_cached(HOP_SQL).unwrap();
+    st.query_row(params![hops], |r| r.get(0)).unwrap()
+}
+
+fn graph(c: &mut Criterion) {
+    let edges = NODES * DEGREE;
+
+    // One fixture per store, built once, walked by every arm.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let db = fjall::Database::create_or_recover(fjall::Config::new(dir.path())).unwrap();
+    let store = FjallStore::from_db(db.clone(), "graph").unwrap();
+    let col: AdjCol = Collection::open(store).unwrap();
+    let mut batch = Batch::default();
+    for i in 0..edges {
+        let (k, e) = edge_of(i);
+        col.save_with_prev_into(&mut batch, &k, &e, None).unwrap();
+        if (i + 1) % BATCH_ROWS == 0 {
+            col.commit_batch(&batch).unwrap();
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        col.commit_batch(&batch).unwrap();
+    }
+    black_box(db.compactions_completed());
+
+    let sql_path = dir.path().join("graph.sqlite");
+    let conn = Connection::open(&sql_path).unwrap();
+    conn.execute_batch(GRAPH_SCHEMA).unwrap();
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut ins = tx
+                .prepare("INSERT INTO edges (src, dst, w) VALUES (?1, ?2, ?3)")
+                .unwrap();
+            let mut seed = tx.prepare("INSERT INTO seeds (n) VALUES (?1)").unwrap();
+            for n in 0..SEEDS {
+                seed.execute(params![n as i64]).unwrap();
+            }
+            for i in 0..edges {
+                let (k, e) = edge_of(i);
+                ins.execute(params![k.src as i64, k.dst as i64, e.weight as i64])
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    conn.execute_batch("ANALYZE").unwrap();
+
+    // The arms are comparable only if both stores answer the same question: one
+    // assertion, at the deepest hop, before anything is timed.
+    assert_eq!(
+        walk_okm(&col, 4) as i64,
+        walk_sqlite(&conn, 4),
+        "the two stores must reach the same set"
+    );
+
+    let mut g = c.benchmark_group("graph_100000");
+    g.sample_size(10);
+    g.measurement_time(Duration::from_secs(20));
+    g.throughput(Throughput::Elements(NODES * DEGREE));
+
+    for &hops in &HOPS {
+        g.bench_function(format!("okm/{hops}_hop"), |b| {
+            b.iter(|| black_box(walk_okm(&col, hops)))
+        });
+        g.bench_function(format!("sqlite/{hops}_hop"), |b| {
+            b.iter(|| black_box(walk_sqlite(&conn, hops)))
+        });
+    }
+    g.finish();
+}
+
 fn main() {
     let mut c: Criterion<_> = Criterion::default().configure_from_args();
     for &n in &SCALES {
@@ -1010,5 +1166,6 @@ fn main() {
         drop(f);
         load(&mut c, n);
     }
+    graph(&mut c);
     c.final_summary();
 }
