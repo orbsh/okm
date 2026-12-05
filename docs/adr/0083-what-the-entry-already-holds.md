@@ -98,7 +98,7 @@ The primary-as-access-method half landed after it, and it landed better than the
 
 ```rust
 fn scan_range_visit(&self, begin: &[u8], end: Option<&[u8]>,
-                    f: &mut dyn FnMut(&[u8], &[u8]) -> ControlFlow<()>) -> Result<()>;
+                    f: &mut dyn FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>>) -> Result<()>;
 ```
 
 The default loops over `scan_range` and calls `f`, so an engine that cannot borrow inherits correct
@@ -109,11 +109,22 @@ override hands the closure real borrows and allocates nothing per entry. fjall y
 `Slice` view from `Guard::into_inner()`, and `as_ref()` on it is not a copy — that override is the
 331 ns arm we measured against 363 with the `Vec` copies.
 
-The single-stream verbs move onto it: `scan_keys` (and so the primary page), the covered walk,
-`count`, the export, the changelog append. The set operators do not move: an intersection needs two
-streams in lockstep and a callback cannot be pulled, so buffering one side to fit would cost more
-than the copies it saves. `scan_range` stays — for those operators, and as the definition the
-visitor's default is written against.
+The verbs that FOLD move onto it, and the ones that answer owned items do not — which is a smaller
+set than it looked like on paper. The rebuild's delete sweep moved first, and it got simpler doing
+so: it commits its chunk BETWEEN visits and resumes from the face's own prefix, because the entries
+it just deleted are gone, so no key has to be kept across the boundary. `scan_keys`, `scan` and the
+covered walk did not move: their items are `Vec<Key>`, `PrefixKey` and decoded fields, so the copies
+the walk would save are copies the caller asked for. Moving them means handing out borrowed items —
+the lending iterator this ADR rejects a paragraph down. The set operators never qualified: an
+intersection needs two streams in lockstep and a callback cannot be pulled.
+
+**Measured on the one arm where it can be isolated** (1 000-entry primary window, 100 000 rows, warm):
+fjall's raw range is 401 µs through the iterator and 337 µs through the visitor — 401 to 336 ns an
+entry, **16 %**, not the 9 % the index walk suggested, because a primary entry carries a larger value
+than an index entry does. redb gains nothing measurable here, and that is consistent with its own
+probe: copying out of its page cache was already free (135.4 ns with the copies, 136.4 without), so
+the copy was never redb's cost. The typed page stayed at 455–481 µs across both, which is the
+boundary above restated as a number.
 
 Two constraints are part of the decision rather than details of an implementation. The slices are
 valid only for the duration of the call, so whatever the caller keeps it copies (a primary key of
@@ -122,9 +133,9 @@ on the same snapshot. And a second surface has to agree byte for byte with the f
 implementation is what makes that agreement free, because it *is* the iterator, and every override is
 the thing under test.
 
-**Order, not alternatives.** The visitor recovers 32 ns of a 363 ns walk (9 %; ~15 % once the model's
-own `RawHit` copies are counted), while decisions 1 and 2 recover 3–4x each on the paths they touch.
-It is the third step, after both.
+**Order, not alternatives.** The visitor recovers 16 % of a raw primary walk (401 → 336 ns an
+entry) and nothing on the typed verbs, while decisions 1 and 2 recover 3–6x on the paths they touch.
+It is the third step, after both — and, measured, the smallest of the three by an order of magnitude.
 
 ## Rejected
 
