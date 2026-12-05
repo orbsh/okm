@@ -111,6 +111,9 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 ## Open
 
+- [ ] The primary answers rows and a batch answers by key — two of the three costs the SQLite comparison priced: a primary scan that returns the payload it already holds (`CARRIES_ROW`, `scan::<Primary>(..).parts::<(Key, Row)>`), and a `Batch` that answers by key instead of reverse-scanning its ops — ADR-0083
+- [ ] A zero-copy walk as a visitor — `VirtualStorage::scan_range_visit` with a default over `scan_range`; redb passes slices out of the page cache, fjall passes its `Slice` views, single-stream verbs only (set operators stay on the iterator) — after the two above — ADR-0083 §3
+- [ ] redb's point read opens a read transaction and a table handle per call (0.36 + 0.40 µs around a 0.30 µs lookup) — keep one `ReadOnlyTable` behind a lock and drop it before every write, → ~0.33 µs — ADR-0084
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
 

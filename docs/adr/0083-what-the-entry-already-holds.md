@@ -1,0 +1,157 @@
+# ADR-0083: What the entry already holds is the answer
+
+**Status**: Decided 2026-12-05, no code yet — the work is the PLAN item this record creates. The
+numbers are the cross-store comparison in `docs/internals/benchmarks.md` ("The same rows in a SQLite
+file"), 100 000 rows, one machine.
+
+Three costs the comparison priced, in the order they are worth taking: a typed primary scan that
+answers keys and then reads every row again, a batch whose read-through answers by scanning its own
+op list, and a walk that copies bytes the engine is still holding. None of the three is the engine's
+or SQLite's. At 100 000 rows the first is 1.6 ms of a 2.07 ms page (11x SQLite's 195 ns per row), the
+second is 14.1 µs per row against 6.2–7.0 for one put per row — the batched path is *slower* than the
+unbatched one, 2.8–8.5 µs per row on SQLite's side — and the third is 32 ns per entry of the covered
+walk (363 against 331).
+
+## Context
+
+**The page.** `scan_keys(&PrefixProbe<K>)` walks the table's primary entries and decodes `K` out of
+each one. A primary entry is `[header][slot 0][key] → payload`: the iterator hands back both halves,
+`scan_keys` keeps the key and drops the value (`let (full, _value) = item?`). A caller that wants
+rows therefore reads each key again through `get_row`, and the page costs one primary walk
+(0.38 ms per 1 000 rows) plus 1 000 point reads (1.84 µs each). Bare fjall walking the same 1 000
+entries *with* their values takes 448 µs, bare redb 183 µs — redb is already at SQLite's own 195 µs
+per row. The second read is 75–80 % of the page and it is not the store's.
+
+**The batch.** `Batch` is a byte buffer plus `ops: Vec<OpSpan>`. `BatchStore::get` answers by
+scanning `ops` in reverse for the key. That is the right shape for a one-row batch, and a quadratic
+one for a thousand-row batch: each row's `save_with_prev_into(prev = None)` reads the previous row
+through the store view, so a 1 000-row batch (≈4 000 ops: primary plus three index entries per row)
+performs ~2 M op comparisons per commit. Measured: 14 µs per row batched against 6.2–7.0 per row
+unbatched, at 10k, 50k and 100k alike — the flat ratio is the tell that it is the scan, not the
+engine.
+
+**Why the primary has no way to say "give me the row".** `parts` exists and names exactly this:
+`Parts<I: KvIndex>` with `Fields`, `Key`, `Row`, `Include`, and `Row` is documented as "the only part
+that reads the store". But `I` is an index: the derive emits a marker per `#[ok_index]`, and the
+primary slot (`PRIMARY_SLOT = 0x00`) is not one. So the one entry type whose value *is* the payload
+is the one that cannot name `Row` — and naming `Row` on a secondary index is a fetch, not a
+shortcut, because that entry's value is the `includes` bytes.
+
+**The copies.** Every entry crosses the engine boundary as `(Vec<u8>, Vec<u8>)`: `guard_item` in the
+fjall adapter copies both halves out of the view the engine already has (`k.to_vec()`, `v.to_vec()`,
+`fjall_backend.rs:220`), and the scan copies the key again into `RawHit`'s segment and tail. The
+engine itself is not the obstacle — fjall's `Slice` is a refcounted view into the block, and redb's
+`OwnedRange` yields slices into the page cache. Measured on the same walk: 363 ns per entry with the
+copies, 331 without (`fjall/index_scan_nocopy`).
+
+## Decision
+
+**1. The primary is an access method with no fields, and `Row` reads the entry it was given.**
+
+The derive emits one more marker per document — the primary's — implementing `KvIndex` with
+`FIELDS = ()`, `INCLUDES = ()`, `SLOT = PRIMARY_SLOT`. `KvIndex` gains one associated constant,
+`CARRIES_ROW: bool` (default `false`, `true` on the primary marker): it says what the entry's value
+IS. `Part::Row` then answers from the value it already has when `CARRIES_ROW`, and fetches
+otherwise; `decode_covered` on the primary is unreachable by construction (nothing declares
+`includes` on it) and is an `unreachable!` rather than a silent empty answer.
+
+`scan_keys` does not disappear and does not grow a sibling: it becomes
+`scan::<Primary>(probe).parts::<(Key,)>()`, so the key-only shape stays one call and the row shape is
+`parts::<(Key, Row)>` on the same verb. One semantics, one API — the axis is the parts tuple, which
+is where the repository already put every other "which payload do you want" question (ADR-0005,
+ADR-0035).
+
+**2. A batch answers by key, not by scanning its ops.**
+
+`Batch` keeps a hash index beside `ops`: `HashMap<u64, u32>` from the key's hash to the newest op
+index that holds it. `BatchStore::get` hashes, looks up, and compares the bytes at that index (a hash
+collision falls back to the reverse scan from there, which is what the current code does in all
+cases). `Batch::clear` clears it with the ops; `put`/`del` overwrite the entry for their hash (newest
+wins, which is the contract the reverse scan implements today).
+
+The index costs ~16 B per op and is built only by writers that use it — a batch committed straight to
+the store never touches it — so the one-row write path, which is the default shape, pays nothing.
+
+**Expected, from the measured components.** The page drops from 2.07 µs to ~0.6 µs per row on fjall
+and from 1.39 µs to ~0.3 µs on redb (the bare `(key, value)` walk plus a payload decode), i.e. from
+11x and 7x of SQLite to ~3x and ~1.5–2x. The batched load drops from 14 µs to at most the per-row
+put (7 µs, since commit work is removed) and, by the same accounting, to ~3–5 µs per row — ahead of
+SQLite's 8.5 µs at 100 000 rows and behind its 2.8 µs at 10 000.
+
+**3. A zero-copy walk is a visitor over the engine's own bytes, and it stops at the set operators.**
+
+`VirtualStorage` gains one method, with a default implementation:
+
+```rust
+fn scan_range_visit(&self, begin: &[u8], end: Option<&[u8]>,
+                    f: &mut dyn FnMut(&[u8], &[u8]) -> ControlFlow<()>) -> Result<()>;
+```
+
+The default loops over `scan_range` and calls `f`, so an engine that cannot borrow inherits correct
+behaviour and pays exactly what it pays today — the method is an optional capability, not a new
+obligation. Two engines override it. redb already holds the bytes: `RedbScan` iterates
+`OwnedRange<&'static [u8], &'static [u8]>` and `k.value()` is a slice into the page cache, so its
+override hands the closure real borrows and allocates nothing per entry. fjall yields the refcounted
+`Slice` view from `Guard::into_inner()`, and `as_ref()` on it is not a copy — that override is the
+331 ns arm we measured against 363 with the `Vec` copies.
+
+The single-stream verbs move onto it: `scan_keys` (and so the primary page), the covered walk,
+`count`, the export, the changelog append. The set operators do not move: an intersection needs two
+streams in lockstep and a callback cannot be pulled, so buffering one side to fit would cost more
+than the copies it saves. `scan_range` stays — for those operators, and as the definition the
+visitor's default is written against.
+
+Two constraints are part of the decision rather than details of an implementation. The slices are
+valid only for the duration of the call, so whatever the caller keeps it copies (a primary key of
+fixed width, a decoded include — 16 bytes, not the entry), and a closure must not open another cursor
+on the same snapshot. And a second surface has to agree byte for byte with the first: the default
+implementation is what makes that agreement free, because it *is* the iterator, and every override is
+the thing under test.
+
+**Order, not alternatives.** The visitor recovers 32 ns of a 363 ns walk (9 %; ~15 % once the model's
+own `RawHit` copies are counted), while decisions 1 and 2 recover 3–4x each on the paths they touch.
+It is the third step, after both.
+
+## Rejected
+
+**A second verb (`scan_rows`, `scan_documents_lazy`).** The same question with a different name:
+"which payload do you want" is already a type parameter, and a verb would fork every future part of
+the answer (fields for a primary are empty, includes do not exist) into a parallel API. `parts` is
+the place the answer belongs; the primary's absence from it was an omission, not a design.
+
+**A lending iterator instead of a visitor.** `ScanIter` is a public enum with one arm per engine, so
+changing its item type from `(Vec<u8>, Vec<u8>)` to a borrow rewrites all nine `scan_range`
+implementations (`fjall`, `redb`, `nest` three times, `changelog`, `testing`, the `okm-vector`
+fixture, the default), every consumer (`okm-query`'s set operators, `graph`, `wire`, the lake, wasm)
+from a `for` loop to a `while let` over a lending `next`, and the engine contract itself (ADR-0010) —
+for a saving the visitor reaches without changing any of it. fjall cannot even produce a borrowed
+item: `Guard::key`, `Guard::value` and `Guard::into_inner` all consume the guard and answer owned
+`Slice`s, and `lsm_tree::IterGuard` has the same shape, so a lending contract would still need an
+upstream change before the default engine could honour it.
+
+**Rebuilding a sorted op index on each `get`.** Still `O(n log n)` per row when pushes and reads
+interleave, which is exactly the `save_with_prev_into` pattern.
+
+**Declaring `includes` for every column so scans can be covered.** That is the write-side mirror of
+this ADR's problem: it moves the cost to every write and only pays for the columns the caller guessed
+right.
+
+## Consequences
+
+`Hit::value()` changes meaning by access method — the payload on the primary, the `includes` bytes on
+an index — so `Hit` documents it and the two `Part`s that read it (`Row`, `Include`) are the only
+place that branch on `CARRIES_ROW`. `Part::Include` on the primary is a compile-time-empty selection
+(`INCLUDES = ()`), not a runtime test.
+
+The primary marker is emitted per document, so a hand-written `KvIndex` implementation (tests,
+bindings) is no longer the only way to make a table scannable — but nothing in the assembly path
+grows an argument: the marker is a type, not a value, and `Collection` does not know it exists.
+
+`scan_documents_raw` stays: it answers the pair of slots (ADR-0035) and is not this verb.
+
+**What this does not fix.** The 4.7x that a covered walk pays against SQLite's covering index is the
+engine's iterator: the visitor takes the copies out of it (9 %), and the merge across memtable and
+SSTs with an MVCC comparison per entry stays exactly where it is — closing that would take a
+different engine or in-page records, not a read path. Point reads, writes and ingest were already
+OKM's; the page, the batched load and the copies were the three measurable holes the comparison
+found, and this closes them.
