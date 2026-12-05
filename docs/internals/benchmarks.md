@@ -196,6 +196,40 @@ The seeding phase is the other half of the story: `Collection::put` commits per 
 - **The documents are the same size; the files are not.** 73–76 B per row on both sides is the encoding meeting its own claim — OKM stores four entries per row (primary plus three indexes) in that. SQLite's db file is quoted as loaded, with no `VACUUM`: 71 B/row at 50 000 and 146 at 100 000 is a clustered B-tree receiving interleaved inserts, i.e. page fill, which is why the space question is answered properly at five million rows in the section above and only sketched here. fjall's journal is the same fixed 64 MiB allocation as everywhere in this document, excluded from the data column and shown beside it.
 - **What this does not say.** One machine, one thread, warm cache; the SQLite autocommit arm moves 2–3x run to run, so read its column as "hundreds of microseconds per row" and the OKM column as the stable one. Reduce, capture and the changelog are not in these tables, and neither is Parquet: this is the same-kind-of-thing comparison, not the whole case for or against a store.
 
+## The graph: a million edges, k hops
+
+100 000 nodes at average out-degree 10, walked from 1 000 seeds. Both stores key
+the edge by `(src, dst)` and read only keys on a hop — SQLite a `WITHOUT ROWID`
+table with that primary key, OKM a primary entry with that key — so a hop costs
+what a hop costs, not a row assembly. Both deduplicate `(node, depth)`, i.e. the
+arms answer one reachability question, asserted before timing.
+
+| hops | okm (fjall) | sqlite | ns per edge read |
+|---|---|---|---|
+| 1 | **9.82 ms** | 14.17 ms | 982 vs 1 417 |
+| 2 | **128.8 ms** | 158.0 ms | 1 171 vs 1 436 |
+| 4 | 2.161 s | **1.867 s** | 1 024 vs 885 |
+
+- **The order flips at depth, and each side flips for its own reason.** OKM wins
+  one and two hops by 1.4x and 1.2x; SQLite wins four by 1.16x. OKM's cost is
+  per SOURCE, not per hop: 10 µs for a node with ten edges, unchanged from the
+  first hop to the fourth, because that is what opening a prefix scan per source
+  costs (setup, not the ten bytes it returns). SQLite's per-hop cost is
+  per QUERY — the recursive CTE's machinery, ~13 ms of it at one hop — and its
+  per-row marginal is cheaper than OKM's (80 ns in a covered walk against 400),
+  so the more edges a hop reads, the better SQLite looks. Deep traversal is the
+  one place in this document where the row store wins, and it wins on arithmetic
+  rather than on structure.
+- **What that says to do.** The lever for a deep walk is not a faster point read,
+  it is one scan instead of N: a frontier is a sorted set of sources, so N
+  adjacent ones are one range. OKM cannot express that today — every source is
+  its own `scan_keys` — and SQLite cannot either, which is why the fix belongs
+  on the OKM side as a multi-source hop (open for it in PLAN.md).
+- **What this does not say.** One machine, one thread, warm cache, and the SQLite
+  graph ride a 13.9 MiB file with its WAL drained. Out-degree 10 and scattered
+  successors: a graph whose neighbours are contiguous in key order would favour
+  whichever side exploits that, and neither arm does.
+
 ## Space: the same rows in OKM, Parquet, PostgreSQL 18 and InnoDB
 
 `cargo run -p okm-core --release --example size_vs_parquet --features fjall`
