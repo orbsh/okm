@@ -72,11 +72,7 @@ wins, which is the contract the reverse scan implements today).
 The index costs ~16 B per op and is built only by writers that use it — a batch committed straight to
 the store never touches it — so the one-row write path, which is the default shape, pays nothing.
 
-**Expected, from the measured components.** The page drops from 2.07 µs to ~0.6 µs per row on fjall
-and from 1.39 µs to ~0.3 µs on redb (the bare `(key, value)` walk plus a payload decode), i.e. from
-11x and 7x of SQLite to ~3x and ~1.5–2x. The batched load drops from 14 µs to at most the per-row
-put (7 µs, since commit work is removed) and, by the same accounting, to ~3–5 µs per row — ahead of
-SQLite's 8.5 µs at 100 000 rows and behind its 2.8 µs at 10 000.
+**Measured so far.** The batch's key index landed the same day: the batched load goes 14.1 → 10.8 / 10.9 / 11.0 µs per row at 10k / 50k / 100k (22 %, flat in the store's size). So the op scan was about a third of the gap, and the forecast above — which this paragraph replaces — was wrong: the remainder is not the walk, and the batched arm also reads every row's predecessor, which the per-row `put` column does not. The page is unmeasured, because the primary-as-access-method half is not written yet; the PLAN item is where it waits.
 
 **3. A zero-copy walk is a visitor over the engine's own bytes, and it stops at the set operators.**
 

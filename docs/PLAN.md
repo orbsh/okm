@@ -111,9 +111,10 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 ## Open
 
-- [ ] The primary answers rows and a batch answers by key — two of the three costs the SQLite comparison priced: a primary scan that returns the payload it already holds (`CARRIES_ROW`, `scan::<Primary>(..).parts::<(Key, Row)>`), and a `Batch` that answers by key instead of reverse-scanning its ops — ADR-0083
-- [ ] A zero-copy walk as a visitor — `VirtualStorage::scan_range_visit` with a default over `scan_range`; redb passes slices out of the page cache, fjall passes its `Slice` views, single-stream verbs only (set operators stay on the iterator) — after the two above — ADR-0083 §3
-- [ ] redb's point read opens a read transaction and a table handle per call (0.36 + 0.40 µs around a 0.30 µs lookup) — keep one `ReadOnlyTable` behind a lock and drop it before every write, → ~0.33 µs — ADR-0084
+- [x] 2026-12-05 — a batch answers by key: `Batch` carries a key→op index that starts at 64 ops, so the read-through is a probe instead of a backward walk; the batched load goes 14.1 → 10.8 / 10.9 / 11.0 µs per row and the rest of that gap is not the walk — ADR-0083 §2
+- [x] 2026-12-05 — redb keeps one read handle and drops it before every write: `ReadOnlyTable` owns its transaction guard, so a point read stops paying 0.36 + 0.40 µs of ceremony (1.06–1.16 µs → 348–463 ns) — ADR-0084
+- [ ] The primary answers rows — `CARRIES_ROW` on the derive-emitted primary marker, `parts::<(Key, Row)>` decoding the value the entry already holds instead of fetching it (the page: 2.07 ms / 1.39 ms for 1 000 rows) — ADR-0083 §1
+- [ ] A zero-copy walk as a visitor — `VirtualStorage::scan_range_visit` with a default over `scan_range`; redb passes slices out of the page cache, fjall passes its `Slice` views, single-stream verbs only (set operators stay on the iterator) — after the primary answer — ADR-0083 §3
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
 
