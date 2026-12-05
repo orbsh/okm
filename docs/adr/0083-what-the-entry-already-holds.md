@@ -48,18 +48,34 @@ copies, 331 without (`fjall/index_scan_nocopy`).
 
 **1. The primary is an access method with no fields, and `Row` reads the entry it was given.**
 
-The derive emits one more marker per document — the primary's — implementing `KvIndex` with
-`FIELDS = ()`, `INCLUDES = ()`, `SLOT = PRIMARY_SLOT`. `KvIndex` gains one associated constant,
-`CARRIES_ROW: bool` (default `false`, `true` on the primary marker): it says what the entry's value
-IS. `Part::Row` then answers from the value it already has when `CARRIES_ROW`, and fetches
-otherwise; `decode_covered` on the primary is unreachable by construction (nothing declares
-`includes` on it) and is an `unreachable!` rather than a silent empty answer.
+`KvIndex` gains one associated constant, `CARRIES_ROW: bool` (default `false`): it says what an
+entry's value IS. Every declared index answers `false` — its value is the `includes` segment — and
+one access method per table answers `true`: `Primary<R>`, a generic zero-field marker in okm-core,
+`FIELDS = &[]`, `INCLUDES = &[]`, `KEY_PREFIX = &[]`, `Fields = ()`, `Covered = ()`,
+`SLOT = PRIMARY_SLOT`. It is generic over the document instead of emitted per document by the
+derive, because it declares nothing: no field list, no slot of its own, no schema entry, no write
+path. It is a READ view of a layout that already exists, so a new marker per table would be a name
+for a thing that has no declaration — and a generated name is a name a caller has to spell.
 
-`scan_keys` does not disappear and does not grow a sibling: it becomes
-`scan::<Primary>(probe).parts::<(Key,)>()`, so the key-only shape stays one call and the row shape is
-`parts::<(Key, Row)>` on the same verb. One semantics, one API — the axis is the parts tuple, which
-is where the repository already put every other "which payload do you want" question (ADR-0005,
-ADR-0035).
+`Part::Row` then answers from the value it already has when `CARRIES_ROW`, and fetches otherwise.
+The decode is not `R::decode_payload` alone: it is `Collection::decode_row`, the same half of
+`get_row` that does no reading, so embedded references and vocab labels dereference exactly as they
+do on a point read — a scan that returned a differently-filled document would be a second row shape
+by the back door. `Hit` carries two closures for this reason, `fetch` (key → row) and `decode`
+(payload → row); `decode` is dead weight on an index scan and costs a null pointer.
+
+The probe means something slightly different here, and the mechanism is one branch: on an index, the
+probe names a FIELD prefix and must fit inside the entry's field segment; on the primary there is no
+field segment, so the probe names a KEY prefix and reaches into the tail. `Scan::matched` reads
+`CARRIES_ROW` and asks the other question — does the entry hold at least the bytes the probe named —
+where the range bound has already fixed the leading bytes.
+
+`scan_keys` stays, and is not a second verb for the same question: it also filters to keys that
+COMPLETE exactly (`PrefixProbe::taken`), which is what a truncated key prefix needs. The primary
+scan answers every entry in the prefix range with its full key, which is the shape a page walk
+wants. `scan::<Primary<R>>(probe).parts::<(Key,)>()` is the general form; the axis for "which
+payload do you want" is the parts tuple, where the repository already put every other such question
+(ADR-0005, ADR-0035).
 
 **2. A batch answers by key, not by scanning its ops.**
 
@@ -72,7 +88,9 @@ wins, which is the contract the reverse scan implements today).
 The index costs ~16 B per op and is built only by writers that use it — a batch committed straight to
 the store never touches it — so the one-row write path, which is the default shape, pays nothing.
 
-**Measured so far.** The batch's key index landed the same day: the batched load goes 14.1 → 10.8 / 10.9 / 11.0 µs per row at 10k / 50k / 100k (22 %, flat in the store's size). So the op scan was about a third of the gap, and the forecast above — which this paragraph replaces — was wrong: the remainder is not the walk, and the batched arm also reads every row's predecessor, which the per-row `put` column does not. The page is unmeasured, because the primary-as-access-method half is not written yet; the PLAN item is where it waits.
+**Measured, in two halves.** The batch's key index landed the same day: the batched load goes 14.1 → 10.8 / 10.9 / 11.0 µs per row at 10k / 50k / 100k (22 %, flat in the store's size). So the op scan was about a third of the gap, and the forecast above — which this paragraph replaces — was wrong: the remainder is not the walk, and the batched arm also reads every row's predecessor, which the per-row `put` column does not.
+
+The primary-as-access-method half landed after it, and it landed better than the forecast: a 1 000-row page at 100 000 rows goes 2.07 ms → 0.48 ms on fjall (4.3x) and 1.39 ms → 0.24 ms on redb (5.9x). The bare engines with their values walk the same window in 448 µs and 183 µs, so what is left above them is the payload decode — 33 ns and 52 ns a row. Against SQLite's 191–195 µs the page is now 2.5x (fjall) and 1.2x (redb) instead of 10x and 7x.
 
 **3. A zero-copy walk is a visitor over the engine's own bytes, and it stops at the set operators.**
 

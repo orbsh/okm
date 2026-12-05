@@ -113,7 +113,7 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 - [x] 2026-12-05 — a batch answers by key: `Batch` carries a key→op index that starts at 64 ops, so the read-through is a probe instead of a backward walk; the batched load goes 14.1 → 10.8 / 10.9 / 11.0 µs per row and the rest of that gap is not the walk — ADR-0083 §2
 - [x] 2026-12-05 — redb keeps one read handle and drops it before every write: `ReadOnlyTable` owns its transaction guard, so a point read stops paying 0.36 + 0.40 µs of ceremony (1.06–1.16 µs → 348–463 ns) — ADR-0084
-- [ ] The primary answers rows — `CARRIES_ROW` on the derive-emitted primary marker, `parts::<(Key, Row)>` decoding the value the entry already holds instead of fetching it (the page: 2.07 ms / 1.39 ms for 1 000 rows) — ADR-0083 §1
+- [x] 2026-12-05 — the primary answers rows: `Primary<R>` is an access method whose entries already hold the payload (`CARRIES_ROW`), so `Row` is a decode; the 1 000-row page goes 2.07 → 0.48 ms on fjall and 1.39 → 0.24 ms on redb, 2.5x and 1.2x of SQLite instead of 10x and 7x — ADR-0083 §1
 - [ ] A zero-copy walk as a visitor — `VirtualStorage::scan_range_visit` with a default over `scan_range`; redb passes slices out of the page cache, fjall passes its `Slice` views, single-stream verbs only (set operators stay on the iterator) — after the primary answer — ADR-0083 §3
 - [ ] Optimistic CAS write (`save_with_cas`) — deferred 2026-10-31, no owner
 - [ ] A bitmap index for set membership (Roaring) — recorded, not designed; reopens on a measured reuse ratio — `docs/ideas/bitmap-index.md`
