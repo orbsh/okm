@@ -676,8 +676,16 @@ impl Batch {
     }
 
     /// The newest op for `key` against whatever index state exists: a probe when
-    /// the index is on (the bytes are compared, so a hash collision degrades to
-    /// the walk), the reverse walk the batch used to do in every case otherwise.
+    /// the index is on, the reverse walk before it starts.
+    ///
+    /// A MISS is an answer, not a reason to walk. Once the index is on it holds
+    /// every op the batch has made, so a key it does not know is a key the batch
+    /// has not touched — and a caller reading keys that are NOT pending (a load:
+    /// every row is new) would otherwise walk the whole op list per read, which
+    /// is the quadratic this index was built to remove. Only a hash COLLISION —
+    /// a probe that lands on different bytes — falls back to the walk, because
+    /// the map remembers one op per hash and a second key sharing it is the one
+    /// thing the probe cannot rule out.
     pub fn pending(&self, key: &[u8]) -> Option<Option<&[u8]>> {
         if self.index_started
             && let Some(&idx) = self.index.get(&key_hash(key))
@@ -686,7 +694,17 @@ impl Batch {
             if k == key {
                 return Some(v);
             }
+            return self.walk(key);
         }
+        if self.index_started {
+            return None;
+        }
+        self.walk(key)
+    }
+
+    /// The newest op for `key`, walking the op list backwards — what `pending`
+    /// is before the index starts, and its collision fallback after.
+    fn walk(&self, key: &[u8]) -> Option<Option<&[u8]>> {
         self.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v)
     }
 
