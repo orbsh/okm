@@ -638,12 +638,12 @@ impl Batch {
     /// the index is on (the bytes are compared, so a hash collision degrades to
     /// the walk), the reverse walk the batch used to do in every case otherwise.
     pub fn pending(&self, key: &[u8]) -> Option<Option<&[u8]>> {
-        if self.index_started {
-            if let Some(&idx) = self.index.get(&key_hash(key)) {
-                let (k, v) = resolve(&self.bytes, self.ops[idx as usize]);
-                if k == key {
-                    return Some(v);
-                }
+        if self.index_started
+            && let Some(&idx) = self.index.get(&key_hash(key))
+        {
+            let (k, v) = resolve(&self.bytes, self.ops[idx as usize]);
+            if k == key {
+                return Some(v);
             }
         }
         self.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v)

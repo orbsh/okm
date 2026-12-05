@@ -27,6 +27,10 @@ const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("okm");
 /// share the file and its single-writer discipline. Reads are
 /// concurrent (read transactions), writes serialize on redb's
 /// transaction tracker.
+/// The cached read handle's shape, spelled once (ADR-0084): `redb`'s table
+/// handle borrows nothing, so the slot is `'static` in both directions.
+type ReadSlot = Option<ReadOnlyTable<&'static [u8], &'static [u8]>>;
+
 #[derive(Clone)]
 pub struct RedbStore {
     db: std::sync::Arc<Database>,
@@ -38,7 +42,7 @@ pub struct RedbStore {
     /// of 0.36 + 0.40 µs of transaction ceremony around one. Shared by clones
     /// (one store, one handle) and emptied BEFORE every write: a handle that
     /// outlived a commit would stop answering with the row that commit wrote.
-    read: std::sync::Arc<std::sync::Mutex<Option<ReadOnlyTable<&'static [u8], &'static [u8]>>>>,
+    read: std::sync::Arc<std::sync::Mutex<ReadSlot>>,
 }
 
 impl RedbStore {
@@ -77,8 +81,14 @@ impl RedbStore {
                 Err(e) => return Err(eng(e)),
             }
         }
-        let table = slot.as_ref().expect("filled above");
-        f(table).map(Some)
+        // The slot was either filled above or this is the table-does-not-exist
+        // path, which returned already — so `None` here means a table that went
+        // away between the check and the read, and the honest answer is the empty
+        // one, not a panic.
+        match slot.as_ref() {
+            Some(table) => f(table).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// A write empties the slot before it starts, so no commit can land under a
