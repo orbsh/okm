@@ -14,7 +14,7 @@
 //! file lock and keyspace).
 
 use crate::engine::storage::{AttachSet, Batch, VirtualStorage};
-use redb::{Database, ReadableDatabase, TableDefinition};
+use redb::{Database, ReadOnlyTable, ReadableDatabase, TableDefinition};
 
 /// The single table holding the whole OKM keyspace (ns prefixes come
 /// with the key encoding itself, so all tables/edges share one redb
@@ -32,6 +32,13 @@ pub struct RedbStore {
     db: std::sync::Arc<Database>,
     /// Tables this handle attested (ADR-0078). Shared by every clone: clones are one store.
     attach: std::sync::Arc<AttachSet>,
+    /// The read handle (ADR-0084). `ReadOnlyTable` carries its own
+    /// `Arc<TransactionGuard>` and no lifetime, so it outlives the call that
+    /// opened it — which is what makes a point read 0.30 µs of lookup instead
+    /// of 0.36 + 0.40 µs of transaction ceremony around one. Shared by clones
+    /// (one store, one handle) and emptied BEFORE every write: a handle that
+    /// outlived a commit would stop answering with the row that commit wrote.
+    read: std::sync::Arc<std::sync::Mutex<Option<ReadOnlyTable<&'static [u8], &'static [u8]>>>>,
 }
 
 impl RedbStore {
@@ -40,6 +47,7 @@ impl RedbStore {
         Ok(Self {
             db: std::sync::Arc::new(Database::create(path)?),
             attach: Default::default(),
+            read: Default::default(),
         })
     }
 
@@ -49,7 +57,36 @@ impl RedbStore {
         Self {
             db,
             attach: Default::default(),
+            read: Default::default(),
         }
+    }
+
+    /// Answer one question against the cached read handle (ADR-0084): open it on
+    /// first use, then hand the table to `f`. `None` means the table does not
+    /// exist yet — an empty keyspace, not a fault, and nothing to cache.
+    fn with_read_handle<T>(
+        &self,
+        f: impl FnOnce(&ReadOnlyTable<&'static [u8], &'static [u8]>) -> crate::error::Result<T>,
+    ) -> crate::error::Result<Option<T>> {
+        let mut slot = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            let txn = self.db.begin_read().map_err(eng)?;
+            match txn.open_table(TABLE) {
+                Ok(t) => *slot = Some(t),
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+                Err(e) => return Err(eng(e)),
+            }
+        }
+        let table = slot.as_ref().expect("filled above");
+        f(table).map(Some)
+    }
+
+    /// A write empties the slot before it starts, so no commit can land under a
+    /// handle that predates it (ADR-0084). A write that then fails leaves the
+    /// slot empty: the next read pays the transaction again and nothing else.
+    fn drop_read_handle(&self) {
+        let mut slot = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = None;
     }
 }
 
@@ -79,6 +116,7 @@ impl VirtualStorage for RedbStore {
     /// inside a write transaction creates it; read paths treat a
     /// missing table as an empty keyspace).
     fn put(&self, key: Vec<u8>, value: Vec<u8>) -> crate::error::Result<()> {
+        self.drop_read_handle();
         let txn = self.db.begin_write().map_err(eng)?;
         {
             let mut table = txn.open_table(TABLE).map_err(eng)?;
@@ -91,6 +129,7 @@ impl VirtualStorage for RedbStore {
     }
 
     fn put_bytes(&self, key: &[u8], value: &[u8]) -> crate::error::Result<()> {
+        self.drop_read_handle();
         let txn = self.db.begin_write().map_err(eng)?;
         {
             let mut table = txn.open_table(TABLE).map_err(eng)?;
@@ -101,15 +140,13 @@ impl VirtualStorage for RedbStore {
     }
 
     fn get(&self, key: &[u8]) -> crate::error::Result<Option<Vec<u8>>> {
-        let txn = self.db.begin_read().map_err(eng)?;
-        // Missing table = empty keyspace (no writes yet).
-        let Ok(table) = txn.open_table(TABLE) else {
-            return Ok(None);
-        };
-        Ok(table.get(key).map_err(eng)?.map(|v| v.value().to_vec()))
+        Ok(self
+            .with_read_handle(|table| Ok(table.get(key).map_err(eng)?.map(|v| v.value().to_vec())))?
+            .flatten())
     }
 
     fn del(&self, key: &[u8]) -> crate::error::Result<()> {
+        self.drop_read_handle();
         let txn = self.db.begin_write().map_err(eng)?;
         {
             let mut table = txn.open_table(TABLE).map_err(eng)?;
@@ -163,6 +200,7 @@ impl VirtualStorage for RedbStore {
     /// own atomicity carries the mapping (the carrier stays
     /// engine-agnostic, Batch, same as fjall).
     fn commit_batch(&self, batch: &Batch) -> crate::error::Result<()> {
+        self.drop_read_handle();
         let txn = self.db.begin_write().map_err(eng)?;
         {
             let mut table = txn.open_table(TABLE).map_err(eng)?;
