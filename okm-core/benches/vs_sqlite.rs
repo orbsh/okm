@@ -31,9 +31,10 @@
 //! **What the arms do NOT hide.** NO reduce is declared: SQLite has no
 //! counterpart, and a reduce would be charged to OKM alone (it is priced on its
 //! own in `core_paths`). The `update` arm rewrites a row's non-indexed columns;
-//! OKM's `put` re-writes its index entries on every write whether the indexed
-//! values changed or not, while SQLite leaves an untouched index alone — that
-//! difference IS part of the model's write cost and is left in the number.
+//! OKM's `put` re-writes its index entries unless the replaced row's own faces
+//! are byte-identical to the new ones (ADR-0086), which is the same shape as
+//! SQLite leaving an untouched index alone — the arms are comparable because
+//! both sides now skip what they can, and neither skip is hidden.
 //! `range_rows` pays one point read per key because that is what the typed
 //! primary verb answered when this record was written; `primary_rows` is the
 //! same page through the primary AS an access method (ADR-0083 §1), where the
