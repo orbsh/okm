@@ -1501,3 +1501,42 @@ fn primary_scan_answers_the_row_the_entry_holds() {
     assert_eq!(one[0].0.decoded.id, 2);
     assert_eq!(one[0].1.as_ref().unwrap().created_at, 20);
 }
+
+/// 重写一行只该写回真正变了的那些面（ADR-0086）：面是 (key, payload) 的纯函数，
+/// 替换掉的那一行已经持有其中大部分。这条测试从读侧验它——`title_len` 在
+/// `includes` 里，所以改它必须写回；`author_id`/`created_at` 是排序段，没变就不
+/// 该出现第二条条目。
+#[test]
+fn rewriting_a_row_writes_back_only_the_faces_that_changed() {
+    let t = <Post as Document>::open(TestStore::default()).unwrap();
+    let (key, row) = mk_post(1, 7, 10, 3);
+    t.put(&key, &row).unwrap();
+    t.put(
+        &key,
+        &Post {
+            title_len: 9,
+            ..row.clone()
+        },
+    )
+    .unwrap();
+
+    // 排序段没变 → 条目键不变，所以这个索引下仍然只有一条条目。
+    let mut prefix = t.header().to_vec();
+    okm_core::index::write_slot(&mut prefix, <ByTimeline as KvIndex>::SLOT);
+    let end = okm_core::engine::storage::prefix_end(&prefix);
+    let entries: Vec<_> = t
+        .store()
+        .scan_range(&prefix, end.as_deref())
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(entries.len(), 1, "one face, written once");
+
+    // 而变了的那个 include 必须是新的值：跳过写回要是多跳了，这里读到的是 3。
+    let covered = t
+        .scan::<ByTimeline>(&[&7u64.to_be_bytes()[..], &10u64.to_be_bytes()[..]].concat())
+        .parts::<(parts::Key, parts::Include)>()
+        .collect::<okm_core::error::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(covered.len(), 1);
+    assert_eq!(covered[0].1.title_len, 9);
+}

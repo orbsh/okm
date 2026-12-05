@@ -786,8 +786,11 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             let document = interned.as_ref().unwrap_or(document);
             // Overwrite detection doubles as the unfold source: the stored
             // document (if any) is exactly what the reduce groups currently
-            // include for this key.
-            let prev = store.get(&pkey)?.map(|v| R::decode_payload(&v));
+            // include for this key. The BYTES are kept too: the faces this row
+            // already has are derivable from them, which is what lets the write
+            // below skip the ones that would land identical (ADR-0086).
+            let prev_raw = store.get(&pkey)?;
+            let prev = prev_raw.as_deref().map(R::decode_payload);
             if let Some(old) = &prev {
                 R::__okm_apply_reduces(&mut store, key, old, header, false)?;
             }
@@ -798,11 +801,11 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             store.put_bytes(&pkey, &payload)?;
             let mut entries = self.entries.borrow_mut();
             entries.clear();
+            // The key bytes are already inside the primary key: `[header][slot][key]`.
+            let key_bytes = &pkey
+                [header.len() + crate::model::index::slot_len(crate::model::index::PRIMARY_SLOT)..];
             match self.entry_layout.as_ref() {
                 Some(layout) => {
-                    // The key bytes are already inside the primary key: `[header][slot][key]`.
-                    let key_bytes = &pkey[header.len()
-                        + crate::model::index::slot_len(crate::model::index::PRIMARY_SLOT)..];
                     layout
                         .produce_encoded(header, key_bytes, &payload, &mut entries)
                         .map_err(|m| crate::error::Error::Corrupt {
@@ -811,8 +814,33 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
                 }
                 None => R::index_entries_into(key, document, header, &mut entries),
             }
-            for (ek, ev) in entries.iter() {
-                store.put_bytes(ek, ev)?;
+            // A face is a pure function of (key, payload), so the row that is
+            // being replaced already holds most of the ones this write would
+            // produce — an update that touches one non-indexed column leaves
+            // every index entry byte-identical. Writing those again is a store
+            // write that changes nothing, and on an LSM it also makes the old
+            // value garbage. Compare against the replaced row's own faces and
+            // write only what differs (ADR-0086).
+            if let (Some(stored), Some(old)) = (prev_raw.as_deref(), prev.as_ref()) {
+                let mut old_faces = self.entries_prev.borrow_mut();
+                old_faces.clear();
+                match self.entry_layout.as_ref() {
+                    Some(layout) => layout
+                        .produce_encoded(header, key_bytes, stored, &mut old_faces)
+                        .map_err(|m| crate::error::Error::Corrupt {
+                            what: m.to_string(),
+                        })?,
+                    None => R::index_entries_into(key, old, header, &mut old_faces),
+                }
+                for (ek, ev) in entries.iter() {
+                    if !old_faces.iter().any(|(fk, fv)| fk == ek && fv == ev) {
+                        store.put_bytes(ek, ev)?;
+                    }
+                }
+            } else {
+                for (ek, ev) in entries.iter() {
+                    store.put_bytes(ek, ev)?;
+                }
             }
             // Embedded documents: write children carried with Some(value), and
             // release references the OLD document pointed at that the new one
