@@ -111,7 +111,7 @@ Design decisions live in `docs/adr/`; this file is the index — what shipped, w
 
 ## Open
 
-- [x] 2026-12-05 — a batch answers by key: `Batch` carries a key→op index that starts at 64 ops, so the read-through is a probe instead of a backward walk; the batched load goes 14.1 → 10.8 / 10.9 / 11.0 µs per row and the rest of that gap is not the walk — ADR-0083 §2
+- [x] 2026-12-05 — a batch answers by key: `Batch` carries a key→op index that starts at 64 ops, and a MISS is an answer (the index holds every op once it is on; only a hash collision walks) — without that, a load walked the whole op list per row and the batched column looked like 10.8–11.0 µs. With it: 14.1 → 5.5 / 5.9 / 6.0 µs per row at 10k/50k/100k, below the per-row put path; what is left is the engine's ~1.08 µs per op inside `commit_batch`, flat in batch size — ADR-0083 §2
 - [x] 2026-12-05 — redb keeps one read handle and drops it before every write: `ReadOnlyTable` owns its transaction guard, so a point read stops paying 0.36 + 0.40 µs of ceremony (1.06–1.16 µs → 348–463 ns) — ADR-0084
 - [x] 2026-12-05 — the primary answers rows: `Primary<R>` is an access method whose entries already hold the payload (`CARRIES_ROW`), so `Row` is a decode; the 1 000-row page goes 2.07 → 0.48 ms on fjall and 1.39 → 0.24 ms on redb, 2.5x and 1.2x of SQLite instead of 10x and 7x — ADR-0083 §1
 - [x] 2026-12-05 — a zero-copy walk as a visitor: `scan_range_visit` with a default over `scan_range`, overridden by fjall (`Slice` views) and redb (page-cache slices); the rebuild's delete sweep moved onto it and got simpler (chunk commit between visits, resume from the face's own prefix); fjall's raw primary window 401 → 336 ns an entry (16 %), nothing on redb or on the owned typed verbs — ADR-0083 §3

@@ -83,12 +83,27 @@ payload do you want" is the parts tuple, where the repository already put every 
 index that holds it. `BatchStore::get` hashes, looks up, and compares the bytes at that index (a hash
 collision falls back to the reverse scan from there, which is what the current code does in all
 cases). `Batch::clear` clears it with the ops; `put`/`del` overwrite the entry for their hash (newest
-wins, which is the contract the reverse scan implements today).
+wins, which is the contract the reverse scan implements today). Once the index is on it holds every
+op the batch has made, so **a miss is an answer**: a key it does not know is a key the batch has not
+touched, and only a probe that lands on different bytes (a hash collision) falls back to the walk.
+That distinction is the whole of this decision's performance, and it is not a detail — see below.
 
 The index costs ~16 B per op and is built only by writers that use it — a batch committed straight to
 the store never touches it — so the one-row write path, which is the default shape, pays nothing.
 
-**Measured, in two halves.** The batch's key index landed the same day: the batched load goes 14.1 → 10.8 / 10.9 / 11.0 µs per row at 10k / 50k / 100k (22 %, flat in the store's size). So the op scan was about a third of the gap, and the forecast above — which this paragraph replaces — was wrong: the remainder is not the walk, and the batched arm also reads every row's predecessor, which the per-row `put` column does not.
+**Measured, in three steps, because the second one was wrong.** The batch's key index landed first and
+took the load from 14.1 to 10.8 / 10.9 / 11.0 µs per row — 22 %, which looked like "the op scan was a
+third of the gap". It was not: the index answered the keys it knew, and fell through to the full
+backwards walk for the keys it did not, which is exactly what a load asks about (every row is new). A
+profile-shaped probe put the read-through at **5.4 µs a row** against 0.25 for a plain engine get, and
+the fix is one sentence of the decision above: a miss is `None`. The batched load is now **5.5 / 5.9 /
+6.0 µs per row**, below the per-row `put` path (6.7–7.0) for the first time, which is what batching is
+for.
+
+What is left is the engine's per-op price and nothing else: a commit costs ~1.08 µs per op whether the
+batch holds 100 ops or 4 000 (1.17 vs 1.08 measured), so a 1 000-row batch pays ~4.3 µs a row inside
+`commit_batch` and saves only the per-commit constant. Batching fjall's writes is therefore not a
+lever this layer has; a loader that wants to go below ~6 µs a row needs the engine to amortize.
 
 The primary-as-access-method half landed after it, and it landed better than the forecast: a 1 000-row page at 100 000 rows goes 2.07 ms → 0.48 ms on fjall (4.3x) and 1.39 ms → 0.24 ms on redb (5.9x). The bare engines with their values walk the same window in 448 µs and 183 µs, so what is left above them is the payload decode — 33 ns and 52 ns a row. Against SQLite's 191–195 µs the page is now 2.5x (fjall) and 1.2x (redb) instead of 10x and 7x.
 
