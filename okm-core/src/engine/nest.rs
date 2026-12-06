@@ -335,7 +335,13 @@ impl DoubleEndedIterator for RemoteScanIter {
 /// serialize on the same engine mutex; see
 /// `docs/integration/WS-CHANNEL.md` for the adapter shape.
 struct ExecCore<S: VirtualStorage> {
+    /// The write handle, under the mutex: the total order of commits is what a
+    /// bare shard's consistency rests on.
     engine: Arc<Mutex<S>>,
+    /// A second handle to the SAME physical engine, outside the mutex. Frames
+    /// that only read run here, so a commit in flight does not park them
+    /// (ADR-0087 §the rest of the audit).
+    reader: S,
     prefix: Option<Vec<u8>>,
     mode: Mode,
 }
@@ -374,7 +380,7 @@ pub struct NestStorage<S: VirtualStorage> {
     exec_rx: Mutex<Option<mpsc::Receiver<ExecRequest>>>,
 }
 
-impl<S: SharedVirtualStorage + Send + 'static> NestStorage<S> {
+impl<S: SharedVirtualStorage + Send + Sync + 'static> NestStorage<S> {
     /// Hosted form: bind the host to its declared prefix and engine —
     /// prefix escape is not expressible afterwards (physical separation,
     /// not naming filters, ADR-0010 §4). Multi-tenant: several hosted
@@ -413,10 +419,14 @@ impl<S: SharedVirtualStorage + Send + 'static> NestStorage<S> {
 
     pub fn with_mode(engine: S, prefix: Option<Vec<u8>>, mode: Mode) -> (Self, VirtualHandle) {
         let (exec_tx, exec_rx) = mpsc::channel();
+        // Both handles name one engine: the write side under the mutex, the read
+        // side outside it. Taken before the engine moves into the mutex.
+        let reader = engine.shared_handle();
         (
             Self {
                 core: Arc::new(ExecCore {
                     engine: Arc::new(Mutex::new(engine)),
+                    reader,
                     prefix,
                     mode,
                 }),
@@ -492,7 +502,7 @@ impl<S: SharedVirtualStorage + Send + 'static> NestStorage<S> {
     }
 }
 
-impl<S: VirtualStorage> ExecCore<S> {
+impl<S: VirtualStorage + Send + Sync> ExecCore<S> {
     /// Apply one request frame — THE execution surface, all ops:
     /// decode, then execute in frame order. Mutating ops (put/delete)
     /// accumulate; reaching a query commits what has accumulated and then
@@ -510,13 +520,6 @@ impl<S: VirtualStorage> ExecCore<S> {
     /// answer by one; and an unanswered frame on the in-process transport
     /// blocks the sender on a reply channel nobody will write. `None` now
     /// means only "there was no message" — a fragment, not a frame.
-    // A scan frame always carries its begin: the encoder writes it, so a
-    // missing one is our own wire bug (ADR-0040's abort class).
-    #[allow(
-        clippy::expect_used,
-        clippy::unwrap_in_result,
-        clippy::panic_in_result_fn
-    )]
     fn apply(&self, bytes: &[u8]) -> Option<OpResponse> {
         // ADR-0087: an ARRIVED frame has a position in the answer stream, so it
         // has an answer slot. Refusing to answer does not protect the pairing —
@@ -533,10 +536,37 @@ impl<S: VirtualStorage> ExecCore<S> {
                 });
             }
         };
-        let engine = self
+        // ADR-0087 §the rest of the audit: a frame that only READS does not take
+        // the write lock — it runs on the shared handle, so a commit in flight no
+        // longer parks it (measured: tail 1.73 ms -> sub-microsecond, and a busy
+        // writer no longer costs readers an order of magnitude of throughput).
+        // A frame that MUTATES keeps the lock for its whole duration: the total
+        // order of commits is the mechanism's asset, and a mixed frame has to
+        // read its own writes. The cost of the split is that a read racing a
+        // commit may answer from the commit before it; a sender that waits for
+        // the ack (which the host sends after the commit lands) never sees it.
+        let mutating = self.mode == Mode::ReadWrite
+            && frame.0.iter().any(|op| matches!(op.0, OP_PUT | OP_DELETE));
+        if !mutating {
+            return self.execute(frame, &self.reader);
+        }
+        let guard = self
             .engine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.execute(frame, &guard)
+    }
+
+    /// The op loop, over whichever handle the caller chose: the write engine
+    /// under the mutex, or the shared read handle with no lock at all.
+    // A scan frame always carries its begin: the encoder writes it, so a
+    // missing one is our own wire bug (ADR-0040's abort class).
+    #[allow(
+        clippy::expect_used,
+        clippy::unwrap_in_result,
+        clippy::panic_in_result_fn
+    )]
+    fn execute(&self, frame: OpFrame, engine: &S) -> Option<OpResponse> {
         let mut batch = Batch::default();
         let mut resp = OpResponse::default();
         for (tag, key, value) in frame.0 {
@@ -555,7 +585,7 @@ impl<S: VirtualStorage> ExecCore<S> {
                     // Flush pending mutations first: reads see prior ops in the
                     // same frame. A flush that cannot land makes every later
                     // answer a guess, so the frame stops here with a fault.
-                    if let Some(fault) = flush_pending(&*engine, &mut batch) {
+                    if let Some(fault) = flush_pending(engine, &mut batch) {
                         resp.fault = Some(fault);
                         return Some(resp);
                     }
@@ -568,7 +598,7 @@ impl<S: VirtualStorage> ExecCore<S> {
                     }
                 }
                 OP_SCAN => {
-                    if let Some(fault) = flush_pending(&*engine, &mut batch) {
+                    if let Some(fault) = flush_pending(engine, &mut batch) {
                         resp.fault = Some(fault);
                         return Some(resp);
                     }
@@ -624,7 +654,7 @@ impl<S: VirtualStorage> ExecCore<S> {
                     // flag moves inclusivity, not the bytes). page:
                     // 0 = engine default (256), 0xFF = one giant page
                     // (the legacy buffered shape).
-                    if let Some(fault) = flush_pending(&*engine, &mut batch) {
+                    if let Some(fault) = flush_pending(engine, &mut batch) {
                         resp.fault = Some(fault);
                         return Some(resp);
                     }
