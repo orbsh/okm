@@ -71,16 +71,30 @@ bare read-only host and `with_mode` for the hosted one. A mutating op on a read-
 that stops the frame, in the same shape as every other refusal — the receiver does not silently skip an
 op it was asked to perform, because a skipped write that answers an ack is the lie this ADR is about.
 
-**One mutex serialises reads behind writes — measured, not yet moved.** The total write order is the
-mechanism's asset — it is why a bare shard needs no consensus — but reads do not need that order, and a
-frame can carry an unbounded number of ops. Measured on one host (100 000 rows, a 1 000-row `OP_PUT`
-frame = 1.17 ms, a point read through `OP_GET`): **idle** p50 581 ns / p99 612 ns / max 8.1 µs;
-**with a writer committing back to back** p50 581 ns / p99 751 ns / **max 1.73 ms**, and the writer
-completed only 14 frames in the window the reader spent 2 000 reads on — the reader's wall time went
-from 1.2 ms to ~16 ms. So the cost is not the median, it is the tail and the throughput: a read that
-lands inside a commit waits out that commit, and a busy writer starves readers on a coarse interleave.
-`shared_handle()` is the split — read ops take a shared handle, the mutex stays write-only — and the
-number above is what it would buy.
+**One mutex serialised reads behind writes — split, because it was measured first.** The total write
+order is the mechanism's asset: it is why a bare shard needs no consensus, so writes still take the
+mutex for the whole frame. Reads never needed that order. `ExecCore` now holds two handles to one
+physical engine — `engine` under the mutex for frames that mutate, `reader` outside it for frames that
+do not — and the choice is made once per frame from the ops it carries, before the lock is touched.
+
+Measured on one host, before and after (100 000 rows; a 1 000-row `OP_PUT` frame = 1.17 ms; point reads
+through `OP_GET`):
+
+| | idle p50 | idle max | behind a committing writer p50 / p99 / **max** | reader vs writer progress |
+|---|---|---|---|---|
+| one mutex | 581 ns | 8.1 µs | 581 ns / 751 ns / **1.73 ms** | writer managed 14 frames while the reader did 2 000 reads: the reader's wall time went 1.2 ms → ~16 ms |
+| split | 671 ns | 25 µs | 781 ns / 1.14 µs / **12 µs** | 20 000 reads completed alongside 10 commits — both sides at full speed |
+
+The tail is the point: 1.73 ms → 12 µs, and a busy writer no longer costs readers an order of
+magnitude of throughput. What was paid is visible in the p50 (671 → 781 ns, ~16%): a read now shares
+the engine with a committing writer instead of waiting for a quiet turn.
+
+**What the split costs semantically, stated plainly.** A read frame no longer queues behind a write
+frame, so a read racing a commit answers from the commit *before* it. A batch commit is atomic, so no
+half-committed state is ever observable — the change is freshness, not consistency. A sender that waits
+for the ack still sees everything: the host sends the ack after the commit lands. A frame that mixes
+writes and reads keeps the lock and keeps reading its own writes (`a_mixed_frame_reads_its_own_writes`
+still pins that).
 
 ## Rejected
 
