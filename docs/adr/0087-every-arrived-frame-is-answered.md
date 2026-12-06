@@ -71,11 +71,16 @@ bare read-only host and `with_mode` for the hosted one. A mutating op on a read-
 that stops the frame, in the same shape as every other refusal — the receiver does not silently skip an
 op it was asked to perform, because a skipped write that answers an ack is the lie this ADR is about.
 
-**One mutex serialises reads behind writes.** The total write order is the mechanism's asset — it is
-why a bare shard needs no consensus — but reads do not need that order, and a frame can carry an
-unbounded number of ops, so one client's commit stalls every reader on the host. `shared_handle()`
-exists for exactly this shape. The change waits on a measurement: how long is a point read blocked
-behind a 1 000-row commit.
+**One mutex serialises reads behind writes — measured, not yet moved.** The total write order is the
+mechanism's asset — it is why a bare shard needs no consensus — but reads do not need that order, and a
+frame can carry an unbounded number of ops. Measured on one host (100 000 rows, a 1 000-row `OP_PUT`
+frame = 1.17 ms, a point read through `OP_GET`): **idle** p50 581 ns / p99 612 ns / max 8.1 µs;
+**with a writer committing back to back** p50 581 ns / p99 751 ns / **max 1.73 ms**, and the writer
+completed only 14 frames in the window the reader spent 2 000 reads on — the reader's wall time went
+from 1.2 ms to ~16 ms. So the cost is not the median, it is the tail and the throughput: a read that
+lands inside a commit waits out that commit, and a busy writer starves readers on a coarse interleave.
+`shared_handle()` is the split — read ops take a shared handle, the mutex stays write-only — and the
+number above is what it would buy.
 
 ## Rejected
 
