@@ -78,7 +78,7 @@ pub use model::wrappers::{
     dequantize, offset_decode, offset_encode, quantize, wire_to_be_bytes,
 };
 
-pub use engine::nest::{NestStorage, RemoteStore, VirtualHandle};
+pub use engine::nest::{Mode, NestStorage, RemoteStore, VirtualHandle};
 pub use engine::storage::{
     Batch, BatchStore, SharedVirtualStorage, VirtualStorage, scan_suffix_kv,
 };

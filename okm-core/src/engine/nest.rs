@@ -337,6 +337,24 @@ impl DoubleEndedIterator for RemoteScanIter {
 struct ExecCore<S: VirtualStorage> {
     engine: Arc<Mutex<S>>,
     prefix: Option<Vec<u8>>,
+    mode: Mode,
+}
+
+/// What a host will execute (ADR-0087 §the rest of the audit).
+///
+/// The prefix decides WHICH keys a host may touch; the mode decides WHAT it may
+/// do to them. A host that only feeds a panel needs the reads and nothing else,
+/// and until now the only thing standing between it and the whole keyspace was
+/// a paragraph of documentation — which is exactly the gap that made mudra's
+/// `:9300` look like an application surface.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Every op the frame codec carries.
+    ReadWrite,
+    /// `OP_GET` / `OP_SCAN` / `OP_SCAN_STREAM` only. A mutating op is refused
+    /// with a fault and the frame stops there — the receiver does not silently
+    /// skip an op it was asked to perform.
+    ReadOnly,
 }
 
 /// One queued request on the reference mpsc transport: where to send the
@@ -383,13 +401,24 @@ impl<S: SharedVirtualStorage + Send + 'static> NestStorage<S> {
         handle
     }
 
+    /// A bare host that refuses to write: the shape a panel or a dashboard
+    /// needs, expressed in the type system instead of in a sentence.
+    pub fn read_only(engine: S) -> (Self, VirtualHandle) {
+        Self::with_mode(engine, None, Mode::ReadOnly)
+    }
+
     pub fn with_prefix(engine: S, prefix: Option<Vec<u8>>) -> (Self, VirtualHandle) {
+        Self::with_mode(engine, prefix, Mode::ReadWrite)
+    }
+
+    pub fn with_mode(engine: S, prefix: Option<Vec<u8>>, mode: Mode) -> (Self, VirtualHandle) {
         let (exec_tx, exec_rx) = mpsc::channel();
         (
             Self {
                 core: Arc::new(ExecCore {
                     engine: Arc::new(Mutex::new(engine)),
                     prefix,
+                    mode,
                 }),
                 exec_rx: Mutex::new(Some(exec_rx)),
             },
@@ -512,6 +541,14 @@ impl<S: VirtualStorage> ExecCore<S> {
         let mut resp = OpResponse::default();
         for (tag, key, value) in frame.0 {
             match tag {
+                OP_PUT if self.mode == Mode::ReadOnly => {
+                    resp.fault = Some("nest: read-only host refuses OP_PUT".to_string());
+                    return Some(resp);
+                }
+                OP_DELETE if self.mode == Mode::ReadOnly => {
+                    resp.fault = Some("nest: read-only host refuses OP_DELETE".to_string());
+                    return Some(resp);
+                }
                 OP_PUT => batch.put(hosted_key(&self.prefix, &key), value),
                 OP_DELETE => batch.del(&hosted_key(&self.prefix, &key)),
                 OP_GET => {
@@ -811,6 +848,34 @@ mod tests {
                 "an undecodable frame is a fault, not an empty ack: {garbage:?}"
             );
         }
+    }
+
+    /// ADR-0087 §the rest of the audit: a read-only host is a type-level
+    /// choice, not a doc paragraph. The refusal is a fault and the frame stops
+    /// — nothing earlier in the frame is committed either, because the answer
+    /// says the frame was not performed.
+    #[test]
+    fn a_read_only_host_refuses_a_write_and_still_reads() {
+        let (host, _handle) = NestStorage::read_only(TestEngine::default());
+        let put = OpFrame::one(OP_PUT, b"k".to_vec(), b"v".to_vec());
+        let refused = host.apply(&put.encode()).expect("an arrived frame answers");
+        assert!(
+            refused
+                .fault
+                .as_deref()
+                .unwrap_or_default()
+                .contains("read-only"),
+            "a write to a read-only host is a fault: {:?}",
+            refused.fault
+        );
+
+        // Nothing landed, and the read path still answers.
+        let get = OpFrame::one(OP_GET, b"k".to_vec(), Vec::new());
+        let read = host.apply(&get.encode()).expect("an arrived frame answers");
+        assert!(
+            read.fault.is_none() && read.value.is_none(),
+            "the key is absent"
+        );
     }
 
     #[test]
