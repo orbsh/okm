@@ -431,7 +431,8 @@ impl<S: SharedVirtualStorage + Send + 'static> NestStorage<S> {
                 }));
                 let answer = match r {
                     Ok(Some(resp)) => Some(resp),
-                    // Does not decode: no id, nothing stored, nothing to say.
+                    // No message (a fragment, not a frame). A frame that
+                    // arrives is always answered — see `apply` (ADR-0087).
                     Ok(None) => None,
                     // The engine panicked inside this frame. The sender is
                     // WAITING for an answer, so unwinding past it would leave
@@ -472,14 +473,14 @@ impl<S: VirtualStorage> ExecCore<S> {
     /// more, which is what answering from the store costs instead of
     /// answering from a view over the batch.
     ///
-    /// Every well-formed frame answers EXACTLY once — a read with its
+    /// EVERY frame answers exactly once (ADR-0087) — a read with its
     /// value/absence/page, a write with the empty ack, either with a
-    /// `fault` if the host could not serve it. `None` is reserved for a
-    /// frame that does not decode at all: garbage in, nothing stored, and
-    /// no id to key an answer to. A well-formed frame answering nothing
-    /// would be a lie — an unacknowledged write cannot report the commit
-    /// the engine refused — and on the positional answer stream it would
-    /// shift every later answer by one.
+    /// `fault` if the host could not serve it, and a frame the receiver
+    /// cannot decode with a `fault` too. Answers pair by POSITION, so a
+    /// silent drop does not protect the alignment, it shifts every later
+    /// answer by one; and an unanswered frame on the in-process transport
+    /// blocks the sender on a reply channel nobody will write. `None` now
+    /// means only "there was no message" — a fragment, not a frame.
     // A scan frame always carries its begin: the encoder writes it, so a
     // missing one is our own wire bug (ADR-0040's abort class).
     #[allow(
@@ -488,7 +489,21 @@ impl<S: VirtualStorage> ExecCore<S> {
         clippy::panic_in_result_fn
     )]
     fn apply(&self, bytes: &[u8]) -> Option<OpResponse> {
-        let frame = OpFrame::decode(bytes)?;
+        // ADR-0087: an ARRIVED frame has a position in the answer stream, so it
+        // has an answer slot. Refusing to answer does not protect the pairing —
+        // it shifts every later answer by one — and on the in-process transport
+        // it leaves the sender blocked on a reply that will never come, with no
+        // timeout to cut it short. What the receiver cannot do is guess at the
+        // bytes; what it can do is say it did not read them.
+        let frame = match OpFrame::decode(bytes) {
+            Some(frame) => frame,
+            None => {
+                return Some(OpResponse {
+                    fault: Some("nest: frame does not decode".to_string()),
+                    ..OpResponse::default()
+                });
+            }
+        };
         let engine = self
             .engine
             .lock()
@@ -775,6 +790,27 @@ mod tests {
         let rs: RemoteStore = handle.open();
         rs.put(b"k".to_vec(), b"v".to_vec()).unwrap();
         assert_eq!(rs.get(b"k").unwrap().as_deref(), Some(b"v".as_slice()));
+    }
+
+    /// ADR-0087: the frame that does not decode still owes an answer, and the
+    /// answer says so. Silence here was a hang on the in-process transport and
+    /// a shifted answer stream on the positional one.
+    #[test]
+    fn a_frame_that_does_not_decode_is_answered_with_a_fault() {
+        let (host, _handle) = NestStorage::new(TestEngine::default(), &[0, 9]);
+        for garbage in [
+            b"\x02not-a-frame".to_vec(),  // a count with no ops behind it
+            b"\x01\x7f\x00\x00".to_vec(), // one op, an unknown tag
+            Vec::new(),                   // nothing at all
+        ] {
+            let resp = host
+                .apply(&garbage)
+                .expect("an arrived frame is answered, decodable or not");
+            assert!(
+                resp.fault.is_some(),
+                "an undecodable frame is a fault, not an empty ack: {garbage:?}"
+            );
+        }
     }
 
     #[test]
