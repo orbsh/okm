@@ -1,6 +1,6 @@
 # 087 — Every arrived frame is answered
 
-**Status:** Accepted (2026-12-05), not implemented — see PLAN
+**Status:** Accepted (2026-12-05) — implemented
 
 ## Context
 
@@ -62,11 +62,14 @@ leaving it to be discovered.
 Two findings are open, both in PLAN.md rather than here, because neither is a decision this ADR can
 take alone:
 
-**The bare form has no capability boundary.** `NestStorage::new(engine, &[])` and `bare()` hand over
-the whole keyspace for reading AND writing, and the only guard is a doc paragraph — "an allocation
-duty, not a runtime check". That is right for a shard host whose peer is another OKM, and wrong for the
-host that only feeds a panel, which is a shape that exists (mudra's `:9300`). A tag allow-list in
-`apply` behind a `read_only()` constructor puts the danger in the structure instead of in the prose.
+**The bare form had no capability boundary, and now has one.** `NestStorage::new(engine, &[])` and
+`bare()` hand over the whole keyspace for reading AND writing, with a doc paragraph as the only guard —
+"an allocation duty, not a runtime check". That is right for a shard host whose peer is another OKM,
+and wrong for the host that only feeds a panel, which is a shape that exists (mudra's `:9300`). The
+axis is now a parameter: `Mode::{ReadWrite, ReadOnly}`, with `NestStorage::read_only(engine)` for the
+bare read-only host and `with_mode` for the hosted one. A mutating op on a read-only host is a FAULT
+that stops the frame, in the same shape as every other refusal — the receiver does not silently skip an
+op it was asked to perform, because a skipped write that answers an ack is the lie this ADR is about.
 
 **One mutex serialises reads behind writes.** The total write order is the mechanism's asset — it is
 why a bare shard needs no consensus — but reads do not need that order, and a frame can carry an

@@ -1,6 +1,6 @@
 # 087 — 到达的帧，一律有应答
 
-**状态：** Accepted（2026-12-05），未实现——见 PLAN
+**状态：** Accepted（2026-12-05）——已落地
 
 ## 背景
 
@@ -30,7 +30,7 @@ nest 的入口只有一个执行面：`ExecCore::apply(frame) -> Option<OpRespon
 
 有两条发现是开放的，都记进 PLAN.md 而不写在这里，因为它们都不是本 ADR 能独自作出的决定：
 
-**bare 形态没有能力边界。** `NestStorage::new(engine, &[])` 与 `bare()` 把整张 keyspace 的读与写一并交出去，唯一的护栏是一段文档——「an allocation duty, not a runtime check」。对一个对端也是 OKM 的分片 host，这话是对的；对一个只喂面板的 host，它是错的，而这种形态真实存在（mudra 的 `:9300`）。在 `apply` 里加 tag 白名单、用 `read_only()` 构造把它暴露出来，就是把危险放进结构，而不是放进散文。
+**bare 形态原没有能力边界，现在有了。** `NestStorage::new(engine, &[])` 与 `bare()` 把整张 keyspace 的读与写一并交出去，唯一的护栏是一段文档——「an allocation duty, not a runtime check」。对一个对端也是 OKM 的分片 host，这话是对的；对一个只喂面板的 host，它是错的，而这种形态真实存在（mudra 的 `:9300`）。这条轴现在是参数：`Mode::{ReadWrite, ReadOnly}`，裸只读 host 用 `NestStorage::read_only(engine)`，带前缀的用 `with_mode`。只读 host 上的变更 op 是一条**让帧停下**的 `fault`，与其余每条拒绝同形——接收方不会默默跳过它被要求执行的 op，因为一次被跳过却回了 ack 的写，正是本 ADR 说的那种谎。
 
 **一把锁把读排在做慢提交的写后面。** 写的全序是这个机制的资产——它正是裸分片不需要共识的原因——但读不需要那份全序，而一帧可以携带无上限的 op 数，于是一个客户端的提交会挡住这台 host 上所有读者。`shared_handle()` 正是为这种形状存在的。改动等一次测量：一次点读被一次 1 000 行的提交挡住多久。
 
