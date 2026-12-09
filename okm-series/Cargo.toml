@@ -5,6 +5,9 @@ edition = "2024"
 description = "An append-only log of timestamped records: buckets by the hour, blocks, an index, and a dictionary that earns its place."
 
 [dependencies]
+# The unit vocabulary (`Precision`) is a value's, not this log's: it moved to
+# `okm-value` so a row-level `Times` and a part header name the same units.
+okm-value = { path = "../okm-value" }
 zstd = "0.13"
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
 

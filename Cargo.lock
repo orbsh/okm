@@ -2270,6 +2270,7 @@ name = "okm-series"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "okm-value",
  "parquet",
  "tempfile",
  "xxhash-rust",

@@ -20,55 +20,11 @@ pub const INDEX_ROW_LEN: u64 = 32;
 pub const DICT_FILE_HEADER_LEN: u64 = 8;
 pub const DICT_BLOCK_HEADER_LEN: u64 = 32;
 
-/// The unit of a stored timestamp. `Ns` is the default: the cheap format is the
-/// point, and a caller that over-specifies pays nothing (a delta is a varint).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Precision {
-    S,
-    Ms,
-    Us,
-    Ns,
-}
-
-impl Precision {
-    pub fn code(self) -> u8 {
-        match self {
-            Precision::S => 0,
-            Precision::Ms => 1,
-            Precision::Us => 2,
-            Precision::Ns => 3,
-        }
-    }
-
-    pub fn from_code(code: u8) -> Option<Self> {
-        Some(match code {
-            0 => Precision::S,
-            1 => Precision::Ms,
-            2 => Precision::Us,
-            3 => Precision::Ns,
-            _ => return None,
-        })
-    }
-
-    /// How many of these units make a second — `10`, `1e3`, `1e6`, `1e9`.
-    pub fn per_second(self) -> u64 {
-        match self {
-            Precision::S => 1,
-            Precision::Ms => 1_000,
-            Precision::Us => 1_000_000,
-            Precision::Ns => 1_000_000_000,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Precision::S => "s",
-            Precision::Ms => "ms",
-            Precision::Us => "us",
-            Precision::Ns => "ns",
-        }
-    }
-}
+/// The unit of a stored timestamp, from `okm-value`: one vocabulary for the whole
+/// workspace, so a file header and a row's [`okm_value::Times`] cannot disagree about
+/// what `1` means. `Ns` is the default the log was written with; a delta is a varint,
+/// so a caller that over-specifies pays nothing.
+pub use okm_value::time::Precision;
 
 pub fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     loop {

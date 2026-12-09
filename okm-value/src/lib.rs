@@ -29,6 +29,7 @@
 )]
 
 pub mod segment;
+pub mod time;
 pub mod value;
 pub mod varint;
 pub mod vocab;
@@ -41,4 +42,5 @@ pub use value::{
     CodecError, Dict, DynamicField, ObjValueType, Variant, decode_named, decode_variants, dyn_kind,
     vocab_id_from_u64,
 };
+pub use time::{Micros, Millis, Nanos, Precision, Second, Times, Unit};
 pub use vocab::{Id, Names, Vocabulary};
