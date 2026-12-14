@@ -338,12 +338,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
                     // (`#[ok_ns(92)]`); the typed side's error says the same number.
                     // The identity: a message about a name names a table, and the address's
                     // high bit is the layout generation (ADR-0075 §2).
-                    let ns = match self.ns.as_slice() {
-                        [hi, lo] => {
-                            u16::from_be_bytes([*hi, *lo]) & crate::model::document::IDENTITY_MASK
-                        }
-                        _ => 0,
-                    };
+                    let ns = self.identity_ns();
                     return Err(format!(
                         "ns {ns} is already claimed by table `{existing}`; this declaration is `{}`. \
                          One namespace is one table: give the second table its own ns",
@@ -353,12 +348,40 @@ impl<S: VirtualStorage> DynamicCollection<S> {
                 Some(_) => {}
                 None => {
                     meta.set(crate::meta::TABLE, self.schema.name.as_bytes().to_vec());
-                    // The declaration itself, in the same bytes the typed path writes
-                    // (ADR-0074 §2): one format, two modes — a dynamic table's store is as
-                    // self-describing as a derived one's.
-                    meta.set(crate::meta::SCHEMA, self.schema.encode());
                     changed = true;
                 }
+            }
+        }
+
+        // The declaration itself, in the same bytes the typed path writes (ADR-0074 §2): one
+        // format, two modes — a dynamic table's store is as self-describing as a derived one's.
+        // This is NOT the name claim's business. A declaration with no `#[ok_name]` claims no
+        // name and still has to answer `open`, which reads this value and nothing else; gating
+        // the write on the name left exactly those stores unable to describe themselves, and
+        // the export path (a schema built at runtime from a Rust declaration's JSON) is the
+        // path that has no name most often.
+        //
+        // The two answers are the typed attach's (ADR-0074 §4): a different SHAPE is a
+        // mismatch and names the difference; a different DESCRIPTION of the same shape is
+        // ADR-0048's repairable drift — the row is updated, the `faces` stamp stays what
+        // `ensure_layout` first recorded, and `faces_status` is what reports the drift.
+        let declared = self.schema.encode();
+        match meta.get(crate::meta::SCHEMA) {
+            Some(stored) if stored == declared.as_slice() => {}
+            Some(stored) => {
+                let stored = crate::model::schema::CollectionSchema::decode(stored);
+                if let Some(what) = crate::model::schema::shape_difference(&stored, &self.schema) {
+                    return Err(format!(
+                        "ns {}: the store's schema and this declaration disagree — {what}",
+                        self.identity_ns()
+                    ));
+                }
+                meta.set(crate::meta::SCHEMA, declared);
+                changed = true;
+            }
+            None => {
+                meta.set(crate::meta::SCHEMA, declared);
+                changed = true;
             }
         }
 
@@ -380,6 +403,17 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             crate::meta::write(&self.store, &self.ns, &meta).map_err(codec)?;
         }
         Ok(meta)
+    }
+
+    /// The table's identity in its address: the ns with the layout generation's bit masked
+    /// off (ADR-0075 §2). A message about a table names a table, and a table is named by its
+    /// identity — the high bit says which generation stamped the row, which is not something
+    /// a reader acts on.
+    fn identity_ns(&self) -> u16 {
+        match self.ns.as_slice() {
+            [hi, lo] => u16::from_be_bytes([*hi, *lo]) & crate::model::document::IDENTITY_MASK,
+            _ => 0,
+        }
     }
 
     /// The path faces this table's store declares, read from its own record:

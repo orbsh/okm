@@ -170,3 +170,65 @@ fn the_meta_entry_never_surfaces_in_a_dynamic_scan() {
     assert_eq!(table.scan_document_keys().unwrap(), vec![pkey.clone()]);
     assert_eq!(table.fetch(&pkey).unwrap().unwrap(), document("row"));
 }
+
+#[test]
+fn an_unnamed_declaration_still_describes_its_store() {
+    // A host declares its schema at runtime and gives the table no `#[ok_name]`: there is no
+    // name to claim, and the DECLARATION still has to be recorded — `open` reads that value
+    // and nothing else (ADR-0074 §2, §5). The export path hits this most: a schema built from
+    // a Rust declaration's JSON carries whatever name that declaration had, often none.
+    let store = TestStore::default();
+    let mut anonymous = CollectionSchema::of::<MetaKey, MetaRow>();
+    anonymous.name = String::new();
+    let table = DynamicCollection::new(store.clone(), 92, anonymous.clone(), Vec::new());
+
+    let stamped = table.ensure_layout().unwrap();
+    assert_eq!(
+        stamped.get(meta::SCHEMA),
+        Some(anonymous.encode().as_slice()),
+        "the declaration is in the row, name or no name"
+    );
+    assert_eq!(
+        stamped.table_name(),
+        None,
+        "and no name was claimed on its behalf"
+    );
+
+    let pkey = MetaKey { id: 3 }.encode();
+    table.put(&pkey, &document("row")).unwrap();
+
+    // A reader with no compiled declaration: the store is what it has.
+    let opened = DynamicCollection::<TestStore>::open(store.clone(), 92).unwrap();
+    assert_eq!(
+        opened.meta().unwrap().unwrap().get(meta::SCHEMA),
+        Some(anonymous.encode().as_slice()),
+        "the opened handle reads the same declaration"
+    );
+    assert_eq!(
+        opened.fetch(&pkey).unwrap().unwrap(),
+        document("row"),
+        "it reads what the writer put"
+    );
+}
+
+#[test]
+fn a_different_shape_at_one_ns_is_refused_and_named() {
+    let store = TestStore::default();
+    let mut anonymous = CollectionSchema::of::<MetaKey, MetaRow>();
+    anonymous.name = String::new();
+    DynamicCollection::new(store.clone(), 92, anonymous.clone(), Vec::new())
+        .ensure_layout()
+        .unwrap();
+
+    // Same ns, one field fewer: the store's declaration and this one disagree about the
+    // BYTES, which is the one thing attach refuses (ADR-0074 §4). One difference, named —
+    // "the bytes differ" is true and useless at the hour it gets read.
+    let mut narrowed = anonymous.clone();
+    narrowed.cold_fields.pop();
+    let second = DynamicCollection::new(store.clone(), 92, narrowed, Vec::new());
+    let err = second.ensure_layout().unwrap_err();
+    assert!(
+        err.contains("ns 92") && err.contains("disagree") && err.contains("field"),
+        "the message names the ns, the refusal and the difference: {err}"
+    );
+}
