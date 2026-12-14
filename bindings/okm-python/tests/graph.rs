@@ -40,12 +40,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use okm::pyo3_impl::{Collection, Engine, EngineBox, Graph, KeyRowValue, KeySet};
-use okm_core::schema::CollectionSchema;
-use okm_core::{Direction, EdgeKey, Handle, Handles, NodeRef};
 use okm_core::model::dynamic_cluster::{Cluster, ClusterRef, Decl, DynFragment, Kind};
 use okm_core::model::dynamic_graph::DynEdge;
-use okm_value::{Dict, Variant};
+use okm_core::schema::CollectionSchema;
+use okm_core::{Direction, EdgeKey, Handle, Handles, NodeRef};
 use okm_value::Variant as Value;
+use okm_value::{Dict, Variant};
 
 /// The graph table's ns — a second table in the store, beside the collection's.
 const NS: u16 = 0x0190;

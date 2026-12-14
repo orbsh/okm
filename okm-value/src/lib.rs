@@ -38,9 +38,9 @@ mod error;
 
 pub use error::Error;
 pub use segment::{decode, encode};
+pub use time::{Micros, Millis, Nanos, Precision, Second, Times, Unit};
 pub use value::{
     CodecError, Dict, DynamicField, ObjValueType, Variant, decode_named, decode_variants, dyn_kind,
     vocab_id_from_u64,
 };
-pub use time::{Micros, Millis, Nanos, Precision, Second, Times, Unit};
 pub use vocab::{Id, Names, Vocabulary};

@@ -22,18 +22,20 @@
 //! Errors cross as Python ValueError (dynamic-side discipline: errors
 //! are ordinary input).
 pub mod pyo3_impl {
+    use okm_core::model::access_method::{AccessMethod, AccessMethodKind};
+    use okm_core::model::byte_reduce::ByteReduce;
+    use okm_core::model::dynamic_cluster::{
+        Cluster, ClusterRef, Decl, DynFragment, Kind, RetractReport, WriteReport,
+    };
+    use okm_core::model::dynamic_graph::DynEdge;
+    use okm_core::model::dynamic_graph::DynGraph;
+    use okm_core::model::graph::EdgeStep;
     use okm_core::model::key::KeySet as SharedKeySet;
     use okm_core::storage::VirtualStorage;
     use okm_core::{Direction, EdgeKey, Handle, Members, NodeRef};
-    use okm_core::model::dynamic_graph::DynGraph;
-    use okm_core::model::access_method::{AccessMethod, AccessMethodKind};
-    use okm_core::model::byte_reduce::ByteReduce;
-    use okm_core::model::dynamic_cluster::{Cluster, ClusterRef, Decl, DynFragment, Kind, RetractReport, WriteReport};
-    use okm_core::model::dynamic_graph::DynEdge;
-    use okm_core::model::graph::EdgeStep;
-    use okm_value::{Dict, Variant as Value};
     use okm_core::{EdgeSet, NodeSet};
     use okm_query::HeldSets;
+    use okm_value::{Dict, Variant as Value};
     use pyo3::exceptions::{PyTypeError, PyValueError};
     use pyo3::prelude::*;
     use pyo3::Py;
@@ -50,7 +52,10 @@ pub mod pyo3_impl {
                 Value::U64(x) => x.into_pyobject(py)?.unbind().into_any(),
                 Value::I64(x) => x.into_pyobject(py)?.unbind().into_any(),
                 Value::F64(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::Bool(x) => pyo3::types::PyBool::new(py, *x).to_owned().unbind().into_any(),
+                Value::Bool(x) => pyo3::types::PyBool::new(py, *x)
+                    .to_owned()
+                    .unbind()
+                    .into_any(),
                 Value::Null => py.None(),
                 Value::Str(s) => s.into_pyobject(py)?.unbind().into_any(),
                 Value::Bytes(b) => b.into_pyobject(py)?.unbind().into_any(),
@@ -1063,12 +1068,16 @@ pub mod pyo3_impl {
         let bad =
             |expected: &str| PyTypeError::new_err(format!("field `{name}`: expected {expected}"));
         Ok(match kind {
-            FieldType::U8 => Value::U8(u8::try_from(v.extract::<u64>().map_err(|_| bad("u8"))?).map_err(|_| bad("u8"))?),
+            FieldType::U8 => Value::U8(
+                u8::try_from(v.extract::<u64>().map_err(|_| bad("u8"))?).map_err(|_| bad("u8"))?,
+            ),
             FieldType::U16 => Value::U16(
-                u16::try_from(v.extract::<u64>().map_err(|_| bad("u16"))?).map_err(|_| bad("u16"))?,
+                u16::try_from(v.extract::<u64>().map_err(|_| bad("u16"))?)
+                    .map_err(|_| bad("u16"))?,
             ),
             FieldType::U32 => Value::U32(
-                u32::try_from(v.extract::<u64>().map_err(|_| bad("u32"))?).map_err(|_| bad("u32"))?,
+                u32::try_from(v.extract::<u64>().map_err(|_| bad("u32"))?)
+                    .map_err(|_| bad("u32"))?,
             ),
             FieldType::U64 | FieldType::VarInt => {
                 Value::U64(v.extract::<u64>().map_err(|_| bad("u64"))?)
@@ -1247,7 +1256,7 @@ pub mod pyo3_impl {
     ) -> PyResult<Option<EdgeKey>> {
         let head = head_of(obj, what)?;
         let id = okm_core::model::dynamic_graph::predicate_id_in(store, &addr, &head.predicate)
-        .map_err(PyValueError::new_err)?;
+            .map_err(PyValueError::new_err)?;
         Ok(id.map(|predicate| EdgeKey::new(head.src, predicate, head.dst)))
     }
 
@@ -1286,7 +1295,12 @@ pub mod pyo3_impl {
     /// vocabulary of its own, so a script that says `kind="community"` must have a
     /// door that turns the word into the number; this is it for every verb that
     /// takes a kind.
-    fn kind_arg(store: &EngineBox, addr: [u8; 2], obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Kind> {
+    fn kind_arg(
+        store: &EngineBox,
+        addr: [u8; 2],
+        obj: &Bound<'_, PyAny>,
+        what: &str,
+    ) -> PyResult<Kind> {
         if let Ok(label) = obj.extract::<String>() {
             return okm_core::model::dynamic_cluster::intern_kind(store, &addr, &label)
                 .map_err(PyValueError::new_err);
@@ -1386,10 +1400,7 @@ pub mod pyo3_impl {
     /// allocates one and reports it), `parent` nests it under another, and
     /// `nodes` declares node members — `[{ns, key}, …]`, the same node shape
     /// `delete_nodes` takes (ADR-0068).
-    fn cluster_decl_of(
-        obj: &Bound<'_, PyAny>,
-        what: &str,
-    ) -> PyResult<Cluster> {
+    fn cluster_decl_of(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Cluster> {
         let dict = obj.cast::<pyo3::types::PyDict>().map_err(|_| {
             PyTypeError::new_err(format!(
                 "{what}: a cluster declaration is a dict {{kind, payload?, parent?, id?, nodes?}}"

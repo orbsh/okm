@@ -196,10 +196,7 @@ enum Cmd {
     },
     /// Take up to `SCAN_BATCH` entries from an open range. The flag says the range ended, so
     /// the consumer knows this batch was its last; `Ok(None)` means it was over already.
-    ScanNext {
-        id: u64,
-        reply: ScanReply,
-    },
+    ScanNext { id: u64, reply: ScanReply },
     /// Forget a range whose consumer stopped reading (`Drop`, not exhaustion).
     ScanClose { id: u64 },
 }

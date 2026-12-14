@@ -194,7 +194,13 @@ impl<U: Unit> Times<U> {
         let per = U::PER_SECOND;
         self.instants
             .iter()
-            .map(|&v| if per >= 1_000 { v / (per / 1_000) } else { v * (1_000 / per) })
+            .map(|&v| {
+                if per >= 1_000 {
+                    v / (per / 1_000)
+                } else {
+                    v * (1_000 / per)
+                }
+            })
             .collect()
     }
 
@@ -264,7 +270,10 @@ mod tests {
         let mut times = Times::<Second>::at(100);
         assert!(!times.push(99), "older than the last instant");
         assert_eq!(times.count(), 1);
-        assert!(times.push(100), "equal is allowed: two instants may share one tick");
+        assert!(
+            times.push(100),
+            "equal is allowed: two instants may share one tick"
+        );
         assert_eq!(times.count(), 2);
     }
 

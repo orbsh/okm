@@ -11,8 +11,8 @@
 //! entry. The error TYPE stays per binding (PyErr vs steel `String`);
 //! this crate's errors are plain strings the shells wrap.
 
-use okm_core::schema::CollectionSchema;
 use okm_core::model::access_method::{AccessMethod, AccessMethodKind};
+use okm_core::schema::CollectionSchema;
 use std::sync::Arc;
 
 /// The injected engine face (ADR-0037 4.16a): a host (probe's carrier,
@@ -126,7 +126,13 @@ pub fn collection_from_entry(
     engine: EngineBox,
     entry: &serde_json::Value,
     ns: u16,
-) -> Result<(CollectionSchema, okm_core::model::dynamic_collection::DynamicCollection<EngineBox>), String> {
+) -> Result<
+    (
+        CollectionSchema,
+        okm_core::model::dynamic_collection::DynamicCollection<EngineBox>,
+    ),
+    String,
+> {
     let raw = entry
         .get("schema")
         .cloned()
@@ -145,8 +151,13 @@ pub fn collection_from_entry(
             reduces.push(preset_reduce(e)?);
         }
     }
-    let table =
-        okm_core::model::dynamic_collection::DynamicCollection::with_reduces(engine, ns, schema.clone(), indexes, reduces);
+    let table = okm_core::model::dynamic_collection::DynamicCollection::with_reduces(
+        engine,
+        ns,
+        schema.clone(),
+        indexes,
+        reduces,
+    );
     Ok((schema, table))
 }
 
@@ -214,7 +225,9 @@ pub fn plain_access_method(v: &serde_json::Value) -> Result<AccessMethod, String
 /// {"high_water": f} | {"low_water": f} }` — the dynamic form's presets
 /// (the u64 BE accumulator shared with the derive and the aura
 /// executor: one implementation, every host).
-pub fn preset_reduce(v: &serde_json::Value) -> Result<okm_core::model::byte_reduce::ReduceSpec, String> {
+pub fn preset_reduce(
+    v: &serde_json::Value,
+) -> Result<okm_core::model::byte_reduce::ReduceSpec, String> {
     let obj = v
         .as_object()
         .ok_or_else(|| "reduce entry must be an object".to_string())?;
@@ -281,7 +294,9 @@ mod tests {
     #[test]
     fn a_declaration_with_a_non_string_name_is_refused() {
         let index = serde_json::json!({"slot": 1, "fields": ["ok", 2]});
-        assert!(plain_access_method(&index).unwrap_err().contains("fields[1]"));
+        assert!(plain_access_method(&index)
+            .unwrap_err()
+            .contains("fields[1]"));
         let reduce = serde_json::json!({"slot": 2, "group": ["ok", null], "kind": "count"});
         assert!(preset_reduce(&reduce).unwrap_err().contains("group[1]"));
     }
