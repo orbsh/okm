@@ -8,14 +8,11 @@
 //!
 //! The candidate shapes, each one row of the table below:
 //!
-//! 1. `fresh`      — 50k keys, one namespace, written in a few batches
-//! 2. `shared-ks`  — the same 50k under one prefix, plus 350k under another
-//!                   prefix in the SAME keyspace (mudra keeps eleven
-//!                   collections in one keyspace, distinguished by a ns bytes
-//!                   prefix)
-//! 3. `commits`    — 50k keys in 5,000 small commits (more flushes/segments)
-//! 4. `rewrite`    — 50k keys, then every key rewritten 10 times (versions)
-//! 5. `reopened`   — shape 1 closed and reopened (recovery path)
+//! 1. `fresh` — 50k keys, one namespace, written in a few batches
+//! 2. `shared-ks` — the same 50k under one prefix, plus 350k under another prefix in the SAME keyspace (mudra keeps eleven collections in one keyspace, distinguished by a ns bytes prefix)
+//! 3. `commits` — 50k keys in 5,000 small commits (more flushes/segments)
+//! 4. `rewrite` — 50k keys, then every key rewritten 10 times (versions)
+//! 5. `reopened` — shape 1 closed and reopened (recovery path)
 //!
 //! Each row prints: point get, a bounded range that matches one key, and a
 //! bounded range that matches nothing — separated, because a seek that finds
