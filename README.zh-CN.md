@@ -308,7 +308,7 @@ users.purge(&key)?;
 
 ```toml
 [dependencies]
-okm-core = { version = "0.1", features = ["fjall"] }    # 或 "redb"；异步引擎在 okm-async
+okm-core = { version = "0.3", features = ["fjall"] }    # 或 "redb"；异步引擎在 okm-async
 ```
 
 - **ephemeral**（同步，始终可用）：`EphemeralStore::new()` — okm 的非持久化模式（ADR-0072）。无文件、无 journal、无恢复、无压缩：读写锁后面一棵建立在一块块定长 chunk 上的打包 B+tree，随句柄创建与销毁。键空间、扫描、面、reduce 与任何其他引擎相同；放弃的只有持久性。
