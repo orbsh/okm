@@ -49,12 +49,15 @@ jobs:
         run: cargo test --workspace --all-features
       # ADR-0059's boundary, checked by the build rather than by memory. `-e normal`
       # is the point: dev-dependencies may carry the engines (tests want the real
-      # matrix), the library's own edges may not.
+      # matrix), the library's own edges may not. The source grep matches a USE of
+      # the crate, not the word: core's docs name slatedb while explaining which
+      # engine the sync facade does and does not wrap, and a ban on prose would
+      # make the boundary check the reason the docs cannot say what they mean.
       - name: core carries no async face and no browser API
         run: |
           cargo tree -p okm-core -e normal > "$RUNNER_TEMP/core-tree.txt"
           ! grep -Eq 'tokio|slatedb|web-sys|wasm-bindgen' "$RUNNER_TEMP/core-tree.txt"
-          ! grep -rq slatedb okm-core/src
+          ! grep -rqE '\bslatedb::|use slatedb|extern crate slatedb' okm-core/src
 
   binding:
     name: binding - ${{ matrix.dir }}
