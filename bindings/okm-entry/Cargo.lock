@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "okm-async"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "okm-core",
  "okm-wire",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "okm-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "okm-derive",
@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "okm-derive"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "okm-entry"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "okm-async",
  "okm-core",
@@ -1490,14 +1490,14 @@ dependencies = [
 
 [[package]]
 name = "okm-value"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "indexmap",
 ]
 
 [[package]]
 name = "okm-wire"
-version = "0.1.0"
+version = "0.3.0"
 
 [[package]]
 name = "once_cell"

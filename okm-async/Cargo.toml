@@ -1,6 +1,6 @@
 [package]
 name = "okm-async"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 
 # The async face of the storage contract (ADR-0059): the mirror trait, the wire
