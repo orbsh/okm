@@ -17,9 +17,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use okm::pyo3_impl::{Collection, Engine, Graph, Schema};
+use okm::pyo3_impl::{Collection, Engine, Graph, Schema, Store};
 use okm_value::{Dict, Variant as Value};
-use pyo3::types::PyAnyMethods;
+use pyo3::types::{PyAnyMethods, PyDict};
 
 /// A host-owned in-memory engine behind the byte-level face (the realm
 /// store's shape at this seam).
@@ -335,5 +335,163 @@ fn owned_and_opened_handles_follow_the_stores_owner() {
             .call_method0("meta")
             .expect("meta is a read")
             .is_instance_of::<pyo3::types::PyDict>());
+    });
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0089: the binding opens okm-core's own engines
+// ---------------------------------------------------------------------------
+
+fn schema_object<'py>(py: pyo3::Python<'py>, json: &str) -> pyo3::Bound<'py, pyo3::PyAny> {
+    py.get_type::<Schema>()
+        .call1((json,))
+        .expect("a schema object")
+}
+
+fn open_store<'py>(
+    py: pyo3::Python<'py>,
+    engine: &str,
+    path: &str,
+) -> pyo3::Bound<'py, pyo3::PyAny> {
+    let t = py.get_type::<Store>();
+    match engine {
+        "fjall" => t.call_method1("fjall", (path,)),
+        "redb" => t.call_method1("redb", (path,)),
+        other => panic!("unknown engine {other}"),
+    }
+    .unwrap_or_else(|e| panic!("{engine} open {path}: {e}"))
+}
+
+/// A `Store` the binding opened is OWNED: a `Collection(store, schema, ns)` over
+/// it keeps the full declaration surface, a second collection on the same store
+/// shares its keyspace (different ns is a different table), and `Collection.open`
+/// accepts the `Store` as its source. The two constructor shapes of `Graph` both
+/// stay owned as well.
+#[test]
+fn a_store_handle_is_owned_and_shares_its_keyspace() {
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let schema = schema_object(py, &counters_entry()["schema"].to_string());
+
+        let store = py
+            .get_type::<Store>()
+            .call_method0("ephemeral")
+            .expect("the ephemeral store opens");
+        let coll_type = py.get_type::<Collection>();
+        let coll = coll_type
+            .call1((store.clone(), schema.clone(), 7u16))
+            .expect("a collection over the store");
+        coll.call_method1("add_path_index", (16388u16, "note"))
+            .expect("an owned handle over a Store declares");
+        let pkey = 1u64.to_be_bytes().to_vec();
+        let doc = PyDict::new(py);
+        doc.set_item("id", 1u64).unwrap();
+        doc.set_item("count", 42u64).unwrap();
+        coll.call_method1("put", (pkey.clone(), doc))
+            .expect("the write");
+
+        // Same store, another ns: a different table — no row at that key.
+        let other = coll_type
+            .call1((store.clone(), schema.clone(), 8u16))
+            .expect("a second collection over the same store");
+        assert!(other
+            .call_method1("fetch", (pkey.clone(),))
+            .expect("the read")
+            .is_none());
+
+        // `open` over a Store reads the declaration the writer stamped, and the
+        // opened handle is owned (the Store is the binding's). The schema names
+        // the table it describes, because `open` compares the stored schema's ns
+        // against the row's.
+        let mut entry = counters_entry();
+        entry["schema"]["ns_prefix"] = serde_json::json!([0, 7]);
+        let declared = schema_object(py, &entry["schema"].to_string());
+        let stamped_store = py
+            .get_type::<Store>()
+            .call_method0("ephemeral")
+            .expect("a second ephemeral store");
+        let writer = coll_type
+            .call1((stamped_store.clone(), declared, 7u16))
+            .expect("a collection over the store");
+        writer
+            .call_method1("add_path_index", (16390u16, "note"))
+            .expect("an owned handle declares");
+        writer.call_method0("ensure_layout").expect("the stamp");
+        let opened = coll_type
+            .call_method1("open", (stamped_store, 7u16))
+            .expect("open reads the stored declaration");
+        opened
+            .call_method1("add_path_index", (16389u16, "note"))
+            .expect("an opened handle over a Store is owned");
+
+        // The Graph constructors take both shapes and are owned.
+        let graph_type = py.get_type::<Graph>();
+        for g in [
+            graph_type
+                .call1((schema.clone(), 9u16))
+                .expect("Graph(schema, ns)"),
+            graph_type
+                .call1((store.clone(), schema.clone(), 10u16))
+                .expect("Graph(store, schema, ns)"),
+        ] {
+            let g: pyo3::Py<Graph> = g.extract().expect("a Graph");
+            assert!(g.borrow(py).is_owned(), "both Graph shapes are owned");
+        }
+    });
+}
+
+/// A `Store.fjall(path)` / `Store.redb(path)` sits on okm-core's durable engine:
+/// the declaration is allowed (owned), and the row written through it survives
+/// dropping every handle and reopening the path.
+#[test]
+fn a_store_on_a_core_engine_persists() {
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fjall_dir = dir.path().join("fjall-store");
+        std::fs::create_dir_all(&fjall_dir).expect("fjall dir");
+        let redb_path = dir.path().join("okm.redb");
+        for (engine, path) in [("fjall", fjall_dir), ("redb", redb_path)] {
+            let path = path.to_str().expect("utf8 path").to_string();
+            let schema = schema_object(py, &counters_entry()["schema"].to_string());
+            let pkey = 1u64.to_be_bytes().to_vec();
+            {
+                let store = open_store(py, engine, &path);
+                let coll = py
+                    .get_type::<Collection>()
+                    .call1((store.clone(), schema.clone(), 7u16))
+                    .expect("a collection over the store");
+                coll.call_method1("add_path_index", (16388u16, "note"))
+                    .expect("an owned handle declares");
+                let doc = PyDict::new(py);
+                doc.set_item("id", 1u64).unwrap();
+                doc.set_item("count", 10u64).unwrap();
+                coll.call_method1("put", (pkey.clone(), doc))
+                    .expect("the write");
+                let r: pyo3::Py<Collection> = coll.extract().expect("a Collection");
+                assert_eq!(
+                    r.borrow(py)
+                        .fetch_doc(&pkey)
+                        .expect("fetch")
+                        .and_then(|m| m.get("count").cloned()),
+                    Some(Value::U64(10))
+                );
+            }
+            // Every handle is dropped: the row is on disk, not in a handle.
+            let store = open_store(py, engine, &path);
+            let coll = py
+                .get_type::<Collection>()
+                .call1((store.clone(), schema, 7u16))
+                .expect("a collection over the reopened store");
+            let r: pyo3::Py<Collection> = coll.extract().expect("a Collection");
+            assert_eq!(
+                r.borrow(py)
+                    .fetch_doc(&pkey)
+                    .expect("fetch")
+                    .and_then(|m| m.get("count").cloned()),
+                Some(Value::U64(10)),
+                "{engine}: the row survives dropping every handle"
+            );
+        }
     });
 }

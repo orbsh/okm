@@ -229,8 +229,98 @@ pub mod pyo3_impl {
         }
     }
 
+    /// An OWNED store the binding created (ADR-0089): one of okm-core's own
+    /// engines behind the handle a `Collection` or `Graph` sits on.
+    /// `Store.ephemeral()` is okm-core's non-persistent engine (ADR-0072) — what
+    /// `Collection(schema, ns)` and `Graph(schema, ns)` use when no store is
+    /// named; `Store.fjall(path, name)` and `Store.redb(path)` are okm-core's
+    /// durable engines (fjall is the production default). A handle on a store
+    /// created here inherits OWNED provenance (ADR-0088): the full declaration
+    /// surface is allowed.
+    #[pyclass]
+    pub struct Store {
+        engine: EngineBox,
+    }
+
+    impl Store {
+        /// The engine handle — a clone is the keyspace, not a copy, so a
+        /// `Collection` and a `Graph` over the same `Store` see each other's rows.
+        pub fn engine(&self) -> EngineBox {
+            self.engine.clone()
+        }
+    }
+
+    #[pymethods]
+    impl Store {
+        /// The in-process store that does not persist: okm-core's own ephemeral
+        /// engine (ADR-0072).
+        #[staticmethod]
+        fn ephemeral() -> Self {
+            Store {
+                engine: EngineBox::Ephemeral(okm_core::engine::ephemeral::EphemeralStore::new()),
+            }
+        }
+
+        /// okm-core's durable fjall engine on `path`, in keyspace `name` (default
+        /// `"okm"`). One process opens a directory once — share the returned
+        /// `Store` between every handle over it.
+        #[staticmethod]
+        #[pyo3(signature = (path, name = "okm"))]
+        fn fjall(path: &str, name: &str) -> PyResult<Self> {
+            let store =
+                okm_core::engine::fjall_backend::FjallStore::open(std::path::Path::new(path), name)
+                    .map_err(|e| PyValueError::new_err(format!("fjall open {path}: {e}")))?;
+            Ok(Store {
+                engine: EngineBox::Fjall(store),
+            })
+        }
+
+        /// okm-core's durable redb engine (one database file) on `path`.
+        #[staticmethod]
+        fn redb(path: &str) -> PyResult<Self> {
+            let store = okm_core::engine::redb_backend::RedbStore::open(std::path::Path::new(path))
+                .map_err(|e| PyValueError::new_err(format!("redb open {path}: {e}")))?;
+            Ok(Store {
+                engine: EngineBox::Redb(store),
+            })
+        }
+    }
+
+    /// Parse the owned constructors' two shapes (ADR-0089): `(schema, ns)` opens
+    /// okm-core's ephemeral engine; `(store, schema, ns)` sits on the caller's
+    /// `Store`. Both are owned — the binding created the engine.
+    fn owned_args(
+        first: &Bound<'_, PyAny>,
+        second: &Bound<'_, PyAny>,
+        third: Option<u16>,
+        what: &str,
+    ) -> PyResult<(EngineBox, okm_core::schema::CollectionSchema, u16)> {
+        if let Ok(store) = first.extract::<PyRef<Store>>() {
+            let Some(ns) = third else {
+                return Err(PyTypeError::new_err(format!(
+                    "{what}(store, schema, ns): a store needs all three arguments"
+                )));
+            };
+            let schema: PyRef<Schema> = second.extract()?;
+            return Ok((store.engine(), schema.inner.as_ref().clone(), ns));
+        }
+        if third.is_some() {
+            return Err(PyTypeError::new_err(format!(
+                "{what}(schema, ns) or {what}(store, schema, ns)"
+            )));
+        }
+        let schema: PyRef<Schema> = first.extract()?;
+        let ns: u16 = second.extract()?;
+        Ok((
+            EngineBox::Ephemeral(okm_core::engine::ephemeral::EphemeralStore::new()),
+            schema.inner.as_ref().clone(),
+            ns,
+        ))
+    }
+
     /// A Python-owned dynamic collection: the embedded-mode facade (ADR-0022).
-    /// Python holds the engine (in-process TestStore), registers host
+    /// Python holds the engine (okm-core's ephemeral engine, or a `Store` the
+    /// binding opened — ADR-0089), registers host
     /// callables at binding time, and drives put/get/delete/scan — the
     /// calling discipline (fold/unfold/seed) runs inside the Rust put path.
     /// The injected face (`Collection::with_store`) swaps ONLY the engine:
@@ -386,6 +476,31 @@ pub mod pyo3_impl {
             KeySite::Collection(Arc::clone(&self.inner))
         }
 
+        /// Build a collection over a binding-created engine: owned provenance, the
+        /// full declaration surface (ADR-0088). `Collection::new` reaches here with
+        /// the fresh ephemeral engine or the caller's `Store` handle (ADR-0089).
+        fn over_engine(
+            engine: EngineBox,
+            schema: okm_core::schema::CollectionSchema,
+            ns: u16,
+        ) -> PyResult<Self> {
+            let addr = addr_of(ns, &schema)?;
+            Ok(Collection {
+                inner: Arc::new(Mutex::new(
+                    okm_core::model::dynamic_collection::DynamicCollection::new(
+                        engine,
+                        ns,
+                        schema.clone(),
+                        Vec::new(),
+                    ),
+                )),
+                schema,
+                ns,
+                addr,
+                provenance: Provenance::Owned,
+            })
+        }
+
         /// This collection's engine as a HANDLE — a clone is the keyspace, not a
         /// copy, so a second face over it (a `Graph`, a traversal cursor) reads the
         /// rows this collection wrote. The dynamic form is schema-as-data, which is
@@ -403,34 +518,27 @@ pub mod pyo3_impl {
 
     #[pymethods]
     impl Collection {
-        /// Open a table on a fresh in-process store (embedded mode: Python is
-        /// the single writer by construction, so the handle is OWNED and may
-        /// declare — ADR-0088).
+        /// Open a table on its own fresh ephemeral store (`Collection(schema, ns)`),
+        /// or over an explicit store (`Collection(store, schema, ns)`).
+        ///
+        /// Without a store the binding opens okm-core's non-persistent ephemeral
+        /// engine (ADR-0072); with a `Store` the table lands in that store's keyspace
+        /// (ADR-0089). Either way the handle is OWNED — the binding created the
+        /// engine — so it keeps the full declaration surface (ADR-0088).
         #[new]
-        fn new(schema: &Schema, ns: u16) -> PyResult<Self> {
-            let declared = schema.inner.as_ref().clone();
-            let addr = addr_of(ns, &declared)?;
-            Ok(Collection {
-                inner: Arc::new(Mutex::new(
-                    okm_core::model::dynamic_collection::DynamicCollection::new(
-                        EngineBox::Test(okm_async::TestStore::slatedb_mem()),
-                        ns,
-                        declared.clone(),
-                        Vec::new(),
-                    ),
-                )),
-                schema: declared,
-                ns,
-                addr,
-                provenance: Provenance::Owned,
-            })
+        #[pyo3(signature = (first, second, third=None))]
+        fn new(
+            first: &Bound<'_, PyAny>,
+            second: &Bound<'_, PyAny>,
+            third: Option<u16>,
+        ) -> PyResult<Self> {
+            let (engine, declared, ns) = owned_args(first, second, third, "Collection")?;
+            Self::over_engine(engine, declared, ns)
         }
 
         /// Open a table the store already describes (ADR-0074 §5) — core's
-        /// `DynamicCollection::open`, with the store taken from another face over it.
-        ///
-        /// Python has no store handle of its own and does not need one: a
-        /// `Collection` IS that handle (its engine is the keyspace, not a copy), so
+        /// `DynamicCollection::open`, with the store taken from a `Store` or from
+        /// another face's engine (a clone is the keyspace, not a copy), so
         /// `Collection.open(writer, ns)` reads the declaration the writer attached —
         /// the same row `Collection::open` verifies on the Rust side — instead of
         /// asking the caller to carry a copy of the schema. The ns must be the one
@@ -440,16 +548,16 @@ pub mod pyo3_impl {
         /// never records them (ADR-0076). Reads and writes by key need neither; a
         /// table declared from Python — with function or path indexes — is still
         /// created by the constructor, which is where those are declared. Its
-        /// provenance is the source handle's (ADR-0088): an opened handle over a
-        /// host's store is borrowed and refuses the declaration verbs too.
+        /// provenance follows the source: a `Store` is owned, and an opened handle
+        /// over a borrowed collection stays borrowed (ADR-0088).
         #[staticmethod]
-        fn open(store: &Collection, ns: u16) -> PyResult<Self> {
-            let engine = store
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .store()
-                .clone();
+        fn open(source: &Bound<'_, PyAny>, ns: u16) -> PyResult<Self> {
+            let (engine, provenance) = if let Ok(store) = source.extract::<PyRef<Store>>() {
+                (store.engine(), Provenance::Owned)
+            } else {
+                let store: PyRef<Collection> = source.extract()?;
+                (store.store_handle(), store.provenance)
+            };
             let inner = okm_core::model::dynamic_collection::DynamicCollection::open(engine, ns)
                 .map_err(PyValueError::new_err)?;
             let schema = inner.schema().clone();
@@ -459,7 +567,7 @@ pub mod pyo3_impl {
                 schema,
                 ns,
                 addr,
-                provenance: store.provenance,
+                provenance,
             })
         }
 
@@ -2276,18 +2384,20 @@ pub mod pyo3_impl {
 
     #[pymethods]
     impl Graph {
-        /// A graph over a FRESH in-process store (embedded mode: Python is the
-        /// only writer, so the graph is OWNED and may declare — ADR-0088). For a
-        /// graph over an existing collection's rows see `from_collection`.
+        /// A graph over its own fresh ephemeral store (`Graph(schema, ns)`), or over
+        /// an explicit `Store` (`Graph(store, schema, ns)` — ADR-0089). Either way the
+        /// graph is OWNED and may declare (ADR-0088). For a graph over an existing
+        /// collection's rows see `from_collection`.
         #[new]
-        fn new(schema: &Schema, ns: u16) -> PyResult<Self> {
-            Self::assemble_with(
-                EngineBox::Test(okm_async::TestStore::slatedb_mem()),
-                schema.inner.as_ref().clone(),
-                ns,
-                Provenance::Owned,
-            )
-            .map_err(PyValueError::new_err)
+        #[pyo3(signature = (first, second, third=None))]
+        fn new(
+            first: &Bound<'_, PyAny>,
+            second: &Bound<'_, PyAny>,
+            third: Option<u16>,
+        ) -> PyResult<Self> {
+            let (engine, schema, ns) = owned_args(first, second, third, "Graph")?;
+            Self::assemble_with(engine, schema, ns, Provenance::Owned)
+                .map_err(PyValueError::new_err)
         }
 
         /// The graph over the SAME store a `Collection` writes — the
@@ -3233,6 +3343,7 @@ pub mod pyo3_impl {
     #[pymodule]
     fn okm(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_class::<Schema>()?;
+        m.add_class::<Store>()?;
         m.add_class::<Collection>()?;
         m.add_class::<Graph>()?;
         m.add_class::<EdgeStream>()?;

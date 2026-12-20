@@ -151,7 +151,7 @@ fn doc_entry() -> serde_json::Value {
 
 fn graph() -> Graph {
     Graph::assemble(
-        EngineBox::Test(okm_async::TestStore::slatedb_mem()),
+        EngineBox::Ephemeral(okm_core::engine::ephemeral::EphemeralStore::new()),
         graph_schema(),
         NS,
     )

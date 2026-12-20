@@ -37,52 +37,119 @@ pub trait Engine: Send + Sync {
     fn scan_range(&self, begin: &[u8], end: Option<&[u8]>) -> Result<Vec<Vec<u8>>, String>;
 }
 
-/// The collection's engine: the embedded mode's in-process store or an
-/// injected host engine. One executor behind both faces (the 0037 §1
-/// rule): same `DynamicCollection` code path, the enum only dispatches
-/// bytes.
+/// The collection's engine: one of okm-core's own engines (owned by the
+/// binding, ADR-0089) or an injected host engine. One executor behind both
+/// faces (the 0037 §1 rule): same `DynamicCollection` code path, the enum only
+/// dispatches bytes.
 ///
-/// `Clone` because a handle is a KEYSpace, not a connection: `TestStore`
-/// clones share the underlying store, and `Injected` is an `Arc` — so a
-/// second face over the same engine (a graph beside a collection, a
-/// traversal cursor owning the store it scans) sees the rows the first
-/// wrote. It does NOT duplicate anything.
+/// `Clone` because a handle is a KEYSPACE, not a connection: every engine arm
+/// clones as a shared handle, and `Injected` is an `Arc` — so a second face
+/// over the same engine (a graph beside a collection, a traversal cursor
+/// owning the store it scans) sees the rows the first wrote. It does NOT
+/// duplicate anything.
 #[derive(Clone)]
 pub enum EngineBox {
-    /// The embedded in-process store. Feature-gated: the matrix lives in
-    /// okm-async (slatedb + fjall), so a host-injecting binding must not
-    /// inherit it (`test-engines`).
-    #[cfg(feature = "test-engines")]
-    Test(okm_async::TestStore),
+    /// okm-core's own non-persistent engine (ADR-0072): a supported engine,
+    /// not a test double, and the owned default when no store is named.
+    Ephemeral(okm_core::engine::ephemeral::EphemeralStore),
+    /// okm-core's durable fjall engine (feature `fjall`).
+    #[cfg(feature = "fjall")]
+    Fjall(okm_core::engine::fjall_backend::FjallStore),
+    /// okm-core's durable redb engine (feature `redb`).
+    #[cfg(feature = "redb")]
+    Redb(okm_core::engine::redb_backend::RedbStore),
     Injected(Arc<dyn Engine>),
 }
 
 impl okm_core::storage::VirtualStorage for EngineBox {
+    fn note_table(&self, plan: &'static okm_core::model::table_plan::TablePlan) {
+        match self {
+            Self::Ephemeral(s) => s.note_table(plan),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.note_table(plan),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.note_table(plan),
+            Self::Injected(_) => {}
+        }
+    }
+
+    fn attached(&self, header: &[u8], decl: &'static str) -> bool {
+        match self {
+            Self::Ephemeral(s) => s.attached(header, decl),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.attached(header, decl),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.attached(header, decl),
+            Self::Injected(_) => false,
+        }
+    }
+
+    fn mark_attached(&self, header: &[u8], decl: &'static str) {
+        match self {
+            Self::Ephemeral(s) => s.mark_attached(header, decl),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.mark_attached(header, decl),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.mark_attached(header, decl),
+            Self::Injected(_) => {}
+        }
+    }
+
     fn put(&self, key: Vec<u8>, value: Vec<u8>) -> okm_core::error::Result<()> {
         match self {
-            #[cfg(feature = "test-engines")]
-            Self::Test(s) => s.put(key, value),
+            Self::Ephemeral(s) => s.put(key, value),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.put(key, value),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.put(key, value),
             Self::Injected(e) => e.put(key, value).map_err(okm_core::error::Error::Engine),
         }
     }
+
+    fn put_bytes(&self, key: &[u8], value: &[u8]) -> okm_core::error::Result<()> {
+        match self {
+            Self::Ephemeral(s) => s.put_bytes(key, value),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.put_bytes(key, value),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.put_bytes(key, value),
+            // The injected face takes owned bytes (its contract is the four
+            // byte-level methods); the default copies, so state it here.
+            Self::Injected(e) => e
+                .put(key.to_vec(), value.to_vec())
+                .map_err(okm_core::error::Error::Engine),
+        }
+    }
+
     fn get(&self, key: &[u8]) -> okm_core::error::Result<Option<Vec<u8>>> {
         match self {
-            #[cfg(feature = "test-engines")]
-            Self::Test(s) => s.get(key),
+            Self::Ephemeral(s) => s.get(key),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.get(key),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.get(key),
             Self::Injected(e) => e.get(key).map_err(okm_core::error::Error::Engine),
         }
     }
+
     fn del(&self, key: &[u8]) -> okm_core::error::Result<()> {
         match self {
-            #[cfg(feature = "test-engines")]
-            Self::Test(s) => s.del(key),
+            Self::Ephemeral(s) => s.del(key),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.del(key),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.del(key),
             Self::Injected(e) => e.del(key).map_err(okm_core::error::Error::Engine),
         }
     }
+
     fn scan_range(&self, begin: &[u8], end: Option<&[u8]>) -> okm_core::engine::storage::ScanIter {
         match self {
-            #[cfg(feature = "test-engines")]
-            Self::Test(s) => s.scan_range(begin, end),
+            Self::Ephemeral(s) => s.scan_range(begin, end),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.scan_range(begin, end),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.scan_range(begin, end),
             Self::Injected(e) => {
                 // The host's `Engine` face answers keys only (its scan answer
                 // carries no values), so the pair iterator is built with one
@@ -108,6 +175,51 @@ impl okm_core::storage::VirtualStorage for EngineBox {
                     Err(err) => pairs.push(Err(okm_core::error::Error::Engine(err))),
                 }
                 okm_core::engine::storage::ScanIter::Buffered(pairs.into_iter())
+            }
+        }
+    }
+
+    fn scan_range_visit(
+        &self,
+        begin: &[u8],
+        end: Option<&[u8]>,
+        visit: okm_core::engine::storage::Visit<'_>,
+    ) -> okm_core::error::Result<()> {
+        match self {
+            Self::Ephemeral(s) => s.scan_range_visit(begin, end, visit),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.scan_range_visit(begin, end, visit),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.scan_range_visit(begin, end, visit),
+            Self::Injected(_) => {
+                for item in self.scan_range(begin, end) {
+                    let (key, value) = item?;
+                    if visit(&key, &value)?.is_break() {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn commit_batch(&self, batch: &okm_core::Batch) -> okm_core::error::Result<()> {
+        match self {
+            Self::Ephemeral(s) => s.commit_batch(batch),
+            #[cfg(feature = "fjall")]
+            Self::Fjall(s) => s.commit_batch(batch),
+            #[cfg(feature = "redb")]
+            Self::Redb(s) => s.commit_batch(batch),
+            // The injected face has no batch primitive; the trait default replays
+            // the op list through the four byte-level methods.
+            Self::Injected(_) => {
+                for (k, v) in batch.iter() {
+                    match v {
+                        Some(v) => self.put_bytes(k, v)?,
+                        None => self.del(k)?,
+                    }
+                }
+                Ok(())
             }
         }
     }
