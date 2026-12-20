@@ -138,6 +138,68 @@ fn injected_collection_writes_to_the_host_engine() {
         .is_empty());
 }
 
+/// Dynamic-segment ints cross as `U64` when they fit, else `I64`: the segment already carries
+/// signed ints (`Variant::I64`), and the binding used to extract every Python int as `u64`, refusing
+/// negatives. Values outside both ranges still refuse.
+#[test]
+fn dynamic_ints_take_u64_or_i64() {
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let engine = Arc::new(MemEngine::new());
+        let coll = Collection::with_store(engine, &counters_entry(), 7).unwrap();
+        let handle = pyo3::Py::new(py, coll).unwrap().into_bound(py);
+
+        let values = pyo3::types::PyDict::new(py);
+        values.set_item("count", 10u64).unwrap();
+        values.set_item("delta", -7i64).unwrap();
+        values.set_item("huge", u64::MAX).unwrap();
+        let nested = pyo3::types::PyDict::new(py);
+        nested.set_item("floor", i64::MIN).unwrap();
+        values.set_item("nested", nested).unwrap();
+        handle
+            .call_method1(
+                "put",
+                (pyo3::types::PyBytes::new(py, &key_bytes(1)), values),
+            )
+            .expect("put with signed and unsigned dynamic ints");
+
+        let back = handle
+            .call_method1("fetch", (pyo3::types::PyBytes::new(py, &key_bytes(1)),))
+            .expect("fetch");
+        let back = back.cast::<pyo3::types::PyDict>().unwrap();
+        assert_eq!(
+            back.get_item("delta").unwrap().extract::<i64>().unwrap(),
+            -7
+        );
+        assert_eq!(
+            back.get_item("huge").unwrap().extract::<u64>().unwrap(),
+            u64::MAX
+        );
+        let nested_value = back.get_item("nested").unwrap();
+        let nested = nested_value.cast::<pyo3::types::PyDict>().unwrap();
+        assert_eq!(
+            nested.get_item("floor").unwrap().extract::<i64>().unwrap(),
+            i64::MIN
+        );
+
+        let beyond = pyo3::types::PyModule::import(py, "builtins")
+            .unwrap()
+            .call_method1("int", ("18446744073709551616",))
+            .unwrap();
+        let out_of_range = pyo3::types::PyDict::new(py);
+        out_of_range.set_item("count", 1u64).unwrap();
+        out_of_range.set_item("beyond", beyond).unwrap();
+        let err = handle
+            .call_method1(
+                "put",
+                (pyo3::types::PyBytes::new(py, &key_bytes(2)), out_of_range),
+            )
+            .expect_err("an int beyond u64 and i64 refuses");
+        assert!(err.is_instance_of::<pyo3::exceptions::PyTypeError>(py));
+        assert!(err.to_string().contains("out of range"), "{err}");
+    });
+}
+
 #[test]
 fn injected_reduce_preset_accums_in_the_host_engine() {
     let engine = Arc::new(MemEngine::new());

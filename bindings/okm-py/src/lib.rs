@@ -1172,9 +1172,17 @@ pub mod pyo3_impl {
             return Ok(Value::Bool(v.extract::<bool>()?));
         }
         if v.is_instance_of::<PyInt>() {
-            return Ok(Value::U64(v.extract::<u64>().map_err(|_| {
-                PyTypeError::new_err(format!("field `{name}`: negative or out-of-range int"))
-            })?));
+            // The segment's wire form carries widthless signed and unsigned ints (`U64` / `I64`);
+            // try the non-negative range first so positive values keep their existing arm.
+            if let Ok(u) = v.extract::<u64>() {
+                return Ok(Value::U64(u));
+            }
+            if let Ok(i) = v.extract::<i64>() {
+                return Ok(Value::I64(i));
+            }
+            return Err(PyTypeError::new_err(format!(
+                "field `{name}`: int out of range (u64 or i64)"
+            )));
         }
         if v.is_instance_of::<PyFloat>() {
             return Ok(Value::F64(v.extract::<f64>()?));
