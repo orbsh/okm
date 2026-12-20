@@ -20,9 +20,9 @@ redb 的写成本（约 250 µs）是引擎每次事务提交的持久化，不�
 
 ## 裁决（方向，提案，未落地）
 
-1. **`Collection` 上加单声明字段动词：`put_value(pkey, value)` / `fetch_value(pkey)`。** 表有且只有一个声明 payload 字段（key 字段不计）时，绑定按该字段的声明类型（str/bytes/数值，走 `coerce`）把单个 Python 标量直接编码进 payload，不建 okm `Dict`、不扫字段名，读时也不把 `Dict` 转回 Python dict；`fetch_value` 返回值或 `None`。写仍走 `plan_put`、`entry_layout.produce_encoded`、面、reduce 与 `commit_batch`，schema/面语义不分叉；payload 字段数不是一的表拒绝该动词、继续用 `put`/`fetch`。不提供裸 payload 字节（调用方给 bytes）的逃生口：那会让调用方绕过 okm 编码器和产面。范围是 Python 绑定的热路；core 只在单字段编解码需要时加辅助。
-2. **无面的整文档替换不读旧行。** 表没有声明访问方法、没有 reduce，替换覆盖全部声明 payload 字段且不含 dynamic 名字时，不需要 `stored_document`：现在读旧行只为扫面/扫 reduce 和知道旧 dynamic 字段。前两者没有，主 put 覆盖 payload，旧 dynamic segment 用 dynamic slot 上一条无条件 `del` 清掉（不解它的帧）。部分 merge 仍要读旧行来保留未指定字段；这只针对 `replace` 路径。有了它，总是写完整 document 的调用方（reflux 的 `{value}`）可以传 `replace=True` 而不付今天旧行的代价（改前 ephemeral 实测 replace 3.61 µs 对 merge 3.34 µs）。
-3. **任意 JSON 不作为 `Variant` 走 dynamic segment。** dynamic segment 原生编码复合值，能省 `json.dumps`/`loads`（往返约 5 µs），但 okm `Variant` 的整数是 `u64`：负数和 ≥ 2^64 的值在顶层和嵌套里都被拒绝。存任意 JSON 的库继续保留一个字符串字段（reflux 的做法），除非另行决定带标签的 JSON 标量编码；那是另一个决定，不属于这些方向。
+1. **`Collection` 上加单声明字段动词：`put_value(pkey, value)` / `fetch_value(pkey)`。** 表有且只有一个声明 payload 字段（key 字段不计）时，绑定按该字段的声明类型（str/bytes/数值，走 `coerce`）把单个 Python 标量直接编码进 payload，不建 okm `Dict`、不扫字段名，读时也不把 `Dict` 转回 Python dict；`fetch_value` 返回值或 `None`。不绕过 schema：由 schema 选出该字段，其声明类型驱动 coerce 与 payload 编码器，写仍走 `plan_put`、`entry_layout.produce_encoded`、面、reduce 与 `commit_batch`；只去掉 Python dict 包装和字段名扫描，schema/面语义不分叉。payload 字段数不是一的表拒绝该动词、继续用 `put`/`fetch`。不提供裸 payload 字节（调用方给 bytes）的逃生口：那会让调用方绕过 okm 编码器和产面。范围是 Python 绑定的热路；core 只在单字段编解码需要时加辅助。
+2. **无面的整文档替换不读旧行。** 旧行是当前存在 `pkey` 下的文档——主行加它的 dynamic segment——写前由 `stored_document` 解出。表没有声明访问方法、没有 reduce，替换覆盖全部声明 payload 字段且不含 dynamic 名字时，这次读不需要：现在读旧行只为扫面/扫 reduce 和知道旧 dynamic 字段。前两者没有，主 put 覆盖 payload，旧 dynamic segment 用 dynamic slot 上一条无条件 `del` 清掉（不解它的帧）。部分 merge 仍要读旧行来保留未指定字段；这只针对 `replace` 路径。有了它，总是写完整 document 的调用方（reflux 的 `{value}`）可以传 `replace=True` 而不付今天旧行的代价（改前 ephemeral 实测 replace 3.61 µs 对 merge 3.34 µs）。
+3. **有符号动态整数是绑定的活，已修；超过 64 位的 JSON 不进 `Variant`。** segment 本来就带有符号整数（`Variant::I64`，`segment.rs:235`），`map_to_dict` 也把它返回为 Python int，但 `py_dynamic_value` 把所有 Python int 都按 `u64` 提取、拒绝负数。现在值能进 `u64` 就取 `U64`，否则回退 `I64`，只在两段范围之外拒绝（`okm-py/src/lib.rs`，测试 `dynamic_ints_take_u64_or_i64`）。任意 JSON 仍不能完全用 `Variant` 表示：超过 `u64`/`i64` 的 Python int（如 2^100）没有对应臂，所以存任意 JSON 的库继续保留一个字符串字段（reflux 的做法），除非加大整数表示；那是另一个决定，不属于这些方向。
 
 ## 落地内容（计划）
 
@@ -35,5 +35,5 @@ redb 的写成本（约 250 µs）是引擎每次事务提交的持久化，不�
 
 - **把 `Collection(store, schema, ns)` 改走 `TablePlan` / `Collection.open`。** plan 只在 `open` 编译、只有 `plan()` 读；读写路已经走编译好的 `EntryLayout`，这么改只是增加对声明行的依赖，没去掉任何测得到的成本。
 - **自有 store 的 Python API 改成裸键值 bytes。** 能贴到 pyfjall 的 1.82/0.60 µs 地板，但绕过 okm 的 payload 编码与产面，让调用方的序列化器变成 schema 类型表的真相源；单字段动词在保留编码器的前提下免掉同样的转换。
-- **JSON 串作为 `Variant` 放进 dynamic segment。** 丢负数与 >u64 整数；任意 JSON 会静默改型或失败；dynamic 路径在 put 上也测得比声明 cold 字段慢（改前 ephemeral 预构值 6.17 对 5.45 µs）。
+- **JSON 串作为 `Variant` 放进 dynamic segment。** 丢 `u64`/`i64` 范围外的整数（负数已由修好的 `I64` 回退覆盖，2^100 及更大的不是）；任意 JSON 会静默改型或失败；dynamic 路径在 put 上也测得比声明 cold 字段慢（改前 ephemeral 预构值 6.17 对 5.45 µs）。
 - **merge 也不读旧行。** 部分文档的 merge 必须保留未指定的声明字段；只有无面/无 reduce 的完整替换才没有旧行的消费者。
