@@ -1,5 +1,5 @@
 //! The host-injected graph HOP face — the steel counterpart of
-//! okm-python's `EdgeStream` pyclass (ADR-0037 §1's injected face, applied
+//! okm-py's `EdgeStream` pyclass (ADR-0037 §1's injected face, applied
 //! to ADR-0067's traversal faces). Same three laws the python cursor
 //! keeps, and the same reason it is a cursor at all: a
 //! `DynEdgeStream<'a, S>` borrows the store, and a script's call cannot

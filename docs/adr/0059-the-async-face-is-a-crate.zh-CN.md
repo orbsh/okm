@@ -70,7 +70,7 @@ crate 是**删除的单位**，不是契约的单位。slatedb 今天是受支�
     okm-async/tests/                   slatedb_eval、wire_client_test
     okm-core/src/engine/storage.rs     VirtualStorage 留下；ScanIter 带 External
 
-测试面的扩散：`okm-lake`、`okm-query`、`bindings/okm-entry`、`bindings/okm-python` 各加一条对 `okm-async` 的 dev-dependency，并导入 `okm_async::TestStore`；`okm-core` 导入自己的 `okm_core::testing::TestStore`。
+测试面的扩散：`okm-lake`、`okm-query`、`bindings/okm-entry`、`bindings/okm-py` 各加一条对 `okm-async` 的 dev-dependency，并导入 `okm_async::TestStore`；`okm-core` 导入自己的 `okm_core::testing::TestStore`。
 
 下游不动：okm 之外没有任何 crate 用到这个 crate 带走的那几个类型。
 

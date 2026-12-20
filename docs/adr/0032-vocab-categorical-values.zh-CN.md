@@ -114,4 +114,4 @@ intern、读路径补名、每个声明字段一对词表），`Enum<T>` / `Enum
   名称表：搬面必须**复制**条目，忘了这一点动态段读取会静默丢字段（未知 id 丢字段）。
 - 因此迁移只剩分类值这一件事，而且**不可静默**：旧的一字节 `Enum` tag 解码不报错、但指向另一个
   分类，所以改写发生在 layout version 提升之后——一次布局变更，不做兼容垫片。
-- binding 不暴露 `Vocab`，也不欠这一层。binding 看到的是存储形态（`okm-python` 把一个 `Vocab` 字段按它的 `u8` id 收下，那本来就是文档写明的线上形态），并且保持这样，因为更好用的那层没有消费者：没有任何 binding 宿主声明分类字段——树里所有 `Vocab<N>` 都是 Rust 侧（`krystallizer` 的节点 kind、以及它日志的 event/source），`okm-steel` 通过 `obj_vocab` 读谓词词表。「按名字进、按名字出」会是一层没有调用方的面——而面是便宜的那部分，它需要的 intern 动词才是活。
+- binding 不暴露 `Vocab`，也不欠这一层。binding 看到的是存储形态（`okm-py` 把一个 `Vocab` 字段按它的 `u8` id 收下，那本来就是文档写明的线上形态），并且保持这样，因为更好用的那层没有消费者：没有任何 binding 宿主声明分类字段——树里所有 `Vocab<N>` 都是 Rust 侧（`krystallizer` 的节点 kind、以及它日志的 event/source），`okm-steel` 通过 `obj_vocab` 读谓词词表。「按名字进、按名字出」会是一层没有调用方的面——而面是便宜的那部分，它需要的 intern 动词才是活。

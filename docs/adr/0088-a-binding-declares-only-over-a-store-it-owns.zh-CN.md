@@ -4,9 +4,9 @@
 
 ## 背景
 
-裁决是：`okm-python` 可以读写 Rust 宿主的数据，但不能定义 schema；只有 `okm-python` 宿主独立使用、不与 Rust 混用时才允许定义 schema。这条权限划分正是 ADR-0022 部署形态契约的前提：独立 Python 是唯一的写者（因此可以声明索引、reduce 与 schema），而宿主注入的 store 由 Rust 宿主充当声明写者。ADR-0074 §4 把声明做成声明写者在 attach 时写入的一行；ADR-0076 的「会原样落地的那一面」一节记下：访问方法与 reduce 组属于声明、从不记录，所以绑定侧做的声明对另一侧不可见。
+裁决是：`okm-py` 可以读写 Rust 宿主的数据，但不能定义 schema；只有 `okm-py` 宿主独立使用、不与 Rust 混用时才允许定义 schema。这条权限划分正是 ADR-0022 部署形态契约的前提：独立 Python 是唯一的写者（因此可以声明索引、reduce 与 schema），而宿主注入的 store 由 Rust 宿主充当声明写者。ADR-0074 §4 把声明做成声明写者在 attach 时写入的一行；ADR-0076 的「会原样落地的那一面」一节记下：访问方法与 reduce 组属于声明、从不记录，所以绑定侧做的声明对另一侧不可见。
 
-今天 `bindings/okm-python/src/lib.rs` 只有一种 `Collection` 与一种 `Graph`，句柄上都没有来源标记：压在 Python 自有引擎上的句柄和压在宿主注入引擎上的句柄暴露同一套 Python 方法。宿主注入面（`Collection::with_store` 在 `lib.rs:242`，`Graph::with_store` 在 `lib.rs:1948`）是纯 Rust——schema/entry 由宿主传入——但所有声明形状的动词都是 `#[pymethods]`，脚本在**任何**句柄上都能调到：
+今天 `bindings/okm-py/src/lib.rs` 只有一种 `Collection` 与一种 `Graph`，句柄上都没有来源标记：压在 Python 自有引擎上的句柄和压在宿主注入引擎上的句柄暴露同一套 Python 方法。宿主注入面（`Collection::with_store` 在 `lib.rs:242`，`Graph::with_store` 在 `lib.rs:1948`）是纯 Rust——schema/entry 由宿主传入——但所有声明形状的动词都是 `#[pymethods]`，脚本在**任何**句柄上都能调到：
 
 - `add_func_index`（`lib.rs:432`）、`add_partial_index`（`lib.rs:468`）、`add_path_index`（`lib.rs:508`）、`add_reduce`（`lib.rs:534`）在句柄持有的任意引擎上声明访问方法与 reduce 组。在宿主注入的 store 上，宿主自己的句柄不知道这些面（面是声明、不记录——ADR-0076），且 callable 只存在于 Python 进程内，于是宿主的写不会维护它们，而 Python 的写会维护宿主从未声明的面；ADR-0022 赖以成立的「每个声明只有一个写者」契约被破坏。
 - `ensure_layout`（`lib.rs:669`）、`set_meta`（`lib.rs:700`）与 `rebuild_faces`（`lib.rs:588`）把表的声明记录与本应派生的面写进宿主的 store；声明记录属于声明写者（ADR-0074 §4）。
@@ -29,9 +29,9 @@
 
 ## 落地内容
 
-- `bindings/okm-python/src/lib.rs`：`Collection` 与 `Graph` 携带 `Provenance::{Owned, Borrowed}`；`new` 设为自有 / `with_store` 设为借用 / `open` 继承 `store` 的来源 / `from_collection` 继承 `collection` 的来源（组图之前先过门）；门位于七个 `Collection` 动词体的开头；docstring 写明规则。
-- `bindings/okm-python/tests/injection.rs`：`borrowed_collection_refuses_its_declaration_verbs`（每个动词一次拒绝，`ValueError` 点名动词与所有者，读仍允许，宿主引擎无写入）、`graph_from_collection_requires_an_owned_collection`（两种写法都拒绝）、`owned_and_opened_handles_follow_the_stores_owner`（自有句柄照常声明；`open` 继承借用拒绝）；现有注入行写测试（`injected_collection_writes_to_the_host_engine`、`injected_reduce_preset_accums_in_the_host_engine`）保持绿。
-- `bindings/okm-python/accept_embedded.py`：不变——独立路径是自有的，继续声明。
+- `bindings/okm-py/src/lib.rs`：`Collection` 与 `Graph` 携带 `Provenance::{Owned, Borrowed}`；`new` 设为自有 / `with_store` 设为借用 / `open` 继承 `store` 的来源 / `from_collection` 继承 `collection` 的来源（组图之前先过门）；门位于七个 `Collection` 动词体的开头；docstring 写明规则。
+- `bindings/okm-py/tests/injection.rs`：`borrowed_collection_refuses_its_declaration_verbs`（每个动词一次拒绝，`ValueError` 点名动词与所有者，读仍允许，宿主引擎无写入）、`graph_from_collection_requires_an_owned_collection`（两种写法都拒绝）、`owned_and_opened_handles_follow_the_stores_owner`（自有句柄照常声明；`open` 继承借用拒绝）；现有注入行写测试（`injected_collection_writes_to_the_host_engine`、`injected_reduce_preset_accums_in_the_host_engine`）保持绿。
+- `bindings/okm-py/accept_embedded.py`：不变——独立路径是自有的，继续声明。
 - `bindings/okm-steel/src/collection.rs`：`Bound` 携带 `owned`（每个 `inject` 构造的条目为 false）；`collection-ensure-layout!` 与 `collection-set-meta!` 经同一道门拒绝；`tests/injection.rs`——`injected_collection_refuses_the_declaration_verbs`（拒绝点名所有者，`collection-meta!` 仍答 void，宿主引擎无写入）。
 - 文档：本记录；`docs/PLAN.md` 的 Open 行；`docs/adr/README.zh-CN.md` 条目。绑定 docstring 的句子与 §裁决 一致。
 

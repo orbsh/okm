@@ -139,7 +139,7 @@ not the registry's job: the fingerprint (ADR-0048) covers the components and the
 value type, so a changed path answers `Stale` on its own.
 
 **The binding** is `Collection.add_path_index(slot, path, value_ty="str")` in
-`okm-python` — a pure declaration needs no callable bridge — together with the
+`okm-py` — a pure declaration needs no callable bridge — together with the
 write path it needs: `put` routes an undeclared name into the dynamic segment
 (typed by the Python value), because a path index over declared fields would be
 what `Plain` already covers.

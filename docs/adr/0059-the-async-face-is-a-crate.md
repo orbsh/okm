@@ -70,7 +70,7 @@ Where the pieces live:
     okm-async/tests/                   slatedb_eval, wire_client_test
     okm-core/src/engine/storage.rs     VirtualStorage stays; ScanIter carries External
 
-Test fanout: `okm-lake`, `okm-query`, `bindings/okm-entry`, `bindings/okm-python` each take a dev-dependency on `okm-async` and import `okm_async::TestStore`; `okm-core` imports its own `okm_core::testing::TestStore`.
+Test fanout: `okm-lake`, `okm-query`, `bindings/okm-entry`, `bindings/okm-py` each take a dev-dependency on `okm-async` and import `okm_async::TestStore`; `okm-core` imports its own `okm_core::testing::TestStore`.
 
 Nothing downstream moves: no crate outside okm uses any of the types this crate takes.
 

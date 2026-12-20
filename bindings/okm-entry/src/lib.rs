@@ -1,5 +1,5 @@
 //! The shared injection machinery for the host bindings (ADR-0037
-//! 4.16b) — the half of `okm-python`'s host-injected Collection face
+//! 4.16b) — the half of `okm-py`'s host-injected Collection face
 //! that is pure Rust and belongs in ONE source: the byte-level engine
 //! face (`Engine`/`EngineBox`) and the raw-entry builders
 //! (`schema_of_entry`, `plain_access_method`, `preset_reduce`).

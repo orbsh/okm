@@ -169,7 +169,7 @@ use it today (field names 0x02/0x03, predicate/kind tokens 0x04/0x05).
   rewrite happens under a layout version bump — one layout change, no
   compatibility shim.
 - No binding exposure of `Vocab`, and none is owed. The bindings see the
-  storage form (`okm-python` takes a `Vocab` field as its `u8` id, which is
+  storage form (`okm-py` takes a `Vocab` field as its `u8` id, which is
   the documented wire form), and it stays that way because there is no
   consumer for the friendlier one: no binding host declares a categorical
   field — every `Vocab<N>` in the tree is Rust (`krystallizer`'s node kind

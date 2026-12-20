@@ -22,9 +22,9 @@ jobs:
       matrix:
         include:
           - package: okm
-            dir: bindings/okm-python
+            dir: bindings/okm-py
           - package: okm-series
-            dir: bindings/okm-series-python
+            dir: bindings/okm-series-py
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

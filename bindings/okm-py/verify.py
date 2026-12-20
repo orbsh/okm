@@ -108,7 +108,7 @@ print("rust helper:", {k: (v[:40] + "..." if len(v) > 40 else v) for k, v in dat
 py_src = PY.replace("SCHEMA_JSON", json.dumps(data["SCHEMA_JSON"])) \
            .replace("PAYLOAD_HEX", data["PAYLOAD_HEX"]) \
            .replace("KEY_HEX", data["KEY_HEX"])
-r2 = subprocess.run([".venv/bin/python", "-c", py_src], cwd="/home/master/world/okm/bindings/okm-python",
+r2 = subprocess.run([".venv/bin/python", "-c", py_src], cwd="/home/master/world/okm/bindings/okm-py",
                     capture_output=True, text=True)
 print(r2.stdout)
 if r2.returncode != 0:
@@ -124,7 +124,7 @@ enc_key = s.encode_key({"org_id": 7, "user_id": 8})
 print("PH2", enc.hex())
 print("KH2", enc_key.hex())
 '''.replace("SCHEMA_JSON", json.dumps(data["SCHEMA_JSON"]))
-r3 = subprocess.run([".venv/bin/python", "-c", py_src2], cwd="/home/master/world/okm/bindings/okm-python",
+r3 = subprocess.run([".venv/bin/python", "-c", py_src2], cwd="/home/master/world/okm/bindings/okm-py",
                     capture_output=True, text=True)
 ph2 = [l.split()[1] for l in r3.stdout.splitlines() if l.startswith("PH2")][0]
 kh2 = [l.split()[1] for l in r3.stdout.splitlines() if l.startswith("KH2")][0]

@@ -1,9 +1,9 @@
 # Four workspaces live in this repository:
 #
 #   .                              okm-core/-derive/-wire/-dynamic/-graph/-query/...
-#   bindings/okm-python            the PyO3 extension        (own `[workspace]`)
+#   bindings/okm-py            the PyO3 extension        (own `[workspace]`)
 #   bindings/okm-steel             the Steel VM binding      (own `[workspace]`)
-#   bindings/okm-series-python     the series extension      (own `[workspace]`)
+#   bindings/okm-series-py     the series extension      (own `[workspace]`)
 #
 # `cargo fmt --all` and `cargo test --workspace` from the root reach the FIRST one only.
 # That is not a detail: it is why `okm-dynamic` and `okm-steel` sat unformatted for
@@ -16,7 +16,7 @@
 # formats the fourteen root crates — measured, it even formats a crate that is neither a
 # member nor a path dependency of the binding. So a binding job that says `--all` is
 # re-checking the root workspace under another name, and a binding crate outside the
-# build matrix (`okm-python`, `okm-entry`) is checked by nobody. One job per workspace,
+# build matrix (`okm-py`, `okm-entry`) is checked by nobody. One job per workspace,
 # scoped with `cargo fmt -- --check`, and root drift is reported once by `workspace`.
 
 name: ci
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [bindings/okm-steel, bindings/okm-series-python]
+        dir: [bindings/okm-steel, bindings/okm-series-py]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -77,7 +77,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ matrix.dir }}
-      # okm-series-python builds a PyO3 extension: pyo3's build script wants an
+      # okm-series-py builds a PyO3 extension: pyo3's build script wants an
       # interpreter present even for a plain `cargo test`.
       - uses: actions/setup-python@v5
         with:
@@ -87,7 +87,7 @@ jobs:
       - name: tests
         run: cargo test
 
-  # okm-python and okm-entry have no build job here: the first needs the interpreter
+  # okm-py and okm-entry have no build job here: the first needs the interpreter
   # linked (`host-tests`) or a wheel, which the jobs below give it; the second has no
   # tests of its own. Neither was formatted by anything until this matrix existed, and
   # both had drifted. `cargo fmt -- --check` is deliberately NOT `--all` — see the
@@ -100,8 +100,8 @@ jobs:
       matrix:
         dir:
           - bindings/okm-entry
-          - bindings/okm-python
-          - bindings/okm-series-python
+          - bindings/okm-py
+          - bindings/okm-series-py
           - bindings/okm-steel
     defaults:
       run:
@@ -122,21 +122,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: bindings/okm-python
+          workspaces: bindings/okm-py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
       - name: build the wheel
-        working-directory: bindings/okm-python
+        working-directory: bindings/okm-py
         run: pip install "maturin>=1.0,<2.0" && maturin build --release --out dist
       - name: install the wheel into a clean venv
-        run: python -m venv $RUNNER_TEMP/okm-venv && $RUNNER_TEMP/okm-venv/bin/pip install --no-index --find-links bindings/okm-python/dist okm
-      # A fresh checkout has no `bindings/okm-python/okm/*.so` (gitignored), and `-P`
+        run: python -m venv $RUNNER_TEMP/okm-venv && $RUNNER_TEMP/okm-venv/bin/pip install --no-index --find-links bindings/okm-py/dist okm
+      # A fresh checkout has no `bindings/okm-py/okm/*.so` (gitignored), and `-P`
       # keeps the script's own directory off sys.path anyway — so the only `okm` that can
       # answer is the installed wheel. The acceptance prints the module path it loaded
       # for exactly this reason: a stale `.so` shadows a wheel without a word.
       - name: acceptance against the installed wheel
-        run: $RUNNER_TEMP/okm-venv/bin/python -P bindings/okm-python/accept_embedded.py
+        run: $RUNNER_TEMP/okm-venv/bin/python -P bindings/okm-py/accept_embedded.py
 
   series-wheel:
     name: okm-series wheel round trip
@@ -146,19 +146,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: bindings/okm-series-python
+          workspaces: bindings/okm-series-py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
       - name: build the wheel
-        working-directory: bindings/okm-series-python
+        working-directory: bindings/okm-series-py
         run: pip install "maturin>=1.0,<2.0" && maturin build --release --out dist
       - name: install the wheel into a clean venv
-        run: python -m venv $RUNNER_TEMP/series-venv && $RUNNER_TEMP/series-venv/bin/pip install --no-index --find-links bindings/okm-series-python/dist okm-series
-      # `-P` for the same reason as the okm-python job: the acceptance lives beside the
+        run: python -m venv $RUNNER_TEMP/series-venv && $RUNNER_TEMP/series-venv/bin/pip install --no-index --find-links bindings/okm-series-py/dist okm-series
+      # `-P` for the same reason as the okm-py job: the acceptance lives beside the
       # crate, and the wheel has to be what answers.
       - name: acceptance against the installed wheel
-        run: $RUNNER_TEMP/series-venv/bin/python -P bindings/okm-series-python/accept_embedded.py
+        run: $RUNNER_TEMP/series-venv/bin/python -P bindings/okm-series-py/accept_embedded.py
 
   binding-host-tests:
     name: host tests (${{ matrix.dir }})
@@ -166,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [bindings/okm-python, bindings/okm-series-python]
+        dir: [bindings/okm-py, bindings/okm-series-py]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

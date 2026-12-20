@@ -417,4 +417,4 @@ endpoints it names.
 - No change to ADR-0016's slot allocation: 0x06–0x09 are the graph's
   fixed faces inside the Edge collection's ns, with the handle registry at
   0x10/0x11 (ADR-0030, ADR-0067).
-- The dynamic form has a consumer: `okm-python` builds on `DynGraph`.
+- The dynamic form has a consumer: `okm-py` builds on `DynGraph`.

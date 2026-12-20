@@ -33,7 +33,7 @@ pub mod keyset;
 
 /// The shared injection machinery (engine face + entry parsing) rides
 /// through here so carriers need one dependency (okm-steel), not two —
-/// the same posture okm-python exposes `pyo3_impl::Engine`.
+/// the same posture okm-py exposes `pyo3_impl::Engine`.
 pub use okm_entry;
 
 /// SteelVal → Value, with schema-kind coercion for integers (steel has one
@@ -142,7 +142,7 @@ fn value_to_steel(v: &Value) -> Result<SteelVal, String> {
                 .map(|x| IntV(*x as isize))
                 .collect::<im_rc::Vector<SteelVal>>(),
         ))),
-        // Nested composites (okm 0c2a354, same mapping as okm-python's
+        // Nested composites (okm 0c2a354, same mapping as okm-py's
         // map_to_dict): Map → hash?, Array → vector, recursing.
         Value::Map(fields) => value_map_to_steel(fields)?,
         Value::Array(items) => {

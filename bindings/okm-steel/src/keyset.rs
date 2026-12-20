@@ -1,4 +1,4 @@
-//! The host-injected KEY SET face — the steel counterpart of okm-python's
+//! The host-injected KEY SET face — the steel counterpart of okm-py's
 //! `KeySet` pyclass, and the verb set that keeps a set step a TWO-STEP
 //! semantics across the script boundary instead of a per-key loop inside it.
 //!

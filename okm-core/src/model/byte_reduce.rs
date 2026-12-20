@@ -187,7 +187,7 @@ pub type GroupAccs = Vec<(Vec<u8>, Vec<u8>)>;
 /// unfolds −1 (saturating); `high_water`/`low_water` take the field's
 /// max/min and never fall back on unfold (the watermark rule). A
 /// binding building reduces from a schema declaration uses this — one
-/// implementation, every host (the okm-python injection face, the
+/// implementation, every host (the okm-py injection face, the
 /// aura executor's declared-reduce registry, and the derive all land
 /// the same bytes).
 #[derive(Clone, Debug, PartialEq)]

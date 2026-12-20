@@ -1,5 +1,5 @@
 //! The host-injected Collection face (ADR-0037 §1, Phase 4.16b) — the
-//! steel mirror of okm-python's `Collection::with_store`. The entry
+//! steel mirror of okm-py's `Collection::with_store`. The entry
 //! parsing and the engine face come from `okm-entry` (the single
 //! source); this module adds only the steel-shaped shell:
 //!
@@ -31,7 +31,7 @@ use steel::SteelVal;
 
 /// A registered binding: the shared table handle (the
 /// `DynamicCollection` code path is the single executor; the Mutex is
-/// the same shape okm-python's pyclass carries), the declared schema,
+/// the same shape okm-py's pyclass carries), the declared schema,
 /// and the bound ns (the DSL rule: ns binds at construction and rides
 /// beside the handle).
 #[derive(Clone)]
@@ -59,7 +59,7 @@ pub struct StorageRegistry {
 impl StorageRegistry {
     /// Build a table over the HOST engine from the RAW interface_schema
     /// storage entry (the `okm-entry` parsing — one source with
-    /// okm-python) and register it under the collection name. The
+    /// okm-py) and register it under the collection name. The
     /// carrier's load step calls this per declared entry (never the
     /// script — the isolation stance: construction power lives
     /// host-side).

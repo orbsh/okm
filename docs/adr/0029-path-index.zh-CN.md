@@ -67,4 +67,4 @@
 
 **注册表**是 meta 行：`ensure_layout` 为每张路径面记录一个名字（`path:0x4001` → 规范文本），`path_registry()` 把它读回来，供一个从未见过该声明的进程使用——slot 就是面的身份，没有这条记录，读者只看到一个数字。漂移检测不是注册表的职责：指纹（ADR-0048）覆盖组件与值类型，所以被改过的路径自己会答 `Stale`。
 
-**绑定**是 `okm-python` 的 `Collection.add_path_index(slot, path, value_ty="str")`——纯声明不需要 callable 桥——外加它需要的写路径：`put` 把未声明的名字路由进动态段（按 Python 值的类型），因为对声明字段做路径索引正是 `Plain` 已经覆盖的事。
+**绑定**是 `okm-py` 的 `Collection.add_path_index(slot, path, value_ty="str")`——纯声明不需要 callable 桥——外加它需要的写路径：`put` 把未声明的名字路由进动态段（按 Python 值的类型），因为对声明字段做路径索引正是 `Plain` 已经覆盖的事。

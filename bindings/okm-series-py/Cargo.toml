@@ -1,5 +1,5 @@
 [package]
-name = "okm-series-python"
+name = "okm-series-py"
 version = "0.3.0"
 edition = "2021"
 description = "PyO3 binding for okm-series: append timestamped records from Python."
