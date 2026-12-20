@@ -1624,3 +1624,69 @@ fn a_rebuild_of_plain_faces_reads_no_document() {
         "a plain-face rebuild reads the stamp and nothing else"
     );
 }
+
+#[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
+pub struct BareKey {
+    pub id: u64,
+}
+
+#[derive(DocumentEncode, Clone, PartialEq, Debug)]
+#[ok_ref(BareKey)]
+#[ok_ns(42)]
+pub struct Bare {
+    pub value: String,
+}
+
+fn bare_doc(value: &str) -> Dict {
+    let mut m = Dict::new();
+    m.insert("value".into(), Value::Str(value.into()));
+    m
+}
+
+#[test]
+fn a_faceless_replace_skips_the_old_row_and_one_field_verbs_run_it() {
+    let t = DynamicCollection::new(
+        Reads::new(TestStore::default()),
+        42,
+        CollectionSchema::of::<BareKey, Bare>(),
+        Vec::new(),
+    );
+    let key = BareKey { id: 1 }.encode();
+    let mut row = 42u16.to_be_bytes().to_vec();
+    okm_core::write_slot(&mut row, okm_core::model::index::PRIMARY_SLOT);
+    row.extend_from_slice(&key);
+    let mut seg = 42u16.to_be_bytes().to_vec();
+    okm_core::write_slot(&mut seg, okm_core::model::index::DYNAMIC_SLOT);
+    seg.extend_from_slice(&key);
+
+    t.put(&key, &bare_doc("a")).unwrap();
+    t.store().reset();
+    t.put(&key, (&bare_doc("b"),)).unwrap();
+    assert!(
+        !t.store().took(&row),
+        "a face-less full replace reads no old row"
+    );
+    assert!(!t.store().took(&seg), "and no dynamic segment");
+    assert_eq!(
+        t.fetch(&key).unwrap().and_then(|d| d.get("value").cloned()),
+        Some(Value::Str("b".into()))
+    );
+
+    t.store().reset();
+    t.put_value(&key, &Value::Str("c".into())).unwrap();
+    assert!(
+        !t.store().took(&row),
+        "put_value on a face-less table reads no old row either"
+    );
+    assert_eq!(t.fetch_value(&key).unwrap(), Some(Value::Str("c".into())));
+    assert_eq!(t.fetch_value(&BareKey { id: 2 }.encode()).unwrap(), None);
+
+    let multi = dynamic_table(TestStore::default());
+    assert!(
+        multi
+            .put_value(&key_bytes(1, 2), &Value::Str("x".into()))
+            .unwrap_err()
+            .contains("exactly one")
+    );
+    assert!(multi.fetch_value(&key_bytes(1, 2)).is_err());
+}

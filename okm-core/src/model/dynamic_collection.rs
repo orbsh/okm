@@ -22,7 +22,7 @@ use crate::decode::decode_payload;
 use crate::model::access_method::{AccessMethod, scan_access_method};
 use crate::model::byte_reduce::{BoundReduce, ReduceSpec};
 use crate::model::schema::CollectionSchema;
-use okm_value::Dict;
+use okm_value::{Dict, Variant};
 
 /// Codec errors surfaced as strings (dynamic callers are host-language
 /// bridges — error values, not typed hierarchies).
@@ -1213,18 +1213,28 @@ impl<S: VirtualStorage> DynamicCollection<S> {
     /// - The dynamic segment is exactly the map's non-declared names, so
     ///   `replace(pkey, &empty_map)` is `purge(pkey)`.
     ///
-    /// Reads: the row always (it is either rebuilt — sweep its faces — or
-    /// deleted, and only the stored row says which); the segment only when a
-    /// path index has entries to sweep, because the entry is written wholesale
+    /// Reads: the row unless the map carries a declared name and the table declares no
+    /// access methods and no reduces (ADR-0090: nothing consumes the old row there — the
+    /// primary put overwrites it and the segment arm clears the dynamic slot); the segment
+    /// only when a path index has entries to sweep, because the entry is written wholesale
     /// from the map (an empty map deletes it).
     pub(crate) fn replace_map(&self, pkey: &[u8], object: &Dict) -> Result<(), String> {
-        let old_row = self.stored_document(pkey)?;
+        let (declared, dynamic) = self.split_names(object);
+        // A full replacement with no declared faces to sweep and no reduce group to unfold has
+        // no consumer of the old row: the primary put overwrites the payload, and the segment
+        // arm writes/deletes the dynamic slot on its own. A declared-empty replace still reads
+        // the row (it has to delete it), so the skip is gated on a non-empty declared map too.
+        let faceless = !declared.is_empty() && self.indexes.is_empty() && self.reduces.is_empty();
+        let old_row = if faceless {
+            None
+        } else {
+            self.stored_document(pkey)?
+        };
         let old_dynamic = if self.has_path_index() {
             self.dynamic_map(pkey)?
         } else {
             None
         };
-        let (declared, dynamic) = self.split_names(object);
         let plan = {
             let store = &self.store;
             // Same rule as `merge`: with no dynamic name to write and no stored
@@ -1256,6 +1266,52 @@ impl<S: VirtualStorage> DynamicCollection<S> {
         };
         self.replay(&plan.ops)?;
         Ok(())
+    }
+
+    /// The one declared payload field this table has, or the refusal for a table
+    /// whose one-field verbs are meaningless (zero or more than one payload field;
+    /// key fields are not payload). The one-field verbs address a table whose whole
+    /// document is that field, so the schema — not the caller — picks it.
+    pub fn sole_payload_field(&self) -> Result<&crate::model::schema::FieldSchema, String> {
+        let mut fields = self
+            .schema
+            .hot_fields
+            .iter()
+            .chain(self.schema.cold_fields.iter());
+        let first = fields.next().ok_or_else(|| {
+            "this table declares no payload field; put_value/fetch_value need exactly one"
+                .to_string()
+        })?;
+        if fields.next().is_some() {
+            return Err(
+                "this table declares more than one payload field; put_value/fetch_value need exactly one"
+                    .to_string(),
+            );
+        }
+        Ok(first)
+    }
+
+    /// Write the sole declared payload field as the WHOLE document (the single-field
+    /// fast path): the same replace arm `put(&(map,))` runs, without a caller-built
+    /// map or a per-call schema field scan. A table that does not declare exactly one
+    /// payload field refuses.
+    pub fn put_value(&self, pkey: &[u8], value: &Variant) -> Result<(), String> {
+        let name = self.sole_payload_field()?.name.clone();
+        let mut document = Dict::new();
+        document.insert(name, value.clone());
+        self.put(pkey, (&document,))
+    }
+
+    /// Read the sole declared payload field, or `None` when the key has no row.
+    /// Reads the row slot only — the dynamic segment is not part of a one-field
+    /// document's read — and a table that does not declare exactly one payload field
+    /// refuses.
+    pub fn fetch_value(&self, pkey: &[u8]) -> Result<Option<Variant>, String> {
+        let name = self.sole_payload_field()?.name.clone();
+        match self.stored_document(pkey)? {
+            Some(document) => Ok(document.get(&name).cloned()),
+            None => Ok(None),
+        }
     }
 
     /// Remove the whole document — both slots — in one commit. `false` = there
