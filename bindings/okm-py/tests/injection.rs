@@ -141,6 +141,57 @@ fn injected_collection_writes_to_the_host_engine() {
 /// Dynamic-segment ints cross as `U64` when they fit, else `I64`: the segment already carries
 /// signed ints (`Variant::I64`), and the binding used to extract every Python int as `u64`, refusing
 /// negatives. Values outside both ranges still refuse.
+/// ADR-0090 §1: the one-declared-field verbs run the schema coercion/encoding/plan path
+/// in Rust with a single scalar across the boundary, and refuse tables with zero or
+/// several payload fields.
+#[test]
+fn put_value_and_fetch_value_take_one_payload_field() {
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let engine = Arc::new(MemEngine::new());
+        let coll = Collection::with_store(engine, &counters_entry(), 7).unwrap();
+        let handle = pyo3::Py::new(py, coll).unwrap().into_bound(py);
+        let key = pyo3::types::PyBytes::new(py, &key_bytes(3));
+        handle
+            .call_method1("put_value", (key, 42u64))
+            .expect("put_value on a one-payload table");
+        let back = handle
+            .call_method1(
+                "fetch_value",
+                (pyo3::types::PyBytes::new(py, &key_bytes(3)),),
+            )
+            .expect("fetch_value");
+        assert_eq!(back.extract::<u64>().unwrap(), 42);
+        assert!(handle
+            .call_method1(
+                "fetch_value",
+                (pyo3::types::PyBytes::new(py, &key_bytes(4)),)
+            )
+            .expect("missing key answers None")
+            .is_none());
+
+        let two = okm_entry::assemble_entry_json(
+            &serde_json::json!({
+                "key": [["id", "u64"]],
+                "document": [["a", "u64"], ["b", "u64"]]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let two: serde_json::Value = serde_json::from_str(&two).unwrap();
+        let coll = Collection::with_store(Arc::new(MemEngine::new()), &two, 7).unwrap();
+        let handle = pyo3::Py::new(py, coll).unwrap().into_bound(py);
+        let err = handle
+            .call_method1(
+                "put_value",
+                (pyo3::types::PyBytes::new(py, &key_bytes(3)), 1u64),
+            )
+            .expect_err("two payload fields refuse the one-field verb");
+        assert!(err.is_instance_of::<pyo3::exceptions::PyValueError>(py));
+        assert!(err.to_string().contains("exactly one"), "{err}");
+    });
+}
+
 #[test]
 fn dynamic_ints_take_u64_or_i64() {
     pyo3::Python::initialize();

@@ -1,67 +1,20 @@
-"""OKM python schema-declaration DSL (ADR-0026 §4): the python mirror of
-the Rust derive. Classes with type annotations declare collections; the
-decorators carry the declaration metadata the derive reads from
-`#[ok_*]` attributes. Assembling a class produces the serde form of
-`okm_core::schema::CollectionSchema` — the exact object `okm.Schema.from_json`
-consumes and what aura's `StorePlan::from_schema` parses.
+"""OKM python schema-declaration DSL: the python mirror of the Rust derive, as
+metadata only (ADR-0091). Classes with type annotations name the fields; the
+decorators stamp the declaration facts the class cannot carry (`@ok_ref`,
+`@ok_ns`, `@ok_layout`, `@ok_index`). `assemble` collects those annotations into
+plain data and calls the Rust assembler (`okm.assemble_entry` in the extension,
+or a host-injected `_okm_assemble_entry` in an embedded host) — every layout
+rule (hot/cold split, offsets, cold tags, the payload header, slot bases, index
+slot order, variable-width placement, the faces fingerprint) lives in
+`okm-entry::assemble_entry`, the single source shared with the Rust derive.
 
-Rules locked to the Rust derive (okm-derive `parse_schema`/`field_encoders`):
-
-- Declaration order is wire order. Fixed-width kinds are HOT payload fields
-  (contiguous offsets from 0); width-0 kinds (str/bytes) are COLD TLV
-  frames with tag = declaration index. Key fields are always fixed width.
-- i64 shares the u64 wire (two's complement IS the BE encoding) — kind U64.
-- Payload header `[version u8][hot_len u16 BE]` = 3 bytes; layout_version
-  defaults to 1.
-- Slot map is the ADR-0016 constant allocation: slot = 4-bit segment
-  (high nibble) + 12-bit counter. primary=0, dynamic=1, field_vocab_id=2,
-  field_vocab_name=3, index base = segment 1 counter 1, reduce base = segment 2
-  counter 1, junction base = segment 3.
-- Index slots follow SOURCE declaration order (the Rust derive reads
-  `#[ok_index]` attributes top-to-bottom); the stamp list is reversed
-  because python applies the decorator closest to the class first.
-- A variable-width field may appear at most once in an index
-  fields/includes list and must be LAST (no static width after it).
-- ns is NOT part of CollectionSchema (it binds at plan construction):
-  `@ok_ns(N)` records a number for standalone embedded use; omitting it
-  is the actor-side path — the host injects the registry-allocated ns.
+ns is NOT part of CollectionSchema: `@ok_ns(N)` records the ns prefix in the
+assembled schema and beside it for standalone embedded use; omitting it is the
+actor-side path — the host injects the registry-allocated ns.
 """
 from __future__ import annotations
 
-# Slot map constants (okm-core model/index.rs).
-PRIMARY = 0
-DYNAMIC = 1
-FIELD_VOCAB_ID = 2
-FIELD_VOCAB_NAME = 3
-# The predicate vocabulary is a SECOND pair (ADR-0017 §3): a graph's predicates
-# and a node collection's kind tokens are not the document's field vocabulary.
-PREDICATE_VOCAB_ID = 4
-PREDICATE_VOCAB_NAME = 5
-# The family numbers are okm-core's `index::segment` map, not this file's choice:
-# 0x4 index, 0x5 reduce, 0x6 lead. Family 0x0 is the fixed band and 0x1 collides
-# with it on the delimiter byte, so an index minted as `0x1nnn` is refused by
-# `write_slot` — which is what happened to this file until it followed the map.
-INDEX_BASE = (4 << 12) | 1
-REDUCE_BASE = (5 << 12) | 1
-# Lead faces (ADR-0054) count in their own family, so a declaration cannot take
-# a number an index would have used.
-LEAD_BASE = (6 << 12) | 1
-
-# Wire types: fixed-width (name, kind, byte width) plus the variable-length
-# cold kinds. `int`/`int64` spell u64 (two's complement = the BE wire).
-_PRIMS = {
-    "u8": ("U8", 1),
-    "u16": ("U16", 2),
-    "u32": ("U32", 4),
-    "u64": ("U64", 8),
-    "int8": ("U8", 1),
-    "int16": ("U16", 2),
-    "int32": ("U32", 4),
-    "int64": ("U64", 8),
-    "int": ("U64", 8),
-    "str": ("Str", 0),
-    "bytes": ("Bytes", 0),
-}
+import json
 
 
 # Wire-type placeholders for annotations (`org_id: u32`): python has no
@@ -99,26 +52,27 @@ def _annotations(cls) -> list[tuple[str, str]]:
     return out
 
 
-def _prim(ty: str, ctx: str) -> tuple[str, int]:
-    got = _PRIMS.get(ty)
-    if got is None:
-        raise ValueError(
-            f"{ctx}: unsupported type `{ty}` "
-            "(scalars: u8/u16/u32/u64/int; variable-length: str/bytes)"
+def _native_assemble_entry(text: str) -> str:
+    """Call the Rust assembler: a host-injected hook first (the embedded host
+    execs this module into its operation namespace without the extension), then
+    the okm extension module."""
+    fn = globals().get("_okm_assemble_entry")
+    if fn is None:
+        native = None
+        try:
+            from . import okm as native  # type: ignore
+        except Exception:
+            try:
+                import okm as native  # type: ignore
+            except Exception:
+                native = None
+        fn = getattr(native, "assemble_entry", None)
+    if fn is None:
+        raise RuntimeError(
+            "okm_schema needs the native assembler: okm-py's extension "
+            "(`okm.assemble_entry`) or a host-injected `_okm_assemble_entry`"
         )
-    return got
-
-
-def _field(name: str, ty: str, width: int, offset: int, tag: int | None) -> dict:
-    return {
-        "name": name,
-        "ty": ty,
-        "width": width,
-        "offset": offset,
-        "tag": tag,
-        "default": None,
-        "expect_len": None,
-    }
+    return fn(text)
 
 
 class _Decl:
@@ -155,7 +109,7 @@ def ok_ns(ns: int):
     """`@ok_ns(41)` — the collection's ns segment, for STANDALONE embedded
     use (the number must be given; there is no compile-time registry).
     Omitted on an aura actor: the host injects the registry-allocated ns
-    into the plan. Never serialized into CollectionSchema."""
+    into the plan."""
 
     def apply(cls):
         cls._okm_ns = ns
@@ -209,30 +163,12 @@ def DocumentEncode(cls):
     return cls
 
 
-def _validate_index(index: dict, index_name: str, field_widths: dict):
-    """Location rules (mirrors the derive's compile-time checks): every
-    field must be declared; a variable-width field has no static width, so
-    it may appear at most once per list and must be LAST."""
-    for kw, names in (("fields", index["fields"]), ("includes", index["includes"])):
-        for pos, fname in enumerate(names):
-            if fname not in field_widths:
-                raise ValueError(
-                    f"ok_index[{index_name}]: field `{fname}` is not a declared field"
-                )
-            if field_widths[fname] == 0 and pos != len(names) - 1:
-                raise ValueError(
-                    f"ok_index[{index_name}]: variable-length field `{fname}` "
-                    f"must be the last field of {kw}"
-                )
-
-
 def assemble(document_cls) -> dict:
     """Assemble one `@DocumentEncode` class → the collection entry:
     `{"schema": <CollectionSchema serde>, "ns"?: N, "indexes"?: [...]}`.
 
-    The schema is the exact serde form of
-    `okm_core::schema::CollectionSchema` (all seven fields — the serde has
-    no defaults).
+    Python only collects annotations and decorator stamps; `okm-entry`
+    builds, validates and fingerprints the schema.
     """
     role = getattr(document_cls, "_okm_role", None)
     if role != "document":
@@ -244,83 +180,29 @@ def assemble(document_cls) -> dict:
         )
     key_cls = document_cls._okm_ref_class
 
-    # --- Key fields: declaration order, contiguous offsets, fixed width ---
-    key_fields = []
-    key_names = []
-    key_len = 0
-    for fname, fty in _annotations(key_cls):
-        kind, width = _prim(fty, f"key field `{fname}`")
-        if width == 0:
-            raise ValueError(
-                f"key field `{fname}`: variable-length kinds are payload-only"
-            )
-        key_fields.append(_field(fname, kind, width, key_len, None))
-        key_names.append(fname)
-        key_len += width
-
-    # --- Payload fields: hot (fixed width) / cold (variable TLV) ---
-    hot_fields = []
-    cold_fields = []
-    hot_width = 0
-    widths: dict[str, int] = {}
-    for decl_index, (fname, fty) in enumerate(_annotations(document_cls)):
-        kind, width = _prim(fty, f"payload field `{fname}`")
-        widths[fname] = width
-        if width > 0:
-            hot_fields.append(_field(fname, kind, width, hot_width, None))
-            hot_width += width
-        else:
-            cold_fields.append(_field(fname, kind, 0, 0, decl_index))
-
-    layout_version = getattr(document_cls, "_okm_layout", 1)
-
-    # --- Indexes: restore SOURCE declaration order. Python applies the
-    # decorator closest to the class first, so the stamp list is the
-    # REVERSE of the source reading the Rust derive mirrors; reverse it
-    # back, then assign INDEX-segment slots from the declaration base.
-    index_decls = list(reversed(getattr(document_cls, "_okm_index", [])))
-    indexes = []
-    for i, index in enumerate(index_decls):
-        _validate_index(index, index["name"], widths)
-        indexes.append(
-            {
-                "name": index["name"],
-                "slot": INDEX_BASE + i,
-                "fields": index["fields"],
-                "includes": index["includes"],
-                "kind": index["kind"],
-            }
-        )
-
-    schema = {
-        "key_len": key_len,
-        "key_fields": key_fields,
-        "layout_version": layout_version,
-        "hot_width": hot_width,
-        "payload_header_len": 3,  # [version u8][hot_len u16 BE]
-        "hot_fields": hot_fields,
-        "cold_fields": cold_fields,
-        "slots": {
-            "primary": PRIMARY,
-            "dynamic": DYNAMIC,
-            "field_vocab_id": FIELD_VOCAB_ID,
-            "field_vocab_name": FIELD_VOCAB_NAME,
-            "predicate_vocab_id": PREDICATE_VOCAB_ID,
-            "predicate_vocab_name": PREDICATE_VOCAB_NAME,
-            "declared_index_base": INDEX_BASE,
-            "declared_reduce_base": REDUCE_BASE,
-            "declared_lead_base": LEAD_BASE,
-        },
+    declaration: dict = {
+        "key": [[name, ty] for name, ty in _annotations(key_cls)],
+        "document": [[name, ty] for name, ty in _annotations(document_cls)],
     }
-
-    entry = {"schema": schema}
+    layout = getattr(document_cls, "_okm_layout", None)
+    if layout is not None:
+        declaration["layout"] = layout
     ns = getattr(document_cls, "_okm_ns", None)
     if ns is not None:
-        # Beside the schema, never inside: ns binds at plan construction.
-        entry["ns"] = ns
-    if indexes:
-        entry["indexes"] = indexes
-    return entry
+        declaration["ns"] = ns
+    # Python applies the decorator closest to the class first, so the stamp
+    # list is the REVERSE of the source reading the Rust derive mirrors.
+    index_decls = list(reversed(getattr(document_cls, "_okm_index", [])))
+    if index_decls:
+        declaration["indexes"] = [
+            {
+                "name": index["name"],
+                "fields": list(index["fields"]),
+                "includes": list(index["includes"]),
+            }
+            for index in index_decls
+        ]
+    return json.loads(_native_assemble_entry(json.dumps(declaration)))
 
 
 def assemble_module(module_globals: dict) -> dict:

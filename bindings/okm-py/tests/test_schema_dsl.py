@@ -112,7 +112,8 @@ def test_index_slots_follow_source_order():
     # Source lines top→bottom: idx_b, idx_a. Stamp order is bottom-up;
     # assemble reverses → source order.
     assert [i["name"] for i in idx] == ["idx_b", "idx_a"]
-    assert [i["slot"] for i in idx] == [okm_schema.INDEX_BASE, okm_schema.INDEX_BASE + 1]
+    base = entry["schema"]["slots"]["declared_index_base"]
+    assert [i["slot"] for i in idx] == [base, base + 1]
 
 
 # --- 3. Variable-width location rule ---

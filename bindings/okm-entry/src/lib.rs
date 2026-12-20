@@ -385,11 +385,320 @@ pub fn preset_reduce(
     })
 }
 
+/// The declaration-data spelling the host bindings' schema DSL collects: a class
+/// annotation list per side, the optional layout version, ns and plain indexes.
+/// `assemble_entry` is the ONE assembler — the Python and Steel bindings only gather
+/// metadata and call it, so slot bases, field offsets/tags, the payload header and the
+/// validation rules all come from okm-core's own types and constants.
+///
+/// Input:
+/// `{ "key": [[name, ty], ...], "document": [[name, ty], ...],
+///    "layout": u8?, "ns": u16?,
+///    "indexes": [{"name": str, "fields": [name], "includes": [name]}, ...] }`
+///
+/// Output: the interface_schema storage entry `{ "schema": <CollectionSchema>,
+/// "ns"?: u16, "indexes"?: [{name, slot, fields, includes, kind}] }` in the
+/// declaration's source order. The schema carries `ns_prefix` when `ns` was
+/// given, the exported index list and its faces fingerprint — equal to the Rust
+/// derive's `CollectionSchema::of` output for the same declaration.
+pub fn assemble_entry(declaration: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use okm_core::model::schema::{CollectionSchema, FieldSchema, IndexSchema, SlotMap};
+    use okm_core::{fingerprint_specs, FaceSpec, FieldType};
+    use std::collections::BTreeMap;
+
+    let obj = declaration
+        .as_object()
+        .ok_or_else(|| "declaration must be an object".to_string())?;
+    let fields = |key: &str, what: &str| -> Result<Vec<(String, FieldType, usize)>, String> {
+        let list = obj
+            .get(key)
+            .ok_or_else(|| format!("declaration missing `{key}`"))?
+            .as_array()
+            .ok_or_else(|| format!("{what} list must be a list of [name, type] pairs"))?;
+        let mut out = Vec::with_capacity(list.len());
+        for (at, item) in list.iter().enumerate() {
+            let pair = item
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .ok_or_else(|| format!("{what}[{at}]: expected [name, type]"))?;
+            let name = pair[0]
+                .as_str()
+                .ok_or_else(|| format!("{what}[{at}]: name must be a string"))?
+                .to_string();
+            let ty = pair[1]
+                .as_str()
+                .ok_or_else(|| format!("{what}[{at}] `{name}`: type must be a string"))?;
+            let (kind, width) = match ty {
+                "u8" | "int8" => (FieldType::U8, 1),
+                "u16" | "int16" => (FieldType::U16, 2),
+                "u32" | "int32" => (FieldType::U32, 4),
+                "u64" | "int64" | "int" => (FieldType::U64, 8),
+                "str" => (FieldType::Str, 0),
+                "bytes" => (FieldType::Bytes, 0),
+                other => {
+                    return Err(format!(
+                        "{what}[{at}] `{name}`: unsupported type `{other}` \
+                         (scalars: u8/u16/u32/u64/int; variable-length: str/bytes)"
+                    ))
+                }
+            };
+            out.push((name, kind, width));
+        }
+        Ok(out)
+    };
+
+    let key_fields_decl = fields("key", "key field")?;
+    let document_fields_decl = fields("document", "payload field")?;
+
+    let mut key_fields = Vec::with_capacity(key_fields_decl.len());
+    let mut key_len = 0usize;
+    for (name, ty, width) in key_fields_decl {
+        if width == 0 {
+            return Err(format!(
+                "key field `{name}`: variable-length kinds are payload-only"
+            ));
+        }
+        key_fields.push(FieldSchema {
+            name,
+            ty,
+            width,
+            offset: key_len,
+            tag: None,
+            default: None,
+            expect_len: None,
+        });
+        key_len += width;
+    }
+
+    let mut hot_fields = Vec::new();
+    let mut cold_fields = Vec::new();
+    let mut hot_width = 0usize;
+    let mut widths: BTreeMap<String, usize> = BTreeMap::new();
+    for (decl_index, (name, ty, width)) in document_fields_decl.into_iter().enumerate() {
+        widths.insert(name.clone(), width);
+        if width > 0 {
+            hot_fields.push(FieldSchema {
+                name,
+                ty,
+                width,
+                offset: hot_width,
+                tag: None,
+                default: None,
+                expect_len: None,
+            });
+            hot_width += width;
+        } else {
+            let tag = u8::try_from(decl_index)
+                .map_err(|_| format!("payload field `{name}`: tag index exceeds 255"))?;
+            cold_fields.push(FieldSchema {
+                name,
+                ty,
+                width: 0,
+                offset: 0,
+                tag: Some(tag),
+                default: None,
+                expect_len: None,
+            });
+        }
+    }
+
+    let layout_version = match obj.get("layout") {
+        None => 1u8,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| "`layout` must be a u8".to_string())?,
+    };
+    let ns = match obj.get("ns") {
+        None => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| "`ns` must fit u16".to_string())?,
+        ),
+    };
+
+    let slots = SlotMap::standard();
+    let empty: Vec<serde_json::Value> = Vec::new();
+    let index_list = match obj.get("indexes") {
+        None => &empty,
+        Some(v) => v
+            .as_array()
+            .ok_or_else(|| "`indexes` must be a list".to_string())?,
+    };
+    let mut index_schemas: Vec<IndexSchema> = Vec::new();
+    let mut index_entries: Vec<serde_json::Value> = Vec::new();
+    for (at, item) in index_list.iter().enumerate() {
+        let iobj = item
+            .as_object()
+            .ok_or_else(|| format!("index[{at}] must be an object"))?;
+        let name = iobj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("index[{at}] missing name"))?
+            .to_string();
+        let kind = iobj.get("kind").and_then(|v| v.as_str()).unwrap_or("plain");
+        if kind != "plain" {
+            return Err(format!(
+                "ok_index[{name}]: kind `{kind}` needs a host callable — use the embedded add_* surface"
+            ));
+        }
+        let empty_names = serde_json::Value::Array(Vec::new());
+        let mut lists = Vec::new();
+        for kw in ["fields", "includes"] {
+            let raw = iobj.get(kw).unwrap_or(&empty_names);
+            let names = name_list(raw, &format!("ok_index[{name}].{kw}"))?;
+            lists.push(names);
+        }
+        let includes = lists.pop().unwrap_or_default();
+        let fields = lists.pop().unwrap_or_default();
+        for (kw, names) in [("fields", &fields), ("includes", &includes)] {
+            for (pos, fname) in names.iter().enumerate() {
+                let Some(width) = widths.get(fname) else {
+                    return Err(format!(
+                        "ok_index[{name}]: field `{fname}` is not a declared field"
+                    ));
+                };
+                if *width == 0 && pos != names.len() - 1 {
+                    return Err(format!(
+                        "ok_index[{name}]: variable-length field `{fname}` must be the last field of {kw}"
+                    ));
+                }
+            }
+        }
+        let slot = slots
+            .declared_index_base
+            .checked_add(u16::try_from(at).map_err(|_| "too many indexes".to_string())?)
+            .ok_or_else(|| "index slot overflows u16".to_string())?;
+        index_entries.push(serde_json::json!({
+            "name": name,
+            "slot": slot,
+            "fields": fields,
+            "includes": includes,
+            "kind": "plain",
+        }));
+        index_schemas.push(IndexSchema {
+            name,
+            slot,
+            fields,
+            includes,
+            func: String::new(),
+            deprecated: false,
+        });
+    }
+
+    let field_refs: Vec<Vec<&str>> = index_schemas
+        .iter()
+        .map(|i| i.fields.iter().map(String::as_str).collect())
+        .collect();
+    let include_refs: Vec<Vec<&str>> = index_schemas
+        .iter()
+        .map(|i| i.includes.iter().map(String::as_str).collect())
+        .collect();
+    let specs: Vec<FaceSpec<'_>> = index_schemas
+        .iter()
+        .enumerate()
+        .map(|(at, i)| FaceSpec {
+            name: &i.name,
+            slot: i.slot,
+            fields: &field_refs[at],
+            includes: &include_refs[at],
+            func: "",
+            deprecated: false,
+        })
+        .collect();
+    let faces = fingerprint_specs(&specs).to_vec();
+
+    let schema = CollectionSchema {
+        name: String::new(),
+        key_len,
+        key_fields,
+        ns_prefix: ns.map(|n| n.to_be_bytes().to_vec()).unwrap_or_default(),
+        layout_version,
+        hot_width,
+        hot_fields,
+        cold_fields,
+        members: Vec::new(),
+        member_widths: Vec::new(),
+        slots,
+        indexes: index_schemas,
+        faces,
+        redacted: Vec::new(),
+    };
+    let schema_json =
+        serde_json::to_value(&schema).map_err(|e| format!("schema export failed: {e}"))?;
+    let mut out = serde_json::Map::new();
+    out.insert("schema".into(), schema_json);
+    if let Some(ns) = ns {
+        out.insert("ns".into(), serde_json::Value::from(ns));
+    }
+    if !index_entries.is_empty() {
+        out.insert("indexes".into(), serde_json::Value::Array(index_entries));
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
+/// [`assemble_entry`] over JSON text — the shape a binding's foreign-function hook
+/// carries without marshalling nested data through its own values.
+pub fn assemble_entry_json(declaration: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(declaration).map_err(|e| format!("declaration is not JSON: {e}"))?;
+    let out = assemble_entry(&value)?;
+    serde_json::to_string(&out).map_err(|e| format!("entry serialization failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{name_list, plain_access_method, preset_reduce};
+    use super::{assemble_entry, name_list, plain_access_method, preset_reduce};
+
+    #[test]
+    fn a_declaration_assembles_the_core_schema_and_its_indexes() {
+        let decl = serde_json::json!({
+            "key": [["id", "u64"]],
+            "document": [["count", "u64"], ["label", "str"]],
+            "layout": 2,
+            "ns": 41,
+            "indexes": [{"name": "by_count", "fields": ["count"]}]
+        });
+        let entry = assemble_entry(&decl).unwrap();
+        let schema = &entry["schema"];
+        assert_eq!(schema["key_len"], 8);
+        assert_eq!(schema["hot_width"], 8);
+        assert_eq!(schema["cold_fields"][0]["tag"], 1);
+        assert_eq!(schema["ns_prefix"], serde_json::json!([0, 41]));
+        assert_eq!(schema["layout_version"], 2);
+        assert_eq!(schema["slots"]["declared_index_base"], 16385);
+        assert_eq!(schema["indexes"][0]["name"], "by_count");
+        assert_eq!(schema["indexes"][0]["slot"], 16385);
+        assert_eq!(schema["faces"].as_array().unwrap().len(), 16);
+        assert_eq!(entry["ns"], 41);
+        assert_eq!(entry["indexes"][0]["kind"], "plain");
+    }
+
+    #[test]
+    fn an_assembled_declaration_refuses_what_the_derive_refuses() {
+        let variable_key = serde_json::json!({"key": [["id", "str"]], "document": []});
+        assert!(assemble_entry(&variable_key)
+            .unwrap_err()
+            .contains("payload-only"));
+        let variable_before_last = serde_json::json!({
+            "key": [["id", "u64"]],
+            "document": [["name", "str"], ["level", "u32"]],
+            "indexes": [{"name": "by_name", "fields": ["name", "level"]}]
+        });
+        assert!(assemble_entry(&variable_before_last)
+            .unwrap_err()
+            .contains("must be the last field"));
+        let unknown = serde_json::json!({
+            "key": [["id", "u64"]],
+            "document": [["thing", "uuid"]]
+        });
+        assert!(assemble_entry(&unknown)
+            .unwrap_err()
+            .contains("unsupported type `uuid`"));
+    }
 
     #[test]
     fn a_name_list_refuses_what_is_not_a_name() {

@@ -45,52 +45,35 @@ pub mod pyo3_impl {
     fn map_to_dict<'py>(py: Python<'py>, m: &Dict) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         let d = pyo3::types::PyDict::new(py);
         for (k, v) in m {
-            let value: pyo3::Py<PyAny> = match v {
-                Value::U8(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::U16(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::U32(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::U64(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::I64(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::F64(x) => x.into_pyobject(py)?.unbind().into_any(),
-                Value::Bool(x) => pyo3::types::PyBool::new(py, *x)
-                    .to_owned()
-                    .unbind()
-                    .into_any(),
-                Value::Null => py.None(),
-                Value::Str(s) => s.into_pyobject(py)?.unbind().into_any(),
-                Value::Bytes(b) => b.into_pyobject(py)?.unbind().into_any(),
-                // Nested composites (okm 0c2a354): Map → dict, Array → list.
-                Value::Map(fields) => value_to_py(py, &Value::Map(fields.clone()))?,
-                Value::Array(items) => value_to_py(py, &Value::Array(items.clone()))?,
-            };
-            d.set_item(k, value)?;
+            d.set_item(k, value_to_py(py, v)?)?;
         }
         Ok(d)
     }
 
-    /// Value → python object (the composite arm map_to_dict needs: Map
-    /// recurses through a dict, Array maps element-wise).
+    /// Value → python object: every Variant arm directly, Map through a dict
+    /// and Array through a list (no clone, no throwaway wrapper map).
     fn value_to_py<'py>(py: Python<'py>, v: &Value) -> PyResult<Py<PyAny>> {
         Ok(match v {
-            Value::Map(fields) => {
-                let inner: Dict = fields.clone();
-                map_to_dict(py, &inner)?.into_any().unbind()
-            }
+            Value::U8(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::U16(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::U32(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::U64(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::I64(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::F64(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::Bool(x) => pyo3::types::PyBool::new(py, *x)
+                .to_owned()
+                .unbind()
+                .into_any(),
+            Value::Null => py.None(),
+            Value::Str(s) => s.into_pyobject(py)?.unbind().into_any(),
+            Value::Bytes(b) => b.into_pyobject(py)?.unbind().into_any(),
+            Value::Map(fields) => map_to_dict(py, fields)?.into_any().unbind(),
             Value::Array(items) => {
                 let list = pyo3::types::PyList::empty(py);
                 for item in items {
                     list.append(value_to_py(py, item)?)?;
                 }
                 list.into_any().unbind()
-            }
-            other => {
-                let one = Dict::from([("__v__".to_string(), other.clone())]);
-                let d = map_to_dict(py, &one)?;
-                d.get_item("__v__")?
-                    .ok_or_else(|| {
-                        pyo3::exceptions::PyRuntimeError::new_err("value roundtrip failed")
-                    })?
-                    .unbind()
             }
         })
     }
@@ -175,6 +158,13 @@ pub mod pyo3_impl {
     /// okm-steel's Collection face (4.16b); a binding re-implementing
     /// it is the layout-fork the user rejected.
     pub use okm_entry::{Engine, EngineBox};
+
+    /// The Rust schema assembler (ADR-0091) as a plain Rust entry point for hosts
+    /// that embed OKM_SCHEMA_PY without the Python extension module (effector's
+    /// Python carrier binds it as `_okm_assemble_entry`).
+    pub fn assemble_entry_json(declaration: &str) -> Result<String, String> {
+        okm_entry::assemble_entry_json(declaration)
+    }
 
     /// The plan receipts the remote face ships: (frame bytes, [(group key,
     /// new acc)]) — named once for the two plan methods' signatures.
@@ -801,6 +791,38 @@ pub mod pyo3_impl {
                 inner.put(&pkey, &map)
             }
             .map_err(PyValueError::new_err)
+        }
+
+        /// Write the sole declared payload field as the whole document (ADR-0090):
+        /// a table with exactly one payload field gets the single-scalar door, with
+        /// schema coercion/encoding and plan replay in Rust; zero or several fields
+        /// refuse and keep `put`/`fetch`.
+        #[pyo3(signature = (pkey, value))]
+        fn put_value(&self, pkey: Vec<u8>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let field = inner.sole_payload_field().map_err(PyValueError::new_err)?;
+            let coerced = coerce(&field.name, field.ty, value)?;
+            inner
+                .put_value(&pkey, &coerced)
+                .map_err(PyValueError::new_err)
+        }
+
+        /// Read the sole declared payload field, or None — one scalar out, no dict
+        /// (ADR-0090). Key-check and single-field refusal match `put_value`.
+        fn fetch_value(&self, pkey: Vec<u8>) -> PyResult<Option<Py<PyAny>>> {
+            let value = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .fetch_value(&pkey)
+                .map_err(PyValueError::new_err)?;
+            match value {
+                Some(v) => Python::attach(|py| value_to_py(py, &v).map(Some)),
+                None => Ok(None),
+            }
         }
 
         /// The whole document (both slots) → dict or None: the read door.
@@ -3347,6 +3369,14 @@ pub mod pyo3_impl {
         PyValueError::new_err(format!("{e}"))
     }
 
+    /// Assemble a binding declaration (a JSON string of key/document field pairs,
+    /// optional layout/ns/indexes) through okm-entry — the single assembler behind
+    /// the Python DSL (ADR-0091). Returns the storage entry as JSON text.
+    #[pyfunction]
+    fn assemble_entry(declaration: &str) -> PyResult<String> {
+        okm_entry::assemble_entry_json(declaration).map_err(PyValueError::new_err)
+    }
+
     /// okm — OKM dynamic codec + embedded-mode table for Python.
     #[pymodule]
     fn okm(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -3356,6 +3386,7 @@ pub mod pyo3_impl {
         m.add_class::<Graph>()?;
         m.add_class::<EdgeStream>()?;
         m.add_class::<KeySet>()?;
+        m.add_function(pyo3::wrap_pyfunction!(assemble_entry, m)?)?;
         Ok(())
     }
 }
