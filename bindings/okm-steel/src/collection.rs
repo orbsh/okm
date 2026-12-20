@@ -42,6 +42,10 @@ struct Bound {
     /// The table's ADDRESS (`[ns][slot]` faces live here): the plain ns with the
     /// declaration's generation bit (ADR-0075 §2).
     addr: [u8; 2],
+    /// Whether the binding created the store (ADR-0088). Every entry in this
+    /// registry comes from `inject` — the host owns the engine — so it is false
+    /// here and the declaration verbs refuse; an owned constructor would set true.
+    owned: bool,
 }
 
 /// The per-VM collection registry: the carrier builds ONE, injects the
@@ -79,6 +83,7 @@ impl StorageRegistry {
                     schema: Arc::new(schema),
                     ns,
                     addr,
+                    owned: false,
                 },
             );
         Ok(())
@@ -116,6 +121,20 @@ impl StorageRegistry {
             .map(|b| b.table.clone())
     }
 
+    /// The declaration gate (ADR-0088): a declaration belongs to the writer that
+    /// owns the store. Every collection this registry holds is host-injected, so
+    /// the script side owns none — the declaration verbs refuse and name the owner.
+    fn guard_owned(b: &Bound, verb: &str) -> Result<(), String> {
+        if b.owned {
+            Ok(())
+        } else {
+            Err(format!(
+                "{verb}: the table's declaration belongs to the host that owns the store; \
+                 a script reads and writes rows through this handle"
+            ))
+        }
+    }
+
     fn with_bound<T>(
         &self,
         name: &str,
@@ -148,14 +167,14 @@ impl StorageRegistry {
     ///   answered as keys, so a key set can be built from an index,
     /// - `(collection-reduce-get! name group-hash)` → acc bytes or void
     /// - `(collection-scan-reduces! name slot)` → vector of `[group acc]`
-    /// - `(collection-ensure-layout! name)` → hash of the table's record
-    ///   stamping it on first touch (ADR-0043; called at attach, never on the
-    ///   write path)
+    /// - `(collection-ensure-layout! name)` — REFUSED (ADR-0088): the collection
+    ///   is host-injected, so the declaration record belongs to the host; the
+    ///   host stamps at attach through its own handle
     /// - `(collection-meta! name)` → hash of the record, or void when the store
-    ///   was never stamped
-    /// - `(collection-set-meta! name meta-name bytes)` → hash of the record
-    ///   after the caller's name lands (`version` is re-stamped by the executor,
-    ///   so the shape cannot be edited away)
+    ///   was never stamped (a read — allowed on the borrowed handle)
+    /// - `(collection-set-meta! name meta-name bytes)` — REFUSED (ADR-0088):
+    ///   writing a name beside the stamp is the same declaration authority as
+    ///   stamping it
     pub fn register_into(&self, vm: &mut Engine) {
         let reg = self.clone();
         vm.register_fn("collection-put!", {
@@ -332,6 +351,7 @@ impl StorageRegistry {
             let reg = reg.clone();
             move |name: String| -> Result<SteelVal, String> {
                 reg.with_bound(&name, |b| {
+                    Self::guard_owned(b, "collection-ensure-layout!")?;
                     let meta = b
                         .table
                         .lock()
@@ -362,6 +382,7 @@ impl StorageRegistry {
             move |name: String, meta_name: String, value: SteelVal| -> Result<SteelVal, String> {
                 let bytes = steel_bytes_to_vec(&value)?;
                 reg.with_bound(&name, |b| {
+                    Self::guard_owned(b, "collection-set-meta!")?;
                     let meta = b
                         .table
                         .lock()

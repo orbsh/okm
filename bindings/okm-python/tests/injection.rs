@@ -17,8 +17,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use okm::pyo3_impl::{Collection, Engine};
+use okm::pyo3_impl::{Collection, Engine, Graph, Schema};
 use okm_value::{Dict, Variant as Value};
+use pyo3::types::PyAnyMethods;
 
 /// A host-owned in-memory engine behind the byte-level face (the realm
 /// store's shape at this seam).
@@ -178,4 +179,161 @@ fn bad_declaration_is_an_error_not_a_silent_empty() {
     // A bad schema JSON is an error value too.
     let garbage = serde_json::json!({"schema": {"nope": 1}});
     assert!(Collection::with_store(Arc::new(MemEngine::new()), &garbage, 7).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0088: declaration authority follows the store's owner
+// ---------------------------------------------------------------------------
+
+/// The refusal sentence every borrowed-handle declaration verb carries.
+const OWNER_REFUSAL: &str = "belongs to the host that owns the store";
+
+/// A handle over a host-owned engine is BORROWED: the seven declaration verbs
+/// refuse with `ValueError` naming the owner, while reads stay allowed and the
+/// refused calls write nothing into the host engine.
+#[test]
+fn borrowed_collection_refuses_its_declaration_verbs() {
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let engine = Arc::new(MemEngine::new());
+        let coll = Collection::with_store(engine.clone(), &counters_entry(), 7).unwrap();
+        let handle = pyo3::Py::new(py, coll).unwrap().into_bound(py);
+
+        let calls = [
+            (
+                "add_func_index",
+                handle.call_method1("add_func_index", (16386u16, py.None())),
+            ),
+            (
+                "add_partial_index",
+                handle.call_method1("add_partial_index", (16387u16, vec!["count"], py.None())),
+            ),
+            (
+                "add_path_index",
+                handle.call_method1("add_path_index", (16388u16, "note")),
+            ),
+            (
+                "add_reduce",
+                handle.call_method1("add_reduce", (0x5001u16, Vec::<String>::new(), py.None())),
+            ),
+            ("ensure_layout", handle.call_method0("ensure_layout")),
+            (
+                "set_meta",
+                handle.call_method1("set_meta", ("build", vec![1u8])),
+            ),
+            ("rebuild_faces", handle.call_method0("rebuild_faces")),
+        ];
+        for (verb, outcome) in calls {
+            match outcome {
+                Ok(_) => panic!("{verb} must refuse on a borrowed handle"),
+                Err(err) => {
+                    assert!(
+                        err.is_instance_of::<pyo3::exceptions::PyValueError>(py),
+                        "{verb}: {err}"
+                    );
+                    let text = err.to_string();
+                    assert!(text.contains(verb), "{verb}: {text}");
+                    assert!(text.contains(OWNER_REFUSAL), "{verb}: {text}");
+                }
+            }
+        }
+
+        // Reads stay allowed: the store answers for itself.
+        assert!(handle
+            .call_method0("meta")
+            .expect("meta is a read")
+            .is_none());
+        assert!(handle
+            .call_method0("faces_status")
+            .expect("faces_status is a read")
+            .is_instance_of::<pyo3::types::PyDict>());
+        assert_eq!(engine.len(), 0, "the refused declarations wrote nothing");
+    });
+}
+
+/// `Graph.from_collection` is itself a declaration, so both spellings — with
+/// the collection's schema and with an explicit one — are refused on a
+/// borrowed collection.
+#[test]
+fn graph_from_collection_requires_an_owned_collection() {
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let engine = Arc::new(MemEngine::new());
+        let borrowed = Collection::with_store(engine, &counters_entry(), 7).unwrap();
+        let borrowed = pyo3::Py::new(py, borrowed).unwrap().into_bound(py);
+        let graph_type = py.get_type::<Graph>();
+        let schema = py
+            .get_type::<Schema>()
+            .call1((counters_entry()["schema"].to_string(),))
+            .expect("a schema object");
+
+        let err = graph_type
+            .call_method1("from_collection", (borrowed.clone(),))
+            .expect_err("a borrowed collection cannot assemble a graph");
+        assert!(err.is_instance_of::<pyo3::exceptions::PyValueError>(py));
+        assert!(err.to_string().contains(OWNER_REFUSAL), "{err}");
+
+        let err = graph_type
+            .call_method1("from_collection", (borrowed.clone(), schema))
+            .expect_err("an explicit schema does not make the collection owned");
+        assert!(err.to_string().contains(OWNER_REFUSAL), "{err}");
+    });
+}
+
+/// The owned constructor keeps the full surface, and `open` inherits the
+/// SOURCE handle's provenance: an opened handle over a host's store is still
+/// borrowed even though the host stamped the declaration row.
+#[test]
+fn owned_and_opened_handles_follow_the_stores_owner() {
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let schema = py
+            .get_type::<Schema>()
+            .call1((counters_entry()["schema"].to_string(),))
+            .expect("a schema object");
+        let coll_type = py.get_type::<Collection>();
+
+        // Collection(schema, ns) creates its own store: the declaring writer.
+        let owned = coll_type
+            .call1((schema.clone(), 7u16))
+            .expect("an owned collection");
+        owned
+            .call_method1("add_path_index", (16388u16, "note"))
+            .expect("an owned handle declares");
+        let owned_graph = py
+            .get_type::<Graph>()
+            .call_method1("from_collection", (owned.clone(),))
+            .expect("from_collection accepts an owned collection");
+        let owned_graph = owned_graph
+            .extract::<pyo3::Py<Graph>>()
+            .expect("a Graph handle");
+        assert!(
+            owned_graph.borrow(py).is_owned(),
+            "from_collection inherits the owned collection's provenance"
+        );
+
+        // The host stamps through its own plain-Rust face; an opened handle over
+        // that store is borrowed and inherits the refusal. `open` compares the
+        // stored schema's declared ns against the stored row's, so the schema
+        // names the table it describes.
+        let engine = Arc::new(MemEngine::new());
+        let mut entry = counters_entry();
+        entry["schema"]["ns_prefix"] = serde_json::json!([0, 7]);
+        let borrowed = Collection::with_store(engine, &entry, 7).unwrap();
+        borrowed
+            .ensure_layout_doc()
+            .expect("the host declares its own store");
+        let borrowed = pyo3::Py::new(py, borrowed).unwrap().into_bound(py);
+        let opened = coll_type
+            .call_method1("open", (borrowed.clone(), 7u16))
+            .expect("open reads the stored declaration");
+        let err = opened
+            .call_method0("ensure_layout")
+            .expect_err("an opened handle over a host store is borrowed");
+        assert!(err.to_string().contains(OWNER_REFUSAL), "{err}");
+        assert!(opened
+            .call_method0("meta")
+            .expect("meta is a read")
+            .is_instance_of::<pyo3::types::PyDict>());
+    });
 }

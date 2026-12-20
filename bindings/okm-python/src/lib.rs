@@ -200,6 +200,35 @@ pub mod pyo3_impl {
             .map_err(PyValueError::new_err)
     }
 
+    /// Who owns the store a handle sits on (ADR-0088). A handle the binding
+    /// created (`Collection::new`, `Graph::new`) is the declaring writer and keeps
+    /// the full surface; a handle over an engine the host owns (`with_store`), and
+    /// any handle derived from it (`Collection::open`, `Graph.from_collection`),
+    /// is borrowed: rows may be read and written, declarations may not. One bit
+    /// set by the constructor that created or received the store — never inferred
+    /// from the engine's construction variant (a host may inject an in-memory
+    /// engine, and an owned durable engine will not be `Test`).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Provenance {
+        Owned,
+        Borrowed,
+    }
+
+    impl Provenance {
+        /// Refuse a declaration-shaped verb on a borrowed handle with the one
+        /// sentence every refused verb carries: the declaration belongs to the
+        /// host that owns the store (ADR-0088).
+        fn guard(self, verb: &str) -> PyResult<()> {
+            match self {
+                Provenance::Owned => Ok(()),
+                Provenance::Borrowed => Err(PyValueError::new_err(format!(
+                    "{verb}: the table's declaration belongs to the host that owns the store; \
+                     a script reads and writes rows through this handle"
+                ))),
+            }
+        }
+    }
+
     /// A Python-owned dynamic collection: the embedded-mode facade (ADR-0022).
     /// Python holds the engine (in-process TestStore), registers host
     /// callables at binding time, and drives put/get/delete/scan — the
@@ -217,6 +246,10 @@ pub mod pyo3_impl {
         /// bit (ADR-0075 §2). Every face this binding opens needs the address —
         /// a reader on the plain ns opens a range no writer touched.
         addr: [u8; 2],
+        /// Whether the binding created the store (ADR-0088). A borrowed handle
+        /// reads and writes rows, but a declaration belongs to the host that owns
+        /// the store.
+        provenance: Provenance,
     }
 
     impl Collection {
@@ -229,6 +262,10 @@ pub mod pyo3_impl {
         /// host-side argument types (`Arc<dyn Engine>`, `&serde_json::Value`)
         /// are not marshalable by pyo3. Construction needs no GIL: the
         /// pyclass is plain Rust data until a method runs.
+        ///
+        /// The handle is BORROWED (ADR-0088): rows may be read and written
+        /// through it, but every declaration verb is refused — the declaration
+        /// belongs to the host that owns the store.
         ///
         /// `entry` is the RAW interface_schema storage entry:
         /// `{ "schema": <CollectionSchema>, "indexes": [{name, slot, fields,
@@ -257,6 +294,7 @@ pub mod pyo3_impl {
                 schema,
                 ns,
                 addr,
+                provenance: Provenance::Borrowed,
             })
         }
 
@@ -365,8 +403,9 @@ pub mod pyo3_impl {
 
     #[pymethods]
     impl Collection {
-        /// Open a table on a fresh in-process store (embedded mode: Python
-        /// is the single writer by construction).
+        /// Open a table on a fresh in-process store (embedded mode: Python is
+        /// the single writer by construction, so the handle is OWNED and may
+        /// declare — ADR-0088).
         #[new]
         fn new(schema: &Schema, ns: u16) -> PyResult<Self> {
             let declared = schema.inner.as_ref().clone();
@@ -383,6 +422,7 @@ pub mod pyo3_impl {
                 schema: declared,
                 ns,
                 addr,
+                provenance: Provenance::Owned,
             })
         }
 
@@ -399,7 +439,9 @@ pub mod pyo3_impl {
         /// The handle carries no access methods or reduce groups, because the store
         /// never records them (ADR-0076). Reads and writes by key need neither; a
         /// table declared from Python — with function or path indexes — is still
-        /// created by the constructor, which is where those are declared.
+        /// created by the constructor, which is where those are declared. Its
+        /// provenance is the source handle's (ADR-0088): an opened handle over a
+        /// host's store is borrowed and refuses the declaration verbs too.
         #[staticmethod]
         fn open(store: &Collection, ns: u16) -> PyResult<Self> {
             let engine = store
@@ -417,6 +459,7 @@ pub mod pyo3_impl {
                 schema,
                 ns,
                 addr,
+                provenance: store.provenance,
             })
         }
 
@@ -428,6 +471,8 @@ pub mod pyo3_impl {
         /// hashable identity, so the fingerprint cannot see a new function at an
         /// unchanged slot. Bump it and the table answers `Stale`; the rebuild
         /// re-derives every entry. `0` means no claim.
+        ///
+        /// Refused (`ValueError`) on a borrowed handle: the declaration belongs to the host that owns the store (ADR-0088).
         #[pyo3(signature = (slot, func, includes=None, version=0))]
         fn add_func_index(
             &self,
@@ -436,6 +481,7 @@ pub mod pyo3_impl {
             includes: Option<Vec<String>>,
             version: u32,
         ) -> PyResult<()> {
+            self.provenance.guard("add_func_index")?;
             let derive = move |document: &Dict| -> Result<Vec<Vec<u8>>, String> {
                 Python::attach(|py| {
                     let doc = map_to_dict(py, document).map_err(call_err)?;
@@ -464,6 +510,8 @@ pub mod pyo3_impl {
         /// the caller's contract (an impure predicate leaves dangling entries).
         /// `version`: the same claim as `add_func_index` — a predicate change alters
         /// which entries exist and cannot be hashed.
+        ///
+        /// Refused (`ValueError`) on a borrowed handle: the declaration belongs to the host that owns the store (ADR-0088).
         #[pyo3(signature = (slot, fields, admits, includes=None, version=0))]
         fn add_partial_index(
             &self,
@@ -473,6 +521,7 @@ pub mod pyo3_impl {
             includes: Option<Vec<String>>,
             version: u32,
         ) -> PyResult<()> {
+            self.provenance.guard("add_partial_index")?;
             let predicate = move |document: &Dict| -> Result<bool, String> {
                 Python::attach(|py| {
                     let doc = map_to_dict(py, document).map_err(call_err)?;
@@ -504,6 +553,8 @@ pub mod pyo3_impl {
         /// `value_ty` is one of `u8` / `u16` / `u32` / `u64` / `str` /
         /// `fixed`: the types the entry encoder can produce. Anything else is
         /// refused here rather than declared as a face that never answers.
+        ///
+        /// Refused (`ValueError`) on a borrowed handle: the declaration belongs to the host that owns the store (ADR-0088).
         #[pyo3(signature = (slot, path, value_ty = "str", version = 0))]
         fn add_path_index(
             &self,
@@ -512,6 +563,7 @@ pub mod pyo3_impl {
             value_ty: &str,
             version: u32,
         ) -> PyResult<()> {
+            self.provenance.guard("add_path_index")?;
             let path = okm_core::model::path::Path::parse(path).map_err(PyValueError::new_err)?;
             let value_ty = path_value_type(value_ty)?;
             self.inner
@@ -531,12 +583,15 @@ pub mod pyo3_impl {
         /// Register a reduce group: a `ByteReduce` subclass instance whose
         /// seed/fold/unfold implement the accumulator semantics (the mirror
         /// of the typed `ReduceLogic` + `ReduceCodec: Default` pair).
+        ///
+        /// Refused (`ValueError`) on a borrowed handle: the declaration belongs to the host that owns the store (ADR-0088).
         fn add_reduce(
             &self,
             slot: u16,
             group_fields: Vec<String>,
             logic: Py<PyAny>,
         ) -> PyResult<()> {
+            self.provenance.guard("add_reduce")?;
             let logic = PyReduce { obj: logic };
             self.inner
                 .lock()
@@ -584,8 +639,11 @@ pub mod pyo3_impl {
         /// Rebuild every face this table declares, then stamp (ADR-0048): the
         /// repair for a `stale` answer. `chunk` bounds ops per commit — the default
         /// is one commit, which is atomic but holds the whole face set in memory.
+        ///
+        /// Refused (`ValueError`) on a borrowed handle: the declaration belongs to the host that owns the store (ADR-0088).
         #[pyo3(signature = (chunk=None))]
         fn rebuild_faces(&self, chunk: Option<usize>) -> PyResult<Py<PyAny>> {
+            self.provenance.guard("rebuild_faces")?;
             let report = self
                 .inner
                 .lock()
@@ -666,7 +724,10 @@ pub mod pyo3_impl {
         /// this generation — another layout version (naming both numbers) or no
         /// version at all — the shape check belongs where the host attaches, not on
         /// the write path.
+        ///
+        /// Refused (`ValueError`) on a borrowed handle: the declaration belongs to the host that owns the store (ADR-0088).
         fn ensure_layout(&self) -> PyResult<Py<PyAny>> {
+            self.provenance.guard("ensure_layout")?;
             let meta = self
                 .inner
                 .lock()
@@ -697,7 +758,10 @@ pub mod pyo3_impl {
         /// §5) and answer the whole record. `version` is re-stamped afterwards,
         /// so this verb cannot edit the shape away; a store stamped in another
         /// version still raises `ValueError` naming both numbers.
+        ///
+        /// Refused (`ValueError`) on a borrowed handle: the declaration belongs to the host that owns the store (ADR-0088).
         fn set_meta(&self, name: String, value: Vec<u8>) -> PyResult<Py<PyAny>> {
+            self.provenance.guard("set_meta")?;
             let meta = self
                 .inner
                 .lock()
@@ -902,7 +966,7 @@ pub mod pyo3_impl {
     /// A parsed OKM table schema (re-exported from the codec module so the
     /// Collection constructor takes the same object the codec surface returns).
     #[pyclass]
-    struct Schema {
+    pub struct Schema {
         inner: Arc<okm_core::schema::CollectionSchema>,
     }
 
@@ -1900,6 +1964,9 @@ pub mod pyo3_impl {
         /// no length prefix (ADR-0067). Captured at assembly because a cursor
         /// owns its scan and cannot borrow the graph's copy.
         members: Members,
+        /// Whether the binding created the store (ADR-0088); `from_collection`
+        /// inherits the source collection's provenance.
+        provenance: Provenance,
     }
 
     impl Graph {
@@ -1912,6 +1979,18 @@ pub mod pyo3_impl {
             store: EngineBox,
             schema: okm_core::schema::CollectionSchema,
             ns: u16,
+        ) -> Result<Self, String> {
+            Self::assemble_with(store, schema, ns, Provenance::Borrowed)
+        }
+
+        /// `assemble` with the provenance the constructing face carries: `Graph::new`
+        /// owns the store it creates, a graph over a received store is borrowed
+        /// (ADR-0088).
+        fn assemble_with(
+            store: EngineBox,
+            schema: okm_core::schema::CollectionSchema,
+            ns: u16,
+            provenance: Provenance,
         ) -> Result<Self, String> {
             let addr = okm_core::model::document::ns_address(ns, u16::from(schema.layout_version))?;
             // The declaration's prefix may carry the identity bits only, so the
@@ -1938,6 +2017,7 @@ pub mod pyo3_impl {
                 ns,
                 addr,
                 members,
+                provenance,
             })
         }
 
@@ -1974,6 +2054,13 @@ pub mod pyo3_impl {
 
         pub fn ns_id(&self) -> u16 {
             self.ns
+        }
+
+        /// Whether the binding created this graph's store (ADR-0088): `Graph::new`
+        /// is owned, a graph over a received store is borrowed and a
+        /// `from_collection` graph inherits the source collection's provenance.
+        pub fn is_owned(&self) -> bool {
+            self.provenance == Provenance::Owned
         }
 
         /// The write verb, plain Rust: `incorporate` with a fragment already
@@ -2190,14 +2277,15 @@ pub mod pyo3_impl {
     #[pymethods]
     impl Graph {
         /// A graph over a FRESH in-process store (embedded mode: Python is the
-        /// only writer). For a graph over an existing collection's rows see
-        /// `from_collection`.
+        /// only writer, so the graph is OWNED and may declare — ADR-0088). For a
+        /// graph over an existing collection's rows see `from_collection`.
         #[new]
         fn new(schema: &Schema, ns: u16) -> PyResult<Self> {
-            Self::assemble(
+            Self::assemble_with(
                 EngineBox::Test(okm_async::TestStore::slatedb_mem()),
                 schema.inner.as_ref().clone(),
                 ns,
+                Provenance::Owned,
             )
             .map_err(PyValueError::new_err)
         }
@@ -2207,15 +2295,26 @@ pub mod pyo3_impl {
         /// beside it. `schema` defaults to the collection's own; pass one that
         /// declares a `members` set (the graph declaration's node collections)
         /// to have endpoints checked against it.
+        ///
+        /// The collection must be OWNED (ADR-0088): deciding that this table is a
+        /// graph table with this member set is itself a declaration, so both
+        /// spellings are refused on a borrowed collection (the host injects a
+        /// `Graph` when it wants a scripted graph over its store).
         #[staticmethod]
         #[pyo3(signature = (collection, schema=None))]
         fn from_collection(collection: &Collection, schema: Option<&Schema>) -> PyResult<Self> {
+            collection.provenance.guard("Graph.from_collection")?;
             let schema = match schema {
                 Some(s) => s.inner.as_ref().clone(),
                 None => collection.schema.clone(),
             };
-            Self::assemble(collection.store_handle(), schema, collection.ns)
-                .map_err(PyValueError::new_err)
+            Self::assemble_with(
+                collection.store_handle(),
+                schema,
+                collection.ns,
+                collection.provenance,
+            )
+            .map_err(PyValueError::new_err)
         }
 
         /// Write one fragment — the verb (ADR-0066 §7, dynamic form). One engine
