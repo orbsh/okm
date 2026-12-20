@@ -96,6 +96,15 @@ let archive: Collection<_, UserKey, User> = Collection::open(Fjall::open("data/a
 
 所有引擎实现同一套行为契约（见 `engine_matrix_test`，每个逻辑测试都对每一臂跑一遍），换引擎不改应用逻辑——存储在哪是实现细节，位置不在类型里。**持久性也是这类细节之一**：`EphemeralStore` 是同一套声明跑在一个「什么都收下、什么都不保证」的引擎上，于是一个模型可以被赋予存储而不被赋予持久性，不必为它长出第二份实现。
 
+### 同进程里的多个引擎实例
+
+绑定单位是**引擎实例**，不是全局单例：一个进程可以同时持有多个 store——`data/users` 上的 fjall、`data/archive` 上的 redb 文件、旁边还有一个内存里的 `EphemeralStore`。每个实例在打开时自报位置——fjall 是目录加 keyspace 名，redb 是一个数据库文件，ephemeral 什么都不占——而一个句柄就是一个 keyspace；克隆（以及压在它上面的每个 `Collection`/`Graph`）共享同一个 keyspace，互相看得见对方写的行。
+
+- **操作跟着 store 句柄走。** `Collection`/`Graph` 只压在一个引擎实例上，每次读、写、扫描、reduce 与 `commit_batch` 都走它；`ns` 区分的是同一个 store 里的表，不是跨 store。没有背后路由到别的引擎。
+- **一个位置一个句柄。** 每个引擎实例拥有一个位置并对它持引擎自己的独占锁；要让多个面共用同一个 keyspace，就共享那个句柄（克隆是同一个 keyspace），不要对同一路径再开一个实例。
+- **原子性止于一个引擎。** 一次 `commit_batch` 是一个引擎的一次提交；跨两个引擎的写就是两次提交。没有跨引擎事务（ADR-0006），且 ns 编号仍全局唯一——即使每个引擎的 keyspace 物理隔离。
+- **绑定里是同一形状。** `okm-py` 暴露 `Store.ephemeral()` / `Store.fjall(path, name="okm")` / `Store.redb(path)`，并在其上构造 `Collection(store, schema, ns)` / `Graph(store, schema, ns)`。宿主注入的句柄（只能读写行，不能声明——ADR-0088）与绑定自有的 store 可以在同一个脚本里并存，各自压在自己的引擎上。
+
 ## 引擎之外的分层
 
 诚实的世界，各走各的层：
@@ -302,7 +311,7 @@ users.put(&key, &Variant::Map(patch))?;
 users.purge(&key)?;
 ```
 
-嵌入式语言读取器（Python / Steel 摊位）经 schema 导出消费动态 codec——`bindings/okm-python`（PyO3）与 `bindings/okm-steel` 与 Rust derive 字节一致；版本默认值迁移在该路径同样生效。
+嵌入式语言读取器（Python / Steel 摊位）经 schema 导出消费动态 codec——`bindings/okm-py`（PyO3）与 `bindings/okm-steel` 与 Rust derive 字节一致；版本默认值迁移在该路径同样生效。
 
 ### 4. 引擎后端
 
@@ -416,7 +425,7 @@ graph.incorporate(x)?;                                              // 行、面
 | `SlatedbSync` | `okm-async/src/slatedb_backend.rs` | slatedb 的同步视图；异步面是 `SlatedbStore` | 否 |
 | `RemoteStore` | `engine/nest.rs` | 线上客户端；它的服务端半边 `NestStorage` 是一个引擎互斥量上的泵，**不是** `VirtualStorage` | 是 |
 | `TestStore` | `testing.rs` | 跑真实引擎的测试矩阵（ephemeral 默认 / fjall / redb）；`okm-async` 的 `TestStore` 包住它并加 slatedb 内存臂 | 是 |
-| `EngineBox` | `bindings/okm-entry` | **适配器**：分派到 `okm-async` 的 `TestStore` 或宿主注入的 `Engine`（四个字节方法）——让宿主可以持有另一份 okm 构建 | 否 |
+| `EngineBox` | `bindings/okm-entry` | **适配器**：分派到 okm-core 的自有引擎臂（`EphemeralStore` / `FjallStore` / `RedbStore`）或宿主注入的 `Engine`（四个字节方法）——让宿主可以持有另一份 okm 构建 | 否 |
 | `BatchStore` | `engine/storage.rs` | **适配器**：装饰一个 `S`，把写重定向进 `Batch`，自己什么都不落盘 | 否 |
 | `ChangelogStore` | `changelog/mod.rs` | **适配器**：装饰一个 `S`，把每次提交的写（key 与 value）捕获进该表的 changelog | 否 |
 

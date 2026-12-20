@@ -97,6 +97,15 @@ let archive: Collection<_, UserKey, User> = Collection::open(Fjall::open("data/a
 
 Every engine implements the same behavioural contract (see `engine_matrix_test`, which runs every logic test against all of them); swapping engines does not touch application logic — where the bytes live is an implementation detail, and location is not in the type. **Durability is one of those details**: `EphemeralStore` is the same declarations over an engine that keeps everything and promises nothing, so a model can be given storage without being given persistence, instead of growing a second implementation of itself.
 
+### Several engine instances in one process
+
+The binding unit is the **engine instance**, not a global singleton: one process may hold several stores at once — a fjall store on `data/users`, a redb file on `data/archive`, an in-memory `EphemeralStore` beside them. Each instance names its own location when it is opened — fjall takes a directory and a keyspace name, redb takes one database file, the ephemeral engine takes nothing — and a handle is one keyspace; clones (and every `Collection`/`Graph` built over it) share that keyspace and see each other's rows.
+
+- **Operations follow the store handle.** A `Collection`/`Graph` sits on exactly one engine instance and every read, write, scan, reduce and `commit_batch` goes through it; `ns` separates the tables inside that store, not across stores. Nothing routes across engines behind the caller's back.
+- **One location, one handle.** Each engine instance owns one location and holds its engine's exclusive lock on it; to reach a shared keyspace from several faces, share the handle (a clone is the same keyspace), never open a second instance on the same path.
+- **Atomicity stops at one engine.** A `commit_batch` is one engine's commit; a write that spans two engines is two commits. There is no cross-engine transaction (ADR-0006), and ns numbers stay globally unique even though each engine's keyspace is physically isolated.
+- **Bindings carry the same shape.** `okm-py` exposes `Store.ephemeral()` / `Store.fjall(path, name="okm")` / `Store.redb(path)` and builds `Collection(store, schema, ns)` / `Graph(store, schema, ns)` over it. A host-injected handle (rows only, no declarations — ADR-0088) and a binding-owned store can coexist in one script, each on its own engine.
+
 ## The layers beyond the engine
 
 An honest world, each layer minding its own business:
@@ -295,7 +304,7 @@ users.put(&key, &Variant::Map(patch))?;
 users.purge(&key)?;
 ```
 
-Embedded-language readers (Python / Steel booths) consume the dynamic codec through the schema export — `bindings/okm-python` (PyO3) and `bindings/okm-steel` are byte-identical with the Rust derive, and version-default migration applies on that path too.
+Embedded-language readers (Python / Steel booths) consume the dynamic codec through the schema export — `bindings/okm-py` (PyO3) and `bindings/okm-steel` are byte-identical with the Rust derive, and version-default migration applies on that path too.
 
 ### 4. Engine backends
 
@@ -407,7 +416,7 @@ Nine implementations of the sync contract — six backends and three adapters (p
 | `SlatedbSync` | `okm-async/src/slatedb_backend.rs` | sync view over slatedb; the async face is `SlatedbStore` | no |
 | `RemoteStore` | `engine/nest.rs` | wire client; its server half `NestStorage` is a pump over one engine mutex, **not** a `VirtualStorage` | yes |
 | `TestStore` | `testing.rs` | test matrix over the real engines (ephemeral, the default / fjall / redb); `okm-async`'s `TestStore` wraps it and adds the slatedb-mem arm | yes |
-| `EngineBox` | `bindings/okm-entry` | **adapter**: dispatches to `okm-async`'s `TestStore` or a host-injected `Engine` (four byte methods) — what lets a host hold a different okm build | no |
+| `EngineBox` | `bindings/okm-entry` | **adapter**: dispatches to okm-core's owned engine arms (`EphemeralStore` / `FjallStore` / `RedbStore`) or a host-injected `Engine` (four byte methods) — what lets a host hold a different okm build | no |
 | `BatchStore` | `engine/storage.rs` | **adapter**: decorates an `S`, redirects writes into a `Batch`, lands nothing itself | no |
 | `ChangelogStore` | `changelog/mod.rs` | **adapter**: decorates an `S`, capturing each committed write (key and value) into the table's changelog | no |
 
