@@ -15,7 +15,7 @@ Today `bindings/okm-python/src/lib.rs` has one `Collection` type and one `Graph`
 
 `bindings/okm-steel/src/collection.rs` carries the same injected face and exposes `ensure_layout` (`:339`) and `set_meta` (`:369`), so the gate is needed on the shared seam, not only in Python.
 
-One thing is not a violation but belongs in the record: the standalone exception is today an in-memory session only — `Collection::new` and `Graph::new` open `EngineBox::Test(TestStore::slatedb_mem())` (`lib.rs:377`, `:2198`), so a standalone Python host may declare schema but cannot persist the store. A durable owned engine is a separate decision and is not settled by this ADR.
+One thing belongs in the record: when this ruling was made the standalone exception was an in-memory session only — `Collection::new` and `Graph::new` opened `EngineBox::Test(TestStore::slatedb_mem())`, so a standalone Python host could declare schema but could not persist the store. That gap is settled in ADR-0089: the binding opens okm-core's own engines (`EphemeralStore` as the default, `FjallStore` and `RedbStore` through `okm.Store`), and every handle on a binding-created store is owned.
 
 ## Decision
 
@@ -37,7 +37,7 @@ One thing is not a violation but belongs in the record: the standalone exception
 
 ## Rejected
 
-- **Infer authority from `EngineBox::Test` vs `EngineBox::Injected`.** The enum describes the engine's construction, not who owns the store: a host may inject an in-memory engine, and an owned durable engine will not be `Test`. Provenance is one bit the handle carries, set by the constructor that created or received it.
+- **Infer authority from `EngineBox::Test` vs `EngineBox::Injected`.** The enum describes the engine's construction, not who owns the store: a host may inject an in-memory engine, and an owned durable engine is an okm-core arm (`Fjall`/`Redb`), not a property the enum turns into authority. Provenance is one bit the handle carries, set by the constructor that created or received it.
 - **Guard inside `DynamicCollection`.** Core has no host-ownership concept and Rust callers (a host building a graph beside a collection, a test harness, a future wrapper) legitimately declare over any store handle they hold; the rule is about a script facing a host's store, which exists only at the binding boundary.
 - **Refuse only the callable surfaces (`add_func_index`/`add_partial_index`/`add_reduce`) and leave `set_meta`/`ensure_layout`/`rebuild_faces`.** Those write the declaration record and the faces the declaration fingerprints; leaving them open lets a script stamp or repair a table its host owns, which is the same authority by another verb.
 - **Allow `Graph.from_collection` on a borrowed collection when `schema` is omitted.** The default is the collection's own schema, and what is being defined is the graph declaration itself (member set, graph ns) over the host's store; if the host wants a scripted graph over its store, the host injects the Graph.

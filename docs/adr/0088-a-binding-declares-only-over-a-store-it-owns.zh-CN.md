@@ -15,7 +15,7 @@
 
 `bindings/okm-steel/src/collection.rs` 携带同一张注入面，也暴露 `ensure_layout`（`:339`）与 `set_meta`（`:369`），所以门要加在共享接缝上，不只是 Python。
 
-有一件不算违反、但应记在案的事：独立使用这条例外目前只是内存会话——`Collection::new` 与 `Graph::new` 开的是 `EngineBox::Test(TestStore::slatedb_mem())`（`lib.rs:377`、`:2198`），独立 Python 宿主能声明 schema 却不能把 store 持久化。可持久化的自有引擎是另一个决定，本 ADR 不定它。
+有一件应记在案的事：这条裁决作出时，独立使用这条例外只是内存会话——`Collection::new` 与 `Graph::new` 开的是 `EngineBox::Test(TestStore::slatedb_mem())`，独立 Python 宿主能声明 schema 却不能把 store 持久化。这个缺口已由 ADR-0089 定下：绑定打开 okm-core 自己的引擎（默认 `EphemeralStore`，经 `okm.Store` 可得 `FjallStore` 与 `RedbStore`），压在绑定创建的 store 上的每个句柄都是自有。
 
 ## 裁决
 
@@ -37,7 +37,7 @@
 
 ## 被否
 
-- **从 `EngineBox::Test` 对 `EngineBox::Injected` 推断权限。** 这个枚举描述引擎的构造方式，不是谁拥有 store：宿主可以注入内存引擎，自有磁盘引擎将来也不是 `Test`。来源是句柄携带的一位，由创建或接收它的构造器设置。
+- **从 `EngineBox::Test` 对 `EngineBox::Injected` 推断权限。** 这个枚举描述引擎的构造方式，不是谁拥有 store：宿主可以注入内存引擎，自有持久引擎是 okm-core 的臂（`Fjall`/`Redb`），但枚举的属性不会变成权限。来源是句柄携带的一位，由创建或接收它的构造器设置。
 - **把门放进 `DynamicCollection`。** core 没有宿主所有权概念，Rust 调用方（宿主在 collection 旁建图、测试夹具、未来的包装层）在持有的任意 store 句柄上做声明都是合法的；这条规则说的是脚本面对宿主的 store，只存在于绑定边界。
 - **只拒绝 callable 面（`add_func_index`/`add_partial_index`/`add_reduce`），放过 `set_meta`/`ensure_layout`/`rebuild_faces`。** 这些动词写声明记录以及声明指纹覆盖的面；放着它们，脚本就能给宿主拥有的表盖章或修复，那是同一权限的另一个动词。
 - **允许在借用 collection 上省略 `schema` 的 `Graph.from_collection`。** 缺省是 collection 自己的 schema，而被定义的是图声明本身（成员集、图 ns），落在宿主的 store 上；宿主若想让脚本用图，注入 `Graph`。
