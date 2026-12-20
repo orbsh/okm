@@ -1,6 +1,6 @@
 # 088 — 绑定只在自己拥有的 store 上做声明
 
-**状态：** 2026-12-20 裁决（owner 裁决）；未落地——落地方案见下文「必须落地」。`bindings/okm-python` 今天不满足这条裁决。
+**状态：** Accepted（2026-12-20）——已落地
 
 ## 背景
 
@@ -27,12 +27,12 @@
 4. **core 不动。** `DynamicCollection`/`DynGraph` 保持没有权限概念：Rust 调用方在它持有的任意 store 上组装声明是合法的。权限是绑定/宿主边界的性质，门就加在那个边界上，不加进 core。
 5. **`okm-steel` 在注入 Collection 面上加同一道门**（`bindings/okm-steel/src/collection.rs` 的 `ensure_layout`、`set_meta`），因为那是同一条接缝、同一条规则。
 
-## 必须落地
+## 落地内容
 
-- `bindings/okm-python/src/lib.rs`：`Collection` 与 `Graph` 加来源字段；`new`（自有）/`with_store`（借用）/`open`（继承 `store` 的来源）/`from_collection`（继承 `collection` 的来源）各自设置；七个 `Collection` 方法与 `from_collection` 加门；docstring 写明规则。
-- `bindings/okm-python/tests/injection.rs`：对注入 Collection 逐个声明动词的拒绝测试，以及注入 Collection 上 `Graph::from_collection` 的拒绝测试；现有注入行写测试（`injected_collection_writes_to_the_host_engine`、`injected_reduce_preset_accums_in_the_host_engine`）保持绿。
-- `bindings/okm-python/accept_embedded.py`：不变——独立路径是自有的，继续声明。若其中有用 `Collection.open` 做声明的用例，须改成宿主注入或自有形态；今天全程走嵌入构造器。
-- `bindings/okm-steel/src/collection.rs`：同一来源字段与门；其测试覆盖拒绝。
+- `bindings/okm-python/src/lib.rs`：`Collection` 与 `Graph` 携带 `Provenance::{Owned, Borrowed}`；`new` 设为自有 / `with_store` 设为借用 / `open` 继承 `store` 的来源 / `from_collection` 继承 `collection` 的来源（组图之前先过门）；门位于七个 `Collection` 动词体的开头；docstring 写明规则。
+- `bindings/okm-python/tests/injection.rs`：`borrowed_collection_refuses_its_declaration_verbs`（每个动词一次拒绝，`ValueError` 点名动词与所有者，读仍允许，宿主引擎无写入）、`graph_from_collection_requires_an_owned_collection`（两种写法都拒绝）、`owned_and_opened_handles_follow_the_stores_owner`（自有句柄照常声明；`open` 继承借用拒绝）；现有注入行写测试（`injected_collection_writes_to_the_host_engine`、`injected_reduce_preset_accums_in_the_host_engine`）保持绿。
+- `bindings/okm-python/accept_embedded.py`：不变——独立路径是自有的，继续声明。
+- `bindings/okm-steel/src/collection.rs`：`Bound` 携带 `owned`（每个 `inject` 构造的条目为 false）；`collection-ensure-layout!` 与 `collection-set-meta!` 经同一道门拒绝；`tests/injection.rs`——`injected_collection_refuses_the_declaration_verbs`（拒绝点名所有者，`collection-meta!` 仍答 void，宿主引擎无写入）。
 - 文档：本记录；`docs/PLAN.md` 的 Open 行；`docs/adr/README.zh-CN.md` 条目。绑定 docstring 的句子与 §裁决 一致。
 
 ## 被否

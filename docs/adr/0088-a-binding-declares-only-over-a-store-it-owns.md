@@ -1,6 +1,6 @@
 # 088 — A binding declares only over a store it owns
 
-**Status:** Decided 2026-12-20 (owner ruling); not landed — the enforcement plan is in "What must land" below. `bindings/okm-python` does not satisfy it today.
+**Status:** Accepted (2026-12-20) — implemented
 
 ## Context
 
@@ -27,12 +27,12 @@ One thing is not a violation but belongs in the record: the standalone exception
 4. **Core is untouched.** `DynamicCollection`/`DynGraph` stay authority-free: Rust callers legitimately assemble declarations over any store they hold. Authority is a binding/host boundary fact and the guard lives at that boundary, not in core.
 5. **`okm-steel` gets the same gate on the injected Collection face** (`ensure_layout`, `set_meta` in `bindings/okm-steel/src/collection.rs`), because it is the same seam with the same rule.
 
-## What must land
+## What landed
 
-- `bindings/okm-python/src/lib.rs`: add the provenance field to `Collection` and `Graph`; set it in `new` (owned) / `with_store` (borrowed) / `open` (inherit from `store`) / `from_collection` (inherit from `collection`); add the guard to the seven `Collection` methods and to `from_collection`; docstrings state the rule.
-- `bindings/okm-python/tests/injection.rs`: a refusal test per declaration verb over an injected Collection and one for `Graph::from_collection` over an injected Collection; the existing injected row-write tests (`injected_collection_writes_to_the_host_engine`, `injected_reduce_preset_accums_in_the_host_engine`) stay green.
-- `bindings/okm-python/accept_embedded.py`: unchanged — the standalone path is owned and keeps declaring. If a case there ever uses `Collection.open` to declare, it must be moved to a host-injected or standalone-owned shape; today it is the embedded constructor throughout.
-- `bindings/okm-steel/src/collection.rs`: same provenance field and guard on the injected face; its tests cover the refusal.
+- `bindings/okm-python/src/lib.rs`: `Provenance::{Owned, Borrowed}` on `Collection` and `Graph`; set in `new` (owned) / `with_store` (borrowed) / `open` (inherited from `store`) / `from_collection` (inherited from `collection`, guarded before assembly); the guard sits at the top of the seven `Collection` verb bodies; docstrings carry the rule.
+- `bindings/okm-python/tests/injection.rs`: `borrowed_collection_refuses_its_declaration_verbs` (one refusal per verb, `ValueError` naming the verb and the owner, reads still allowed, host engine untouched), `graph_from_collection_requires_an_owned_collection` (both spellings refused), `owned_and_opened_handles_follow_the_stores_owner` (an owned handle keeps declaring; `open` inherits the borrowed refusal); the existing injected row-write tests (`injected_collection_writes_to_the_host_engine`, `injected_reduce_preset_accums_in_the_host_engine`) stay green.
+- `bindings/okm-python/accept_embedded.py`: unchanged — the standalone path is owned and keeps declaring.
+- `bindings/okm-steel/src/collection.rs`: `Bound` carries `owned` (false for every `inject`-built entry); `collection-ensure-layout!` and `collection-set-meta!` refuse through one guard; `tests/injection.rs` — `injected_collection_refuses_the_declaration_verbs` (the refusal names the owner, `collection-meta!` still answers void, the host engine is untouched).
 - Docs: this record; `docs/PLAN.md` Open line; `docs/adr/README.zh-CN.md` entry. The bindings' docstrings carry the same sentence as §Decision.
 
 ## Rejected
