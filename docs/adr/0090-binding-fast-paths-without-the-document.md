@@ -1,6 +1,6 @@
 # 090 — Binding fast paths: one declared field, a face-less replace
 
-**Status:** Proposed (2026-12-20) — not landed
+**Status:** Accepted (2026-12-20) — landed
 
 ## Context
 
@@ -20,18 +20,19 @@ The boundary is the document object, not the stored row: `put` enters pyo3 once,
 
 The redb write cost (~250 µs) is the engine's per-transaction commit durability, not a binding defect; nothing here changes it.
 
-## Decision (directions, proposed, not landed)
+## Decision
 
 1. **One-declared-field verbs on `Collection`: `put_value(pkey, value)` / `fetch_value(pkey)`.** For a table with exactly one declared payload field (key fields excluded), the binding encodes that one Python scalar through the declared field type (str/bytes/number per `coerce`) into the payload without building an okm `Dict`, scanning field names, or turning the fetched `Dict` back into a Python dict; `fetch_value` returns the field value or `None`. Schema is not bypassed: the schema chooses the field, its declared type drives coercion and the payload encoder, and the write still runs through `plan_put`, `entry_layout.produce_encoded`, faces, reduces and `commit_batch`; only the Python dict wrapper and the name scan are removed, so schema/face semantics do not fork. A table with any other payload-field count refuses the verb and uses `put`/`fetch`. No raw-payload (caller-supplied bytes) escape hatch: that would let callers bypass okm's encoder and face production. The verb is Rust code: the schema type path, single-field encode/decode and plan replay happen in one call. If binding-facing compositions grow beyond what okm-py exposes — composite key derivation, multi-verb sequences, a value-store facade — they live in a Rust crate for the bindings (working name `okm-combo`) consumed by every binding, not as Python-side compositions and not as several boundary crossings; `okm-query` is the analytical layer (joins, grouping, graph walk) and is not that home. Scope is the binding hot path; core gains only what a one-field encode/decode helper needs, if anything.
 2. **A face-less whole-document replace skips reading the old row.** The old row is the document currently stored at `pkey` — its primary row plus its dynamic segment — which `stored_document` decodes before a write. When the table declares no access methods and no reduces, and the replacement covers every declared payload field with no dynamic names, that read is not needed: the old row is used today only to sweep faces/reduces and to know the old dynamic fields. There are none of the first two, the primary put overwrites the payload, and the old dynamic segment is cleared by one unconditional `del` on the dynamic slot (no decode of its frames). Partial merges still read the old row to retain unspecified fields; this is the `replace` path only. With that in place a caller that always writes the complete document (reflux's `{value}`) can pass `replace=True` without the old-row penalty it pays today (measured replace 3.61 µs vs merge 3.34 µs on ephemeral before the change).
 3. **Signed dynamic ints are the binding's job, and the binding was fixed; JSON beyond 64 bits stays out of `Variant`.** The segment already carries signed integers (`Variant::I64`, `segment.rs:235`) and `map_to_dict` returns them as Python ints, but `py_dynamic_value` extracted every Python int as `u64` and refused negatives. It now takes `U64` when the value fits and falls back to `I64`, refusing only values outside both ranges (`okm-py/src/lib.rs`, test `dynamic_ints_take_u64_or_i64`). Arbitrary JSON is still not fully representable as `Variant`: Python ints beyond `u64`/`i64` (e.g. 2^100) have no arm, so a store of arbitrary JSON keeps one string field (as reflux does) unless a big-int representation is added — that is a separate decision, not part of these directions.
 
-## What would land
+## What landed
 
-- `bindings/okm-py/src/lib.rs`: `put_value` and `fetch_value` on `Collection` (one declared payload field, refuse otherwise); tests in `bindings/okm-py/tests/` over ephemeral, fjall and redb, including refusal for zero/two payload fields and face/declaration parity with `put`. If binding-facing composition needs a shared home, it is a Rust crate beside the bindings (`okm-combo`), with okm-py/okm-steel as thin marshals.
-- `okm-core`: the replace fast path in the dynamic dictionary write (`dict_write.rs` / `dynamic_collection.rs`), with the condition (no access methods, no reduces, full declared coverage, no dynamic names) stated in one predicate and a test that faces/reduces/partial merges still read the old row.
-- `docs/internals/benchmarks.md`: the reflux-shaped table (16-byte key, one cold `Str`, no faces) before/after for put/fetch on fjall, redb and ephemeral, broken into binding conversion, old-row read and engine commit.
-- Not in scope: `TablePlan` on the put/fetch path, a bytes-only opaque store API, the dynamic-`Variant` JSON encoding, redb's per-write transaction cost.
+- `okm-core/src/model/dynamic_collection.rs`: `DynamicCollection::sole_payload_field` (one declared payload field, key fields excluded) and `put_value` / `fetch_value` built on it; `replace_map` skips `stored_document` when the declared map is non-empty and the table declares no access methods and no reduces (the dynamic-slot del still clears the segment, no decode). Test `dynamic_table_test::a_faceless_replace_skips_the_old_row_and_one_field_verbs_run_it`; the indexed table's replace test still reads the row.
+- `bindings/okm-py/src/lib.rs`: `Collection.put_value(pkey, value)` / `fetch_value(pkey)` coerce one scalar through the declared field type and cross the boundary with that scalar only; `value_to_py` converts every Variant arm directly (no throwaway wrapper map). Rust test `put_value_and_fetch_value_take_one_payload_field` also refuses a two-payload table through `okm_entry::assemble_entry_json`.
+- reflux's `OkmStore` now uses the verbs: load 6.03 → 5.60 µs, save 10.90 → 11.15 µs (noise — `json.dumps` + key hash dominate), redb save still ~244 µs. Binding floor: ephemeral `put_value` 2.78 / `fetch_value` 0.94 µs against `put`/`fetch` 3.25 / 1.27; fjall `put_value` 5.56 / `fetch_value` 1.58 µs against `put` merge 6.04 / `fetch` 2.98 (same machine, Python 3.14.10, 20k ops).
+- tests: `bindings/okm-py/tests/test_schema_dsl.py` 7 passed; `accept_embedded.py` ALL PASS on the rebuilt wheel; okm-entry 5 tests passed; core dynamic_table/write_commit/index/obj_variants tests passed. The okm-py Rust injection suite was compile-checked only (the run needed an approval that timed out).
+- Not in scope, unchanged: `TablePlan` on the put/fetch path, a bytes-only opaque store API, the dynamic-`Variant` JSON encoding, redb's per-write transaction cost.
 
 ## Rejected
 

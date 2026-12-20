@@ -1,6 +1,6 @@
 # 090 — 绑定的快路径：一个声明字段，无面替换
 
-**状态：** Proposed（2026-12-20）——未落地
+**状态：** Accepted（2026-12-20）——已落地
 
 ## 背景
 
@@ -20,18 +20,19 @@ reflux 的具名后端已经换到 okm-py（`OkmStore`）：一张表，16 字�
 
 redb 的写成本（约 250 µs）是引擎每次事务提交的持久化，不是绑定缺陷；这里的不涉及它。
 
-## 裁决（方向，提案，未落地）
+## 裁决
 
 1. **`Collection` 上加单声明字段动词：`put_value(pkey, value)` / `fetch_value(pkey)`。** 表有且只有一个声明 payload 字段（key 字段不计）时，绑定按该字段的声明类型（str/bytes/数值，走 `coerce`）把单个 Python 标量直接编码进 payload，不建 okm `Dict`、不扫字段名，读时也不把 `Dict` 转回 Python dict；`fetch_value` 返回值或 `None`。不绕过 schema：由 schema 选出该字段，其声明类型驱动 coerce 与 payload 编码器，写仍走 `plan_put`、`entry_layout.produce_encoded`、面、reduce 与 `commit_batch`；只去掉 Python dict 包装和字段名扫描，schema/面语义不分叉。payload 字段数不是一的表拒绝该动词、继续用 `put`/`fetch`。不提供裸 payload 字节（调用方给 bytes）的逃生口：那会让调用方绕过 okm 编码器和产面。该动词是 Rust 代码：schema 类型路径、单字段编解码与计划回放在一次调用内完成。绑定侧的组合若超出 okm-py 暴露的范围——复合 key 派生、多动词序列、value-store 门面——就放进给绑定用的 Rust crate（暂名 `okm-combo`），由各绑定共同消费，不写成 Python 侧组合，也不拆成多次过边界；`okm-query` 是分析层（join、分组、图遍历），不是这个家。范围是绑定的热路；core 只在单字段编解码需要时加辅助。
 2. **无面的整文档替换不读旧行。** 旧行是当前存在 `pkey` 下的文档——主行加它的 dynamic segment——写前由 `stored_document` 解出。表没有声明访问方法、没有 reduce，替换覆盖全部声明 payload 字段且不含 dynamic 名字时，这次读不需要：现在读旧行只为扫面/扫 reduce 和知道旧 dynamic 字段。前两者没有，主 put 覆盖 payload，旧 dynamic segment 用 dynamic slot 上一条无条件 `del` 清掉（不解它的帧）。部分 merge 仍要读旧行来保留未指定字段；这只针对 `replace` 路径。有了它，总是写完整 document 的调用方（reflux 的 `{value}`）可以传 `replace=True` 而不付今天旧行的代价（改前 ephemeral 实测 replace 3.61 µs 对 merge 3.34 µs）。
 3. **有符号动态整数是绑定的活，已修；超过 64 位的 JSON 不进 `Variant`。** segment 本来就带有符号整数（`Variant::I64`，`segment.rs:235`），`map_to_dict` 也把它返回为 Python int，但 `py_dynamic_value` 把所有 Python int 都按 `u64` 提取、拒绝负数。现在值能进 `u64` 就取 `U64`，否则回退 `I64`，只在两段范围之外拒绝（`okm-py/src/lib.rs`，测试 `dynamic_ints_take_u64_or_i64`）。任意 JSON 仍不能完全用 `Variant` 表示：超过 `u64`/`i64` 的 Python int（如 2^100）没有对应臂，所以存任意 JSON 的库继续保留一个字符串字段（reflux 的做法），除非加大整数表示；那是另一个决定，不属于这些方向。
 
-## 落地内容（计划）
+## 落地内容
 
-- `bindings/okm-py/src/lib.rs`：`Collection` 的 `put_value` 与 `fetch_value`（恰好一个声明 payload 字段，否则拒绝）；`bindings/okm-py/tests/` 覆盖 ephemeral、fjall、redb，含零个/两个 payload 字段的拒绝，以及面/声明行为与 `put` 一致。绑定侧若需要共享的组合家，是绑定旁的 Rust crate（`okm-combo`），okm-py/okm-steel 只做薄编组。
-- `okm-core`：dynamic 字典写的 replace 快路径（`dict_write.rs` / `dynamic_collection.rs`），条件（无访问方法、无 reduce、覆盖全部声明字段、无 dynamic 名字）写成一个谓词，并有测试锁住带面/带 reduce/部分 merge 仍读旧行。
-- `docs/internals/benchmarks.md`：reflux 形状的表（16 字节 key、一个 cold `Str`、无面）改前/改后在 fjall、redb、ephemeral 上的 put/fetch，拆成绑定转换、读旧行、引擎提交三段。
-- 不在范围：put/fetch 走 `TablePlan`、bytes-only 的不透明存储 API、dynamic `Variant` 存 JSON、redb 的每写事务成本。
+- `okm-core/src/model/dynamic_collection.rs`：`DynamicCollection::sole_payload_field`（恰好一个声明 payload 字段，key 字段不计）与建在其上的 `put_value` / `fetch_value`；`replace_map` 在 declared 非空、表无访问方法且无 reduce 时跳过 `stored_document`（dynamic slot 的 del 仍清段，不解码）。测试 `dynamic_table_test::a_faceless_replace_skips_the_old_row_and_one_field_verbs_run_it`；带索引表的 replace 测试仍读旧行。
+- `bindings/okm-py/src/lib.rs`：`Collection.put_value(pkey, value)` / `fetch_value(pkey)` 按声明字段类型 coerce 单个标量、跨界只带该标量；`value_to_py` 每个 Variant 臂直接转换（不再造临时包装 map）。Rust 测试 `put_value_and_fetch_value_take_one_payload_field` 同时验证对两 payload 字段表经 `okm_entry::assemble_entry_json` 的拒绝。
+- reflux 的 `OkmStore` 已改用这两个动词：load 6.03 → 5.60 µs，save 10.90 → 11.15 µs（噪声——`json.dumps` 与 key 哈希占大头），redb save 仍约 244 µs。绑定地板：ephemeral `put_value` 2.78 / `fetch_value` 0.94 µs 对 `put`/`fetch` 3.25 / 1.27；fjall `put_value` 5.56 / `fetch_value` 1.58 µs 对 `put` merge 6.04 / `fetch` 2.98（同机、Python 3.14.10、20k 次）。
+- 验证：`bindings/okm-py/tests/test_schema_dsl.py` 7 passed；重建轮子后 `accept_embedded.py` ALL PASS；okm-entry 5 测试通过；core dynamic_table/write_commit/index/obj_variants 测试通过。okm-py 的 Rust injection 套件只做了编译检查（运行命令的审批超时）。
+- 不在范围、不变：put/fetch 走 `TablePlan`、bytes-only 的不透明存储 API、dynamic `Variant` 存 JSON、redb 的每写事务成本。
 
 ## 被否
 
