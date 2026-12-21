@@ -45,6 +45,6 @@ The two-slot split (`[hot][cold TLV]` in slot 0, dynamic block table in slot 1) 
 ## Open
 
 - Wire `v2` into `Collection`/`DynamicCollection` behind a branch/layout-generation switch and measure bytes and hot-path latency against the old encoding.
-- Real dictionary adapter exists in `load_name_vocab` (fields faces 0x02/0x03 sorted by id → acc `Vocab` scope); finish wiring it through the existing high-level collection write path.
+- Real dictionary adapter exists in `load_name_vocab` (fields faces 0x01/0x02 sorted by id → acc `Vocab` scope); finish wiring it through the existing high-level collection write path.
 - Define the index/include path (included field bytes now come from the acc value encoding), event/partial-write semantics for the merged document, and migration/replay for old stores.
 - Keep branch `v2` and `main` on a simultaneous odd/even tag cadence when releases start.
