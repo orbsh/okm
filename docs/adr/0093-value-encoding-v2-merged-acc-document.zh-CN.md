@@ -11,7 +11,8 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 ## 决定
 
 1. **每份文档一个 acc 值。** acc schema 从 `CollectionSchema` 导出：热字段是定宽透明字节格，冷字段是变长字节格，再加一个可选的 `Dynamic` 格（`__okm_dynamic__`）承载动态半边。两个旧存储槽合并：键仍是 `[ns][primary slot][okm key]`，整份文档住在主值里，不再写槽 0x01。键和 slot/face 布局都不动。
-1. （帧位置说明）布局代际的奇偶不在值里：它是键地址第一个 ns 字节的高位（`[ns_with_parity][slot]...`，ADR-0075），表的 `version` 字节住在元数据面值 map 里。行值没有 okm 头、长度或版本字节，也没有 acc 帧版本字节（acc `VERSION = 8` 只起于带帧消息的首字节）；存储值直接从 acc 行编码开始。
+**帧位置。** 布局代际的奇偶不在值里：它是键地址第一个 ns 字节的高位（`[ns_with_parity][slot]...`，ADR-0075），表的 `version` 字节住在元数据面值 map 里。行值没有 okm 头、长度或版本字节，也没有 acc 帧版本字节（acc `VERSION = 8` 只起于带帧消息的首字节）；存储值直接从 acc 行编码开始。
+
 2. **元数据面承载 acc schema 词表。** 面 `0x1F` 保留自己的 `name → bytes` map 和已有名字（`version`、`faces`、`table`、`schema`），新增 `acc_schema` 条目放序列化的 acc schema 词表（`SchemaVocab` 条目）；`schema` 仍是 PLAN/导出的规范 `CollectionSchema` 来源。行里不带 schema 字节（`decode_with_spec` / `encode_with_spec` 带外 API）。
 3. **okm 专用声明类型用透明字节。** okm 把字段类型映射为 `Spec::Bytes(Some(width))` / `Spec::Bytes(None)`，语义留在自己的 schema/codec（Quant scale、Offset base、Vocab face、Uuid、VarInt、Vector）。acc 不学扩展 kind，也不要 codec 注册表。
 4. **动态半边走 acc。** 动态格是 acc 的 `Dynamic` 值；名字把 okm 字段名词典当作 acc 的 map 键词表作用域；值通过原生 `acc::Value` 编解码用 acc 核心类型（Bool/Int/Uint/Float/Str/Bytes/Null/List/Map），正常路径不经 JSON、不用 base64（`acc:bytes:<base64>` 只属于 JSON 交换边界）。map 保持插入顺序。旧块表布局不进入 v2。
