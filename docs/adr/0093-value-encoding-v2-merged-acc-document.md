@@ -24,7 +24,7 @@ The user ruled the direction: value uses acc, the metadata face stays untouched 
 
 ## Prototype result (2026-12-21)
 
-100 documents on `TestStore` ephemeral (3 declared fields + 5 dynamic names incl. bytes and a nested map), total store bytes (keys + values, both meta rows included): old two-slot encoding 8 121 B, v2 merged acc value 6 683 B (−17.7 %). Release timings over the same 100 rows: put 1 405 µs old vs 1 507 µs v2 (+7.3 %), fetch 715 µs vs 839 µs (+17.3 %). Size is a clear win; the latency gap is the JSON/base64 boundary and per-row acc decode — the next step is a direct binary row codec without the JSON detour before judging the format.
+100 documents on `TestStore` ephemeral (3 declared fields + 8 dynamic names incl. bytes, int/float/null/array and a nested map), total store bytes (keys + values, both meta rows included): old two-slot encoding 11 095 B, v2 merged acc value 9 429 B (−15.0 %). Release timings over 5 warmed rounds × 100 rows: put 6 170 µs old vs 5 464 µs v2 (−11.4 %), fetch 3 730 µs old vs 4 436 µs v2 (+18.9 %). Size and write are wins; fetch pays for the JSON/base64 boundary and per-row acc decode. The round-trip test also passes on every enabled engine in `TestStore::matrix()` (ephemeral, fjall, redb). Found edge: acc's generic number layer cannot distinguish positive `I64` from `U64` (both decode as `U64`), so dynamic signed-positive values normalize — a direct binary row codec or an acc value enum is the fix.
 
 ## Rejected
 

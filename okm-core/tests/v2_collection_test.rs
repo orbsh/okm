@@ -45,6 +45,17 @@ fn doc(i: u32) -> Dict {
     d.insert("name".into(), Value::Str(format!("user-{i}")));
     d.insert("note".into(), Value::Str(format!("note-{i}")));
     d.insert("count".into(), Value::U64(i as u64 * 10));
+    d.insert("signed".into(), Value::I64(-(i as i64) - 1));
+    d.insert("ratio".into(), Value::F64(0.5 + i as f64));
+    d.insert("nothing".into(), Value::Null);
+    d.insert(
+        "tags".into(),
+        Value::Array(vec![
+            Value::Str(format!("t{i}")),
+            Value::U64(i as u64),
+            Value::Bool(i % 2 == 0),
+        ]),
+    );
     d.insert("blob".into(), Value::Bytes(vec![i as u8, 0, 255, 7]));
     d.insert("nested".into(), Value::Map(nested));
     d
@@ -101,6 +112,7 @@ fn merged_collection_round_trip_merge_purge_scan() {
 #[test]
 fn merged_collection_size_and_latency_against_the_old_encoding() {
     const N: u32 = 100;
+    const ROUNDS: usize = 5;
     let schema = schema();
     let old_store = TestStore::default();
     let old = DynamicCollection::new(old_store, 78, schema.clone(), Vec::new());
@@ -109,41 +121,69 @@ fn merged_collection_size_and_latency_against_the_old_encoding() {
     let new = v2::V2Collection::new(new_store, schema).expect("new");
     new.ensure_layout().expect("new layout");
 
-    let t0 = Instant::now();
+    // One warm-up pass on both sides before timing.
     for i in 0..N {
-        old.put(&pkey(i), (&doc(i),)).expect("old put");
+        old.put(&pkey(i), (&doc(i),)).expect("old warmup put");
+        new.replace(&pkey(i), &doc(i)).expect("new warmup put");
     }
-    let old_put = t0.elapsed();
+    for i in 0..N {
+        let _ = old.fetch(&pkey(i)).expect("old warmup fetch");
+        let _ = new.fetch(&pkey(i)).expect("new warmup fetch");
+    }
 
-    let t1 = Instant::now();
-    for i in 0..N {
-        new.replace(&pkey(i), &doc(i)).expect("new put");
-    }
-    let new_put = t1.elapsed();
+    let mut old_put_us = 0u128;
+    let mut new_put_us = 0u128;
+    let mut old_fetch_us = 0u128;
+    let mut new_fetch_us = 0u128;
+    for _ in 0..ROUNDS {
+        let t0 = Instant::now();
+        for i in 0..N {
+            old.put(&pkey(i), (&doc(i),)).expect("old put");
+        }
+        old_put_us += t0.elapsed().as_micros();
 
-    let t2 = Instant::now();
-    for i in 0..N {
-        let got = old.fetch(&pkey(i)).expect("old fetch").expect("old row");
-        assert_eq!(got, doc(i));
-    }
-    let old_fetch = t2.elapsed();
+        let t1 = Instant::now();
+        for i in 0..N {
+            new.replace(&pkey(i), &doc(i)).expect("new put");
+        }
+        new_put_us += t1.elapsed().as_micros();
 
-    let t3 = Instant::now();
-    for i in 0..N {
-        let got = new.fetch(&pkey(i)).expect("new fetch").expect("new row");
-        assert_eq!(got, doc(i));
+        let t2 = Instant::now();
+        for i in 0..N {
+            let got = old.fetch(&pkey(i)).expect("old fetch").expect("old row");
+            assert_eq!(got, doc(i));
+        }
+        old_fetch_us += t2.elapsed().as_micros();
+
+        let t3 = Instant::now();
+        for i in 0..N {
+            let got = new.fetch(&pkey(i)).expect("new fetch").expect("new row");
+            assert_eq!(got, doc(i));
+        }
+        new_fetch_us += t3.elapsed().as_micros();
     }
-    let new_fetch = t3.elapsed();
 
     let old_bytes = store_bytes(old.store());
     let new_bytes = store_bytes(new.store());
     eprintln!(
-        "v2 result: rows={N} old_bytes={old_bytes} new_bytes={new_bytes} old_put_us={} new_put_us={} old_fetch_us={} new_fetch_us={}",
-        old_put.as_micros(),
-        new_put.as_micros(),
-        old_fetch.as_micros(),
-        new_fetch.as_micros(),
+        "v2 result: rows={N} rounds={ROUNDS} old_bytes={old_bytes} new_bytes={new_bytes} old_put_us={old_put_us} new_put_us={new_put_us} old_fetch_us={old_fetch_us} new_fetch_us={new_fetch_us}",
     );
     assert_eq!(new.scan_keys().expect("scan").len(), N as usize);
     assert!(new_bytes > 0 && old_bytes > 0);
+}
+
+#[test]
+fn v2_collection_round_trips_on_every_enabled_engine() {
+    for (name, store) in TestStore::matrix() {
+        let schema = schema();
+        let col = v2::V2Collection::new(store, schema).expect("new");
+        col.ensure_layout().expect("layout");
+        for i in 0..5 {
+            let d = doc(i);
+            let key = pkey(i);
+            col.put(&key, &d).expect(name);
+            assert_eq!(col.fetch(&key).expect(name).expect("present"), d, "{name}");
+        }
+        assert_eq!(col.scan_keys().expect(name).len(), 5, "{name}");
+    }
 }

@@ -567,7 +567,17 @@ impl<S: VirtualStorage> V2Collection<S> {
     fn encode_cached(&self, doc: &Dict) -> Result<Vec<u8>, String> {
         let mut names = BTreeSet::new();
         collect_dynamic_names(&self.schema, doc, &mut names);
+        let mut slot = self.vocab_cache.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(load_name_vocab(&self.store, &self.schema.ns_prefix)?);
+        }
+        let Some(vocab) = slot.as_mut() else {
+            return Err("okm v2: vocabulary cache did not initialize".to_string());
+        };
         for name in &names {
+            if vocab.id_of(name).is_some() {
+                continue;
+            }
             let id = crate::model::obj_vocab::vocab_id(
                 &self.store,
                 &self.schema.ns_prefix,
@@ -579,15 +589,6 @@ impl<S: VirtualStorage> V2Collection<S> {
             if id.is_none() {
                 return Err(format!("okm v2: field-name vocabulary refused {name:?}"));
             }
-        }
-        let mut slot = self.vocab_cache.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(load_name_vocab(&self.store, &self.schema.ns_prefix)?);
-        }
-        let Some(vocab) = slot.as_mut() else {
-            return Err("okm v2: vocabulary cache did not initialize".to_string());
-        };
-        for name in &names {
             vocab.intern(name);
         }
         encode_document(&self.schema, &self.acc_schema, doc, vocab)
