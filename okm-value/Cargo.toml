@@ -1,6 +1,6 @@
 [package]
 name = "okm-value"
-version = "0.3.0"
+version = "0.5.0"
 edition = "2024"
 description = "Name vocabularies: the label-to-number mapping dynamic segments are written in"
 

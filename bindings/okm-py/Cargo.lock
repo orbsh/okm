@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "acc"
+version = "0.6.0"
+source = "git+https://github.com/orbsh/acc?branch=main#10af60b0ecc17cd38b593cf24559eefc0c7e9c8a"
+dependencies = [
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -269,8 +278,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "okm-core"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
+ "acc",
  "fjall",
  "getrandom 0.3.4",
  "okm-derive",
@@ -288,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "okm-derive"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -298,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "okm-entry"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "okm-core",
  "serde_json",
@@ -306,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "okm-py"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "okm-core",
  "okm-entry",
@@ -320,21 +330,21 @@ dependencies = [
 
 [[package]]
 name = "okm-query"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "okm-core",
 ]
 
 [[package]]
 name = "okm-value"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
  "indexmap",
 ]
 
 [[package]]
 name = "okm-wire"
-version = "0.3.0"
+version = "0.5.0"
 
 [[package]]
 name = "once_cell"
@@ -553,6 +563,7 @@ version = "1.0.151"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
 dependencies = [
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
