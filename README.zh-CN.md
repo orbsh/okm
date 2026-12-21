@@ -424,4 +424,5 @@ graph.incorporate(x)?;                                              // 行、面
 - [Architecture](docs/ARCHITECTURE.zh-CN.md) — 两层声明机器（派生宏展开 + 常量表）
 - [Key Layout](docs/internals/key-layout.zh-CN.md) — 键空间布局与固定面分配
 - [Plan and Generation](docs/internals/plan-and-generation.zh-CN.md) — 一份声明编译成什么：路由计划、条目布局、捕获过滤器，以及地址里的代际位
+- [acc 值编解码](docs/internals/acc-value-codec.zh-CN.md) — 两套字节空间、schema 树与定义形态、tag-free 单元格、Dynamic 以及与退役 nTLV 的对比
 - [Query Recipes](docs/query-recipes.zh-CN.md) — merge / intersect / difference / union 如何拼成 SQL 形状

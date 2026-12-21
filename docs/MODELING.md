@@ -438,6 +438,8 @@ The far end of the same spectrum is aura's `MqData`, whose row type is empty (`p
 
 A row is one merged acc document under the primary key. Declared fields are schema-driven typed cells in that document; open fields use the field-name vocabulary (`0x01`/`0x02`) as the acc map-key scope and live in the same document. The old two-slot layout (slot `0x01` dynamic segment, separate hot/cold payload halves) is retired; there is no separate dynamic-segment entry and no `parts::Value` half-door.
 
+The byte-level mapping (the schema tree and its definition forms, tag-free cells, the generic value layer under `Dynamic`, vocabulary-keyed maps, and how the retired nTLV compares) is in [the acc value codec internals doc](internals/acc-value-codec.md).
+
 On `Collection`, read is one path: `fetch(&key) -> Result<Option<Dict>>` returns the merged document map (declared schema types, resolved references and vocabulary labels). `get_row` is a typed projection over the same decode path. Scan projections remain `Fields`, `Key`, `Row`, and `Include`.
 
 Writing is one verb, and the payload picks the branch:
