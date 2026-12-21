@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "acc"
-version = "0.6.1"
-source = "git+https://github.com/orbsh/acc?branch=main#1622ae17799148c0078dffcdcdfa524070d32946"
+version = "0.7.0"
+source = "git+https://github.com/orbsh/acc?branch=main#364ef69787e261b48e7c231399fe0fafc80cc5aa"
 dependencies = [
  "serde_json",
  "thiserror 2.0.20",
