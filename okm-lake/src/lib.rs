@@ -41,6 +41,7 @@ pub mod bridge;
 pub mod cli;
 pub mod columns;
 pub mod delta;
+pub mod migrate;
 pub mod publish;
 pub mod read;
 pub mod restore;

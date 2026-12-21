@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "legacy-export"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The old tag is the exporter: the new build deletes v1 code and never reads v1 bytes.
+okm-core = { git = "file:///home/master/world/okm", tag = "v0.3.3", features = ["fjall", "schema-serde"] }
+okm-lake = { git = "file:///home/master/world/okm", tag = "v0.3.3" }
+okm-value = { git = "file:///home/master/world/okm", tag = "v0.3.3" }
+arrow = "60"
+parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+serde_json = "1"
