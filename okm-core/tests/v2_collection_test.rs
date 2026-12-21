@@ -31,8 +31,17 @@ pub struct User {
     pub name: String,
 }
 
+#[derive(DocumentEncode, Clone, Debug, PartialEq, Default)]
+#[ok_ref(UserKey)]
+#[ok_ns(80)]
+pub struct DynDoc {}
+
 fn schema() -> CollectionSchema {
     CollectionSchema::of::<UserKey, User>()
+}
+
+fn dyn_schema() -> CollectionSchema {
+    CollectionSchema::of::<UserKey, DynDoc>()
 }
 
 fn doc(i: u32) -> Dict {
@@ -185,5 +194,136 @@ fn v2_collection_round_trips_on_every_enabled_engine() {
             assert_eq!(col.fetch(&key).expect(name).expect("present"), d, "{name}");
         }
         assert_eq!(col.scan_keys().expect(name).len(), 5, "{name}");
+    }
+}
+
+#[test]
+fn dynamic_only_table_uses_root_level_field_name_vocab() {
+    let dyn_col_schema = dyn_schema();
+    let acc_schema = v2::schema_for(&dyn_col_schema).expect("schema");
+    assert!(matches!(acc_schema.root, acc::Spec::Dynamic));
+    let col = v2::V2Collection::new(TestStore::default(), dyn_col_schema).expect("new");
+    let meta = col.ensure_layout().expect("layout");
+    assert!(matches!(
+        v2::load_schema(&meta).expect("load schema").root,
+        acc::Spec::Dynamic
+    ));
+
+    let mut d = doc(3);
+    // Dynamic-only: every value passes through acc's dynamic value layer, where unsigned
+    // integers read back widened to U64 (same as the old dynamic segment reader).
+    d.insert("level".into(), Value::U64(3));
+    d.insert("score".into(), Value::U64(3));
+    let key = pkey(3);
+    col.put(&key, &d).expect("put");
+    assert_eq!(col.fetch(&key).expect("fetch").expect("present"), d);
+
+    let mut stored_key = col.schema().ns_prefix.clone();
+    stored_key.push(0x00);
+    stored_key.extend_from_slice(&key);
+    let raw = col.store().get(&stored_key).expect("get").expect("row");
+    assert_eq!(raw[0], 11, "root-level dynamic map uses TAG_MAP_VOCAB");
+
+    let mut patch = Dict::new();
+    patch.insert("new_name".into(), Value::U64(42));
+    col.merge(&key, &patch).expect("merge");
+    let got = col.fetch(&key).expect("fetch").expect("present");
+    assert_eq!(got.get("new_name"), Some(&Value::U64(42)));
+    assert_eq!(got.get("note"), Some(&Value::Str("note-3".into())));
+    assert_eq!(col.scan_keys().expect("scan"), vec![key]);
+
+    // A static-only row in a mixed table must not need the dictionary faces on read.
+    let mixed = v2::V2Collection::new(TestStore::default(), schema()).expect("new mixed");
+    mixed.ensure_layout().expect("mixed layout");
+    let mut static_doc = Dict::new();
+    static_doc.insert("level".into(), Value::U32(1));
+    static_doc.insert("score".into(), Value::U16(2));
+    static_doc.insert("name".into(), Value::Str("solo".into()));
+    let skey = pkey(1);
+    mixed.put(&skey, &static_doc).expect("static put");
+    assert_eq!(
+        mixed.fetch(&skey).expect("static fetch").expect("present"),
+        static_doc
+    );
+}
+
+fn static_doc(i: u32) -> Dict {
+    let mut d = Dict::new();
+    d.insert("level".into(), Value::U32(i));
+    d.insert("score".into(), Value::U16((i % 100) as u16));
+    d.insert("name".into(), Value::Str(format!("user-{i}")));
+    d
+}
+
+fn dynamic_only_doc(i: u32) -> Dict {
+    let mut d = doc(i);
+    d.insert("level".into(), Value::U64(u64::from(i)));
+    d.insert("score".into(), Value::U64(u64::from(i % 100)));
+    d
+}
+
+#[test]
+fn static_and_dynamic_modes_stay_close() {
+    const N: u32 = 100;
+    const ROUNDS: usize = 5;
+    for (label, schema, old_ns, make_doc) in [
+        ("static", schema(), 78u16, static_doc as fn(u32) -> Dict),
+        (
+            "dynamic",
+            dyn_schema(),
+            80u16,
+            dynamic_only_doc as fn(u32) -> Dict,
+        ),
+    ] {
+        let old_store = TestStore::default();
+        let old = DynamicCollection::new(old_store, old_ns, schema.clone(), Vec::new());
+        old.ensure_layout().expect("old layout");
+        let new = v2::V2Collection::new(TestStore::default(), schema).expect("new");
+        new.ensure_layout().expect("new layout");
+        for i in 0..N {
+            old.put(&pkey(i), (&make_doc(i),)).expect("old put");
+            new.put(&pkey(i), &make_doc(i)).expect("new put");
+            assert_eq!(
+                old.fetch(&pkey(i)).expect("old fetch").expect("old row"),
+                make_doc(i),
+                "{label}"
+            );
+            assert_eq!(
+                new.fetch(&pkey(i)).expect("new fetch").expect("new row"),
+                make_doc(i),
+                "{label}"
+            );
+        }
+        let mut old_put_us = 0u128;
+        let mut new_put_us = 0u128;
+        let mut old_fetch_us = 0u128;
+        let mut new_fetch_us = 0u128;
+        for _ in 0..ROUNDS {
+            let t = Instant::now();
+            for i in 0..N {
+                old.put(&pkey(i), (&make_doc(i),)).expect("old put");
+            }
+            old_put_us += t.elapsed().as_micros();
+            let t = Instant::now();
+            for i in 0..N {
+                new.put(&pkey(i), &make_doc(i)).expect("new put");
+            }
+            new_put_us += t.elapsed().as_micros();
+            let t = Instant::now();
+            for i in 0..N {
+                let _ = old.fetch(&pkey(i)).expect("old fetch");
+            }
+            old_fetch_us += t.elapsed().as_micros();
+            let t = Instant::now();
+            for i in 0..N {
+                let _ = new.fetch(&pkey(i)).expect("new fetch");
+            }
+            new_fetch_us += t.elapsed().as_micros();
+        }
+        eprintln!(
+            "v2 {label} result: rows={N} old_bytes={} new_bytes={} old_put_us={old_put_us} new_put_us={new_put_us} old_fetch_us={old_fetch_us} new_fetch_us={new_fetch_us}",
+            store_bytes(old.store()),
+            store_bytes(new.store()),
+        );
     }
 }

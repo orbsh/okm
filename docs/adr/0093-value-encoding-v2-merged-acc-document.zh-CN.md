@@ -16,17 +16,19 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 2. **元数据面承载 acc schema 词表。** 面 `0x1F` 保留自己的 `name → bytes` map 和已有名字（`version`、`faces`、`table`、`schema`），新增 `acc_schema` 条目放序列化的 acc schema 词表（`SchemaVocab` 条目）；`schema` 仍是 PLAN/导出的规范 `CollectionSchema` 来源。行里不带 schema 字节（`decode_with_spec` / `encode_with_spec` 带外 API）。
 3. **okm 专用声明类型用透明字节。** okm 把字段类型映射为 `Spec::Bytes(Some(width))` / `Spec::Bytes(None)`，语义留在自己的 schema/codec（Quant scale、Offset base、Vocab face、Uuid、VarInt、Vector）。acc 不学扩展 kind，也不要 codec 注册表。
 4. **动态半边走 acc。** 动态格是 acc 的 `Dynamic` 值；名字把 okm 字段名词典当作 acc 的 map 键词表作用域；值通过原生 `acc::Value` 编解码用 acc 核心类型（Bool/Int/Uint/Float/Str/Bytes/Null/List/Map），正常路径不经 JSON、不用 base64（`acc:bytes:<base64>` 只属于 JSON 交换边界）。map 保持插入顺序。旧块表布局不进入 v2。
-5. **合并后的 API 语义。** `v2::encode_document` / `decode_document` 收发一个扁平 `Dict`：声明字段按 schema 顺序，随后动态字段按插入顺序。缺失的冷字段编码前取 okm 默认值。`v2::put_document` / `get_document` 演示单 entry 存储路径。明确不承诺与旧 `get_row`/动态段分工语义兼容。
+5. **合并后的 API 语义。** `v2::encode_document` / `decode_document` 收发一个扁平 `Dict`：声明字段按 schema 顺序，随后动态字段按插入顺序。缺失的冷字段编码前取 okm 默认值。单门就是目的：两个门（`get_row` 对动态段）是给使用者的负担，真正混合的工作负载用副表解决。整值重写被接受；门槛是静态-only、动态-only、混合路径都保持高效。
+6. **动态-only 表用根级词表 map。** 没有声明 payload 字段的表，acc 根 schema 导出为 `Spec::Dynamic`（没有包装 struct、没有 presence bitmap）；整份文档就是一个 acc 动态 map，键直接用 okm 字段名词典（面 0x02/0x03 映射到 acc map 键作用域）。混合表保留 struct + 一个可选动态格，静态-only 行可以省略该格。okm 专用的精确宽度值用透明 `Bytes`（acc 是骨架，okm 解释自己的格）；动态无符号/有符号整数读时展宽为 `U64`/`I64`，和旧动态段 reader 完全一致。
+7. **部分字段操作作为扩展层。** acc 自己的编解码对序列化是整体操作；okm 的字段级/切片访问（hot 固定偏移、部分读写）放在 acc 之上的扩展 crate/层，用 acc 暴露的字段 span，不进入核心值语义；这是后续步骤，不是合并文档切换的前提。
 
 ## `v2` 分支已落地
 
 - acc 主线（tag `v0.6.0`，wire `VERSION = 8`，ADR-0008 + 原生 `Value` 章节）：`Spec::Bytes(Option<usize>)` kind 11、保序 map、原生 `acc::Value`（`encode_value_with_spec`/`decode_value_with_spec`，无 JSON/base64，Int/Uint 区分）、JSON 边界形态；测试 `transparent_bytes.rs`（6 过）。acc 不用实验分支：透明类型就是正常演进。
-- okm 分支 `v2`：`okm-core/src/v2.rs`（从 `CollectionSchema` 导出 schema、元数据 `acc_schema` 安装/加载、扁平文档编解码、基于真实 `VirtualStorage` 的 `init_store`/`put_store`/`get_store`，并把已有字段名词典面 0x02/0x03 加载成 acc map 键词表作用域），`okm-core/tests/v2_value_test.rs`（5 过：合并往返、冷字段默认、无动态行、`schema` 不变的元数据面、单 store entry + 真实词典 intern）；`V2Collection` 高层门面（`new`/`ensure_layout`/`put`/`replace`/`merge`/`fetch`/`purge`/`scan_keys`，字段名词表缓存）与 `v2_collection_test.rs`（3 过：增删改合并+扫描；100 行对照旧 `DynamicCollection`；`TestStore::matrix()` 启用的每种引擎往返）。okm-core 依赖 acc 主线（`branch = "main"`）。
+- okm 分支 `v2`：`okm-core/src/v2.rs`（从 `CollectionSchema` 导出 schema、元数据 `acc_schema` 安装/加载、扁平文档编解码、基于真实 `VirtualStorage` 的 `init_store`/`put_store`/`get_store`，并把已有字段名词典面 0x02/0x03 加载成 acc map 键词表作用域），`okm-core/tests/v2_value_test.rs`（5 过：合并往返、冷字段默认、无动态行、`schema` 不变的元数据面、单 store entry + 真实词典 intern）；`V2Collection` 高层门面（`new`/`ensure_layout`/`put`/`replace`/`merge`/`fetch`/`purge`/`scan_keys`，字段名词表缓存）与 `v2_collection_test.rs`（5 过：增删改合并+扫描；100 行对照旧 `DynamicCollection`；静态-only、动态-only、混合三种模式基准；`TestStore::matrix()` 启用的每种引擎往返）。okm-core 依赖 acc 主线（`branch = "main"`）。
 - 原型未落地：现有 `Collection`/`DynamicCollection` 存储路径未接线；索引/reduce/事件/path 索引/图面/变更日志/绑定仍走旧值编码；低层 `encode_document`/`decode_document` 仍接收显式 `Vocab`（store 函数从真实词典加载）；没有迁移。
 
 ## 原型结果（2026-12-21）
 
-`TestStore` ephemeral 上 100 份文档（3 个声明字段 + 8 个动态名字，含 bytes、整数/浮点/null/数组和嵌套 map），总存储字节（键+值，两边 meta 行都算）：旧双槽编码 11 095 B，v2 合并 acc 值 9 386 B（−15.4%）。release 计时（预热后 5 轮 × 100 行，3 次运行中位数）：put 旧 6 890 µs 对 4 750 µs（−31.1%），fetch 旧 4 676 µs 对 4 728 µs（+1.1%，持平）。原生 `acc::Value` 编解码把 JSON/base64 移出正常路径（base64 只留作边界转换测试），同时保住了有符号零/正值。往返测试在 `TestStore::matrix()` 启用的每种引擎（ephemeral、fjall、redb）都通过。剩余宽度归一化：动态 `U8`/`U16`/`U32` 会解成 `U64`，因为 `acc::Value` 只有一种无符号 kind；声明字段仍按精确字节保留。
+`TestStore` ephemeral 上 100 份文档（3 个声明字段 + 8 个动态名字，含 bytes、整数/浮点/null/数组和嵌套 map），总存储字节（键+值，两边 meta 行都算）：旧双槽编码 11 095 B，v2 合并 acc 值 9 386 B（−15.4%）。release 计时（预热后 5 轮 × 100 行，3 次运行中位数）：put 旧 6 890 µs 对 4 750 µs（−31.1%），fetch 旧 4 676 µs 对 4 728 µs（+1.1%，持平）。原生 `acc::Value` 编解码把 JSON/base64 移出正常路径（base64 只留作边界转换测试），同时保住了有符号零/正值。往返测试在 `TestStore::matrix()` 启用的每种引擎（ephemeral、fjall、redb）都通过。静态-only 模式（100 行）：3 156 → 3 189 B（+1.0%），put 2 070 → 919 µs（−55.6%），fetch 440 → 422 µs（−4.1%）。动态-only 模式（100 行，根 `Spec::Dynamic` + 根级词表 map）：9 707 → 9 467 B（−2.5%），put 4 966 → 3 110 µs（−37.4%），fetch 2 185 → 2 225 µs（+1.8%）。动态无符号/有符号宽度和旧动态 reader 一样展宽为 `U64`/`I64`；声明字段保留精确 `Bytes`；需要保留精确线上的 okm 专用值走透明 `Bytes`。
 
 ## 否决
 

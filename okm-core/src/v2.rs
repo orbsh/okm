@@ -47,6 +47,15 @@ fn acc_field(name: &str, ty: Spec, optional: bool) -> Field {
 /// cells, cold fields are variable-length byte cells, and one optional dynamic cell closes the
 /// struct. okm's `CollectionSchema` stays the semantic source (types, defaults, PLAN).
 pub fn schema_for(schema: &CollectionSchema) -> Result<AccSchema, String> {
+    // A table with no declared payload field is a dynamic-only table: its root value is a
+    // dynamic acc map whose keys are the okm field-name vocabulary directly (no wrapper
+    // struct, no presence bitmap).
+    if schema.hot_fields.is_empty() && schema.cold_fields.is_empty() {
+        return Ok(AccSchema {
+            root: Spec::Dynamic,
+            scope: VocabId(ACC_SCHEMA_SCOPE),
+        });
+    }
     let mut fields = Vec::with_capacity(schema.hot_fields.len() + schema.cold_fields.len() + 1);
     for f in &schema.hot_fields {
         fields.push(acc_field(&f.name, Spec::Bytes(Some(f.width)), false));
@@ -315,6 +324,14 @@ pub fn encode_document(
     doc: &Dict,
     vocab: &mut Vocab,
 ) -> Result<Vec<u8>, String> {
+    if matches!(acc_schema.root, Spec::Dynamic) {
+        let mut pairs = Vec::with_capacity(doc.len());
+        for (name, value) in doc.iter() {
+            pairs.push((name.clone(), variant_to_acc(value)?));
+        }
+        return encode_value_with_spec(&acc_schema.root, &AccValue::Map(pairs), Some(vocab))
+            .map_err(|e| e.to_string());
+    }
     let declared = declared_names(schema);
     let mut filled = doc.clone();
     crate::decode::fill_schema_defaults(schema, &mut filled);
@@ -348,11 +365,27 @@ pub fn decode_document(
     bytes: &[u8],
     vocab: &Vocab,
 ) -> Result<Dict, String> {
+    decode_document_with_scope(schema, acc_schema, bytes, Some(vocab))
+}
+
+fn decode_document_with_scope(
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    bytes: &[u8],
+    vocab: Option<&Vocab>,
+) -> Result<Dict, String> {
     let value =
-        decode_value_with_spec(&acc_schema.root, bytes, Some(vocab)).map_err(|e| e.to_string())?;
+        decode_value_with_spec(&acc_schema.root, bytes, vocab).map_err(|e| e.to_string())?;
     let AccValue::Map(row) = value else {
         return Err("okm v2: row is not an acc object".to_string());
     };
+    if matches!(acc_schema.root, Spec::Dynamic) {
+        let mut out = Dict::new();
+        for (name, value) in row {
+            out.insert(name, acc_to_variant(&value)?);
+        }
+        return Ok(out);
+    }
     let mut out = Dict::new();
     for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
         let Some((_, AccValue::Bytes(raw))) = row.iter().find(|(k, _)| k == &f.name) else {
@@ -554,6 +587,11 @@ impl<S: VirtualStorage> V2Collection<S> {
     fn encode_cached(&self, doc: &Dict) -> Result<Vec<u8>, String> {
         let mut names = BTreeSet::new();
         collect_dynamic_names(&self.schema, doc, &mut names);
+        if names.is_empty() {
+            // Static-only document: no name needs an id, so don't touch the dictionary faces.
+            let mut empty = Vocab::new(VocabId(ACC_SCHEMA_SCOPE + 1));
+            return encode_document(&self.schema, &self.acc_schema, doc, &mut empty);
+        }
         let mut slot = self.vocab_cache.borrow_mut();
         if slot.is_none() {
             *slot = Some(load_name_vocab(&self.store, &self.schema.ns_prefix)?);
@@ -609,6 +647,28 @@ impl<S: VirtualStorage> V2Collection<S> {
         let Some(value) = self.store.get(&entry).map_err(|e| e.to_string())? else {
             return Ok(None);
         };
+        let needs_vocab = match &self.acc_schema.root {
+            Spec::Dynamic => true,
+            Spec::Struct(fields) => {
+                let optional = fields.iter().filter(|f| f.optional).count();
+                if optional == 0 {
+                    false
+                } else {
+                    let bits = u64::from(*value.first().unwrap_or(&0));
+                    let bit = fields
+                        .iter()
+                        .filter(|f| f.optional)
+                        .position(|f| f.name == DYNAMIC_FIELD)
+                        .unwrap_or(0);
+                    (bits & (1u64 << bit)) != 0
+                }
+            }
+            _ => true,
+        };
+        if !needs_vocab {
+            return decode_document_with_scope(&self.schema, &self.acc_schema, &value, None)
+                .map(Some);
+        }
         let mut slot = self.vocab_cache.borrow_mut();
         if slot.is_none() {
             *slot = Some(load_name_vocab(&self.store, &self.schema.ns_prefix)?);
