@@ -1213,23 +1213,16 @@ impl<S: VirtualStorage> DynamicCollection<S> {
     /// - The dynamic segment is exactly the map's non-declared names, so
     ///   `replace(pkey, &empty_map)` is `purge(pkey)`.
     ///
-    /// Reads: the row unless the map carries a declared name and the table declares no
-    /// access methods and no reduces (ADR-0090: nothing consumes the old row there — the
-    /// primary put overwrites it and the segment arm clears the dynamic slot); the segment
-    /// only when a path index has entries to sweep, because the entry is written wholesale
-    /// from the map (an empty map deletes it).
+    /// Reads: the row always (its faces are swept, its reduces unfolded, and a map with no
+    /// declared name needs it to delete the row); the segment only when a path index has
+    /// entries to sweep, because the entry is written wholesale from the map (an empty map
+    /// deletes it).
     pub(crate) fn replace_map(&self, pkey: &[u8], object: &Dict) -> Result<(), String> {
         let (declared, dynamic) = self.split_names(object);
-        // A full replacement with no declared faces to sweep and no reduce group to unfold has
-        // no consumer of the old row: the primary put overwrites the payload, and the segment
-        // arm writes/deletes the dynamic slot on its own. A declared-empty replace still reads
-        // the row (it has to delete it), so the skip is gated on a non-empty declared map too.
-        let faceless = !declared.is_empty() && self.indexes.is_empty() && self.reduces.is_empty();
-        let old_row = if faceless {
-            None
-        } else {
-            self.stored_document(pkey)?
-        };
+        // The stored row is read uniformly: the stored document is the state a whole-document
+        // verb replaces, and the declared map is not the only caller of it (a declared-empty
+        // map deletes the row). No shape-specific skip (ADR-0092).
+        let old_row = self.stored_document(pkey)?;
         let old_dynamic = if self.has_path_index() {
             self.dynamic_map(pkey)?
         } else {
