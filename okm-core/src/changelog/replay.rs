@@ -51,6 +51,14 @@ use okm_value::{Dict, Variant};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// Which value encoding the source log rows use. The default is the legacy hot/cold payload
+/// (`Collection`/`DynamicCollection`); `MergedDocument` is the v2 acc document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceEncoding {
+    LegacyPayload,
+    MergedDocument,
+}
+
 /// What a replay needs from the thing it replays INTO (ADR-0056 §5).
 ///
 /// The trait keeps the mechanism from naming one concrete target: the log is core's,
@@ -76,6 +84,18 @@ pub trait ReplayTarget {
     fn fetch(&self, pkey: &[u8]) -> Result<Option<Dict>, String>;
     /// Every document key the target holds: the subtraction half of a reconciliation.
     fn document_keys(&self) -> Result<Vec<Vec<u8>>, String>;
+    /// Decode one primary row from a `MergedDocument` source log. Default refuses; a v2 target
+    /// implements it with its acc schema and the log's label frames.
+    fn decode_merged_row(
+        &self,
+        _schema: &crate::schema::CollectionSchema,
+        _header: &[u8],
+        _suffix: &[u8],
+        _payload: &[u8],
+        _labels: &HashMap<(u16, Vec<u8>), String>,
+    ) -> Result<Dict, String> {
+        Err("this replay target does not decode merged-document rows".to_string())
+    }
 }
 
 /// What one replay did.
@@ -100,6 +120,16 @@ pub struct ReplayReport {
 /// declaration changed shape are the caller's to translate before this point: a
 /// replay does not guess field renames.
 pub fn replay_table<T: ReplayTarget>(dir: &Path, target: &T) -> Result<ReplayReport, String> {
+    replay_table_with(dir, target, SourceEncoding::LegacyPayload)
+}
+
+/// Replay one table directory using an explicit source value encoding (v2 logs carry one
+/// merged acc document on the primary face).
+pub fn replay_table_with<T: ReplayTarget>(
+    dir: &Path,
+    target: &T,
+    encoding: SourceEncoding,
+) -> Result<ReplayReport, String> {
     if let Some(lake) = lake_ref(dir)? {
         return Err(format!(
             "{}: the baseline is lake table {:?} at version {}, covering segment {:08} — import \
@@ -112,7 +142,7 @@ pub fn replay_table<T: ReplayTarget>(dir: &Path, target: &T) -> Result<ReplayRep
         ));
     }
     let segments = ordered_segments(dir)?;
-    apply_segments(dir, target, segments)
+    apply_segments(dir, target, segments, encoding)
 }
 
 /// Replay the TAIL of a table whose baseline is in the lake (ADR-0071 §1): every delta
@@ -133,7 +163,7 @@ pub fn replay_after<T: ReplayTarget>(
         .into_iter()
         .filter(|path| ordinal_of(path).is_some_and(|ordinal| ordinal > after))
         .collect();
-    apply_segments(dir, target, segments)
+    apply_segments(dir, target, segments, SourceEncoding::LegacyPayload)
 }
 
 /// The reference this table's baseline is, if it is one.
@@ -160,6 +190,7 @@ fn apply_segments<T: ReplayTarget>(
     dir: &Path,
     target: &T,
     segments: Vec<PathBuf>,
+    encoding: SourceEncoding,
 ) -> Result<ReplayReport, String> {
     let header = super::window::header_of(dir).map_err(|e| e.to_string())?;
 
@@ -193,8 +224,13 @@ fn apply_segments<T: ReplayTarget>(
                 };
                 match (tag, slot) {
                     (OP_PUT, PRIMARY_SLOT) if suffix.len() == schema.key_len => {
-                        let row =
-                            row_of(&schema, &header, target.store(), suffix, &value, &labels)?;
+                        let row = match encoding {
+                            SourceEncoding::LegacyPayload => {
+                                row_of(&schema, &header, target.store(), suffix, &value, &labels)?
+                            }
+                            SourceEncoding::MergedDocument => target
+                                .decode_merged_row(&schema, &header, suffix, &value, &labels)?,
+                        };
                         target
                             .put(suffix, &row)
                             .map_err(|e| format!("{}: {e}", dir.display()))?;

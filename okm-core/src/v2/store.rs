@@ -47,6 +47,11 @@ pub fn init_store<S: VirtualStorage + ?Sized>(
         install_schema(&mut meta, schema)?
     };
     crate::model::meta::write(store, header, &meta).map_err(|e| e.to_string())?;
+    // Tell capture stores (changelog) what this table is, once the meta row exists. The plan
+    // is `'static` by construction, like every attached table's plan.
+    let plan: &'static crate::model::table_plan::TablePlan =
+        Box::leak(Box::new(crate::model::table_plan::TablePlan::compile(schema)));
+    store.note_table(plan);
     Ok(acc_schema)
 }
 
@@ -662,5 +667,32 @@ impl<S: VirtualStorage> crate::changelog::replay::ReplayTarget for V2Collection<
 
     fn document_keys(&self) -> Result<Vec<Vec<u8>>, String> {
         self.scan_keys()
+    }
+
+    fn decode_merged_row(
+        &self,
+        schema: &CollectionSchema,
+        _header: &[u8],
+        _suffix: &[u8],
+        payload: &[u8],
+        labels: &std::collections::HashMap<(u16, Vec<u8>), String>,
+    ) -> Result<Dict, String> {
+        use crate::model::layout::{FIELD_VOCAB_ID_SLOT, FIELD_VOCAB_WIDTH};
+        let mut pairs: Vec<(u16, String)> = labels
+            .iter()
+            .filter(|((slot, suffix), _)| {
+                *slot == FIELD_VOCAB_ID_SLOT && suffix.len() == FIELD_VOCAB_WIDTH
+            })
+            .filter_map(|((_, suffix), label)| {
+                let id = <[u8; 2]>::try_from(suffix.as_slice()).ok()?;
+                Some((u16::from_be_bytes(id), label.clone()))
+            })
+            .collect();
+        pairs.sort_by_key(|(id, _)| *id);
+        let names: Vec<&str> = pairs.iter().map(|(_, name)| name.as_str()).collect();
+        let vocab =
+            Vocab::from_names(VocabId(ACC_SCHEMA_SCOPE + 1), names).map_err(|e| e.to_string())?;
+        let acc_schema = schema_for(schema)?;
+        decode_document(schema, &acc_schema, payload, &vocab)
     }
 }

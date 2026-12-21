@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use okm_core::changelog::replay::replay_table;
+use okm_core::changelog::replay::{SourceEncoding, replay_table, replay_table_with};
 use okm_core::changelog::{ChangelogConfig, ChangelogStore, table_dir};
 use okm_core::model::access_method::AccessMethod;
 use okm_core::model::byte_reduce::{PresetKind, PresetLogic, ReduceSpec};
@@ -601,4 +601,26 @@ fn replay_target_writes_old_log_rows_through_the_merged_codec() {
     assert_eq!(got.get("score"), Some(&Value::U16(12)));
     assert_eq!(got.get("name"), Some(&Value::Str("replayed".into())));
     assert_eq!(target.scan_keys().expect("keys"), vec![pkey(5)]);
+}
+
+#[test]
+fn replay_target_writes_v2_log_into_v2_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source_store = ChangelogStore::new(TestStore::default(), ChangelogConfig::new(dir.path()));
+    let source = v2::V2Collection::new(source_store, schema()).expect("v2 source");
+    source.ensure_layout().expect("source layout");
+    source.put(&pkey(4), &doc(4)).expect("v2 put");
+    drop(source);
+
+    let header = schema().ns_prefix;
+    let table = table_dir(dir.path(), &header);
+    let target = v2::V2Collection::new(TestStore::default(), schema()).expect("v2 target");
+    target.ensure_layout().expect("target layout");
+    let report =
+        replay_table_with(&table, &target, SourceEncoding::MergedDocument).expect("replay v2 log");
+    assert_eq!(report.puts, 1);
+    assert_eq!(
+        target.fetch(&pkey(4)).expect("fetch").expect("present"),
+        doc(4)
+    );
 }
