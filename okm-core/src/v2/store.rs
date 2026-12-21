@@ -165,6 +165,32 @@ impl<S: VirtualStorage> V2Collection<S> {
         &self.indexes
     }
 
+    /// Declare one access method after construction (binding-time registration). Slots are
+    /// one-based and unique within the table; the declaration's own refusal is checked first.
+    pub fn declare_index(&mut self, index: AccessMethod) -> Result<(), String> {
+        if index.slot == 0 || self.indexes.iter().any(|i| i.slot == index.slot) {
+            return Err(format!(
+                "access method slot {} must be unique and non-zero",
+                index.slot
+            ));
+        }
+        index.validate(&self.schema)?;
+        self.indexes.push(index);
+        Ok(())
+    }
+
+    /// Declare one byte-reduce group after construction.
+    pub fn declare_reduce(&mut self, spec: ReduceSpec) -> Result<(), String> {
+        if spec.slot == 0 || self.reduces.iter().any(|r| r.spec.slot == spec.slot) {
+            return Err(format!(
+                "reduce slot {} must be unique and non-zero",
+                spec.slot
+            ));
+        }
+        self.reduces.push(BoundReduce::new(spec));
+        Ok(())
+    }
+
     pub fn reduces(&self) -> &[BoundReduce] {
         &self.reduces
     }
