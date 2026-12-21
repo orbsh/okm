@@ -18,9 +18,9 @@ The user ruled the direction: value uses acc, the metadata face stays untouched 
 
 ## What landed on branch `v2`
 
-- acc branch `v2` (`994d2c5`, wire `VERSION = 8`, ADR-0008): `Spec::Bytes(Option<usize>)` kind 11, ordered maps via `serde_json` `preserve_order`, `encode_with_spec`/`decode_with_spec`; tests `bytes_v2.rs` (5 pass).
-- okm branch `v2`: `okm-core/src/v2.rs` (schema projection from `CollectionSchema`, meta `acc_schema` install/load, flat document encode/decode, `put_document`/`get_document`), `okm-core/tests/v2_value_test.rs` (5 pass: merged round trip, cold default, no-dynamic row, meta face beside unchanged `schema`, one store entry), okm-core Cargo dependency on acc branch `v2`.
-- Not yet landed in this prototype: existing `Collection`/`DynamicCollection` storage paths not rewired; indexes/reduces/events/path indexes/graph faces/changelog/bindings still run the old value encoding; field-name dictionary adapter to acc `Vocab` is a static test vocab; no migration; no size/latency benchmark yet.
+- acc main (`v0.6.0`, `ec7836e`, wire `VERSION = 8`, ADR-0008): `Spec::Bytes(Option<usize>)` kind 11, ordered maps via `serde_json` `preserve_order`, `encode_with_spec`/`decode_with_spec`; tests `bytes_v2.rs` (5 pass). No acc experiment branch: transparent types are normal evolution.
+- okm branch `v2`: `okm-core/src/v2.rs` (schema projection from `CollectionSchema`, meta `acc_schema` install/load, flat document encode/decode, `init_store`/`put_store`/`get_store` over a real `VirtualStorage` + the existing field-name dictionary faces 0x02/0x03 as the acc map-key vocabulary), `okm-core/tests/v2_value_test.rs` (5 pass: merged round trip, cold default, no-dynamic row, meta face beside unchanged `schema`, one store entry + real dictionary intern). okm-core depends on acc main (`branch = "main"`).
+- Not yet landed in this prototype: existing `Collection`/`DynamicCollection` storage paths not rewired; indexes/reduces/events/path indexes/graph faces/changelog/bindings still run the old value encoding; low-level `encode_document`/`decode_document` still take an explicit `Vocab` (the store functions load it from the real dictionary); no migration; no size/latency benchmark yet.
 
 ## Rejected
 
@@ -32,6 +32,6 @@ The user ruled the direction: value uses acc, the metadata face stays untouched 
 ## Open
 
 - Wire `v2` into `Collection`/`DynamicCollection` behind a branch/layout-generation switch and measure bytes and hot-path latency against the old encoding.
-- Make the field-name dictionary adapter a real acc `Vocab` scope (u8/u16 escape ids → varint ids) instead of static test names.
+- Real dictionary adapter exists in `load_name_vocab` (fields faces 0x02/0x03 sorted by id → acc `Vocab` scope); finish wiring it through the existing high-level collection write path.
 - Define the index/include path (included field bytes now come from the acc value encoding), event/partial-write semantics for the merged document, and migration/replay for old stores.
 - Keep branch `v2` and `main` on a simultaneous odd/even tag cadence when releases start.

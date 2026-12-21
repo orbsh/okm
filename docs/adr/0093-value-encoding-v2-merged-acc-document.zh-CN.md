@@ -18,9 +18,9 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 
 ## `v2` 分支已落地
 
-- acc 分支 `v2`（`994d2c5`，wire `VERSION = 8`，ADR-0008）：`Spec::Bytes(Option<usize>)` kind 11、`serde_json` `preserve_order` 保序 map、`encode_with_spec`/`decode_with_spec`；测试 `bytes_v2.rs`（5 过）。
-- okm 分支 `v2`：`okm-core/src/v2.rs`（从 `CollectionSchema` 导出 schema、元数据 `acc_schema` 安装/加载、扁平文档编解码、`put_document`/`get_document`），`okm-core/tests/v2_value_test.rs`（5 过：合并往返、冷字段默认、无动态行、`schema` 不变的元数据面、单 store entry），okm-core Cargo 依赖 acc 分支 `v2`。
-- 原型未落地：现有 `Collection`/`DynamicCollection` 存储路径未接线；索引/reduce/事件/path 索引/图面/变更日志/绑定仍走旧值编码；字段名词典到 acc `Vocab` 的适配器目前是测试静态词表；没有迁移；没有字节/延迟基准。
+- acc 主线（`v0.6.0`，`ec7836e`，wire `VERSION = 8`，ADR-0008）：`Spec::Bytes(Option<usize>)` kind 11、`serde_json` `preserve_order` 保序 map、`encode_with_spec`/`decode_with_spec`；测试 `bytes_v2.rs`（5 过）。acc 不用实验分支：透明类型就是正常演进。
+- okm 分支 `v2`：`okm-core/src/v2.rs`（从 `CollectionSchema` 导出 schema、元数据 `acc_schema` 安装/加载、扁平文档编解码、基于真实 `VirtualStorage` 的 `init_store`/`put_store`/`get_store`，并把已有字段名词典面 0x02/0x03 加载成 acc map 键词表作用域），`okm-core/tests/v2_value_test.rs`（5 过：合并往返、冷字段默认、无动态行、`schema` 不变的元数据面、单 store entry + 真实词典 intern）。okm-core 依赖 acc 主线（`branch = "main"`）。
+- 原型未落地：现有 `Collection`/`DynamicCollection` 存储路径未接线；索引/reduce/事件/path 索引/图面/变更日志/绑定仍走旧值编码；低层 `encode_document`/`decode_document` 仍接收显式 `Vocab`（store 函数从真实词典加载）；没有迁移；没有字节/延迟基准。
 
 ## 否决
 
@@ -32,6 +32,6 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 ## 仍开放
 
 - 把 `v2` 接到 `Collection`/`DynamicCollection`（分支/layout generation 开关），对照旧编码量字节和热路径延迟。
-- 字段名词典到 acc `Vocab` 作用域的真实适配（u8/u16 转义 id → varint id），替换测试静态名字。
+- 真实词典适配已在 `load_name_vocab`（字段面 0x02/0x03 按 id 排序 → acc `Vocab` 作用域）；还需接到现有高层 collection 写路径。
 - 索引/include 路径（include 字段字节现在来自 acc 值编码）、合并文档的事件/部分写语义、旧库迁移/replay。
 - 开始发版时，分支 `v2` 与 `main` 按单双数同时打 tag。

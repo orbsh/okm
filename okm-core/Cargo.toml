@@ -7,7 +7,7 @@ edition = "2024"
 okm-derive = { path = "../okm-derive" }
 okm-wire = { path = "../okm-wire" }
 okm-value = { path = "../okm-value" }
-acc = { git = "https://github.com/orbsh/acc", branch = "v2" }
+acc = { git = "https://github.com/orbsh/acc", branch = "main" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"

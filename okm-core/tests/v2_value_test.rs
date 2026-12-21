@@ -164,18 +164,42 @@ fn merged_document_is_one_store_entry() {
         k
     };
     let doc = document();
+    let _ = &mut vocab;
     let store = TestStore::default();
-    let entry =
-        v2::put_document(&store, &schema, &acc_schema, &key_doc, &doc, &mut vocab).expect("put");
+    let initialized = v2::init_store(&store, &schema).expect("init meta");
+    assert_eq!(initialized.root, acc_schema.root);
+    let meta = okm_core::TableMeta::decode(
+        &store
+            .get(&okm_core::meta::meta_key(&schema.ns_prefix))
+            .expect("read meta")
+            .expect("meta row"),
+    );
+    assert!(meta.get("acc_schema").is_some());
+    assert_eq!(meta.get("schema"), Some(schema.encode().as_slice()));
+    assert!(meta.get("version").is_some());
+
+    let entry = v2::put_store(&store, &schema, &acc_schema, &key_doc, &doc).expect("put");
     // Key layout is `[ns][primary slot][okm key]`; no dynamic slot entry is written.
     let mut expected_prefix = schema.ns_prefix.clone();
     expected_prefix.push(0x00);
     assert!(entry.starts_with(&expected_prefix));
-    let back = v2::get_document(&store, &schema, &acc_schema, &key_doc, &vocab)
+    let back = v2::get_store(&store, &schema, &acc_schema, &key_doc)
         .expect("get")
         .expect("present");
     assert_eq!(back, doc);
     // The stored bytes are the acc value (not a schema batch).
     let stored = store.get(&entry).expect("read entry").expect("stored");
     assert_ne!(stored.first(), Some(&0x00));
+
+    // A new dynamic name is interned into the real field-name dictionary and reads back.
+    let mut second = document();
+    second.insert("brand_new_name".into(), Value::Str("fresh".into()));
+    v2::put_store(&store, &schema, &acc_schema, &key_doc, &second).expect("put second");
+    let back2 = v2::get_store(&store, &schema, &acc_schema, &key_doc)
+        .expect("get second")
+        .expect("present");
+    assert_eq!(
+        back2.get("brand_new_name"),
+        Some(&Value::Str("fresh".into()))
+    );
 }
