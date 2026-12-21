@@ -63,19 +63,19 @@ counting family   first byte >= 0x20            slot = 2 bytes   [ns][0x2n][nn]
 enumerate. Big-endian is why the high bits lead, and why the rule holds:
 0x00–0x1F can never equal a counting family's first byte (≥ 0x20).
 
-**Thirty-two fixed faces: packed from `0x00`, one reserve, mnemonics at the tail.** Core structure occupies `0x00`–`0x0F` (the three vocabularies, the graph's four faces, the cluster's six: the kind vocabulary's two directions, the row, both member faces and both derived indexes), the graph's handle registry `0x10`/`0x11`, the node-cluster faces `0x12`/`0x13`, `0x14`–`0x1D` is unassigned headroom in ONE contiguous block — the band's only reserve — and the tail carries the two mnemonics: Extension at `0x1E`, table meta at `0x1F`. The band is packed from zero, so nothing is ever renumbered to make room: the next face takes `0x14`, the bottom of the reserve. `0x1F` sits at the highest number on purpose — `slot <= 0x1F` is the one-byte/two-byte delimiter, so the meta lands exactly on the boundary and no face added later can squeeze it out — and the family space starts at `0x2nnn` for the mirror-image reason: a family `0x1` would encode as `0x10nn`–`0x1Fnn`, whose first byte is a fixed face.
+**Thirty-two fixed faces: packed from `0x00`, one reserve, mnemonics at the tail.** Core structure occupies `0x00`–`0x0E` (the three vocabularies, the graph's four faces, the cluster's six: the kind vocabulary's two directions, the row, both member faces and both derived indexes), the graph's handle registry `0x0F`/`0x10`, the node-cluster faces `0x11`/`0x12`, `0x14`–`0x1D` is unassigned headroom in ONE contiguous block — the band's only reserve — and the tail carries the two mnemonics: Extension at `0x1E`, table meta at `0x1F`. The band is packed from zero, so nothing is ever renumbered to make room: the next face takes `0x14`, the bottom of the reserve. `0x1F` sits at the highest number on purpose — `slot <= 0x1F` is the one-byte/two-byte delimiter, so the meta lands exactly on the boundary and no face added later can squeeze it out — and the family space starts at `0x2nnn` for the mirror-image reason: a family `0x1` would encode as `0x0Fnn`–`0x1Fnn`, whose first byte is a fixed face.
 
 The fixed-face table is not repeated here. Every face's number, key shape and value width — plus each vocabulary's id width and the handle width — is defined in `okm-core/src/model/layout.rs`, the one place in the engine where those numbers are written down; ADR-0030 records the rules that produced that table. This document covers the two mechanical decisions only: a fixed face is one byte and a counting family two, and why the band ends where it does at `0x00`–`0x1F` and starts at `0x2nnn`.
 
-An endpoint inside a graph key is a **handle**, eight bytes of the graph's own numbering — not a reference. Every traversal row is therefore fixed width: `[src_h 8][pred 2][dst_h 8]`, eighteen bytes per edge on every graph, whether a member table's key is four bytes or sixteen. The `(ns, pkey)` pair a handle stands for lives on the registry's two faces `0x10`/`0x11`, read back only where a caller asks for it (see [the graph's own handle space](#the-graphs-own-handle-space-two-faces)), so no traversal key carries a variable-width segment and no member table's declared width is consulted to parse one. An endpoint whose ns the graph does not declare is still `Error::ForeignEndpoint` at write time — the check moved to where the handle is issued, not away.
+An endpoint inside a graph key is a **handle**, eight bytes of the graph's own numbering — not a reference. Every traversal row is therefore fixed width: `[src_h 8][pred 2][dst_h 8]`, eighteen bytes per edge on every graph, whether a member table's key is four bytes or sixteen. The `(ns, pkey)` pair a handle stands for lives on the registry's two faces `0x0F`/`0x10`, read back only where a caller asks for it (see [the graph's own handle space](#the-graphs-own-handle-space-two-faces)), so no traversal key carries a variable-width segment and no member table's declared width is consulted to parse one. An endpoint whose ns the graph does not declare is still `Error::ForeignEndpoint` at write time — the check moved to where the handle is issued, not away.
 
-`0x0D` and `0x0F` carry the same eighteen-byte row after their own segment: `0x0D` leads with `(kind, cluster_id)` and puts the row second, `0x0F` leads with the row and puts the pair second, so one face is ordered by cluster and the other by edge. That is the whole reason the pair exists twice.
+`0x0C` and `0x0E` carry the same eighteen-byte row after their own segment: `0x0C` leads with `(kind, cluster_id)` and puts the row second, `0x0E` leads with the row and puts the pair second, so one face is ordered by cluster and the other by edge. That is the whole reason the pair exists twice.
 
 An edge has **no number** (ADR-0067). Its identity is the tuple
-`(src, predicate, dst)`, `0x06` IS the edge row — its value is the payload — and
-an edge writes **no** `0x00` row. `0x07`/`0x08`/`0x09` are the mirrored, empty
+`(src, predicate, dst)`, `0x05` IS the edge row — its value is the payload — and
+an edge writes **no** `0x00` row. `0x06`/`0x07`/`0x08` are the mirrored, empty
 faces derived from it, and the predicate (two bytes) sits in all four, which is
-why `0x08`'s bare `[pred]` prefix is the predicate index.
+why `0x07`'s bare `[pred]` prefix is the predicate index.
 
 **Counting families** (2 bytes, 12-bit counter, numbered from `0x2` upward in
 declaration order) — a family whose instances are enumerated by declaration
@@ -114,8 +114,8 @@ singleton" by LENGTH, and every id decoder enforces the width already, so the
 singleton decodes to nothing instead of to some id. A reduce face cannot host
 one: in no-group mode its entry key IS the bare prefix.
 The two collection-wide name domains are older than this scheme and keep their
-fixed faces (0x02/0x03 field names, 0x04/0x05 predicate tokens) — including
-their cursors, in the same shape: `[ns][0x02]` and `[ns][0x04]` each hold the
+fixed faces (0x01/0x02 field names, 0x03/0x04 predicate tokens) — including
+their cursors, in the same shape: `[ns][0x01]` and `[ns][0x03]` each hold the
 pair's next id. Enumerating readers drop them for free, because every one of
 them already filters by suffix width.
 
@@ -134,7 +134,7 @@ resolves to the wrong name.
 The width rule is a fact about the byte (`b < 0x20` reads one slot byte,
 anything else reads two), not a lookup in a maintained table — the same
 posture as the ns escape byte below. A family-prefix scan is therefore exact
-without consulting anything: `[ns][0x07]` cannot match a counting family, and
+without consulting anything: `[ns][0x06]` cannot match a counting family, and
 `[ns][0x2n][nn]` cannot match a fixed face. Iteration needs no bound of its
 own either: a prefix scan ends at the prefix's byte-order successor, so it
 cannot walk into a sibling face — the one-byte/two-byte seam included
@@ -193,10 +193,10 @@ level.
   Some values belong to a face rather than to an entry. They are written with a key shorter than the entries around them — at the extreme, the bare face prefix:
 
 ```text
-[ns][0x02]              → vocabulary allocation cursor (entries at [ns][0x02][id])
-[ns][0x04]              → predicate cursor (same shape)
-[ns][0x0C][kind][cluster_id] → cluster row (members live on 0x0D, children on 0x0E)
-[ns][0x10]              → graph handle cursor (entries at [ns][0x10][handle 8])
+[ns][0x01]              → vocabulary allocation cursor (entries at [ns][0x01][id])
+[ns][0x03]              → predicate cursor (same shape)
+[ns][0x0B][kind][cluster_id] → cluster row (members live on 0x0C, children on 0x0D)
+[ns][0x0F]              → graph handle cursor (entries at [ns][0x0F][handle 8])
 [ns][0x1F]              → table metadata (no children)
 ```
 
@@ -208,17 +208,17 @@ level.
 ## The graph's own handle space: two faces
 
 ```text
-0x10  handle → node   [ns][0x10][handle 8]           → [node_ns 2B][pkey]
-0x11  node → handle   [ns][0x11][node_ns 2B][pkey]   → [handle 8 BE]
+0x0F  handle → node   [ns][0x0F][handle 8]           → [node_ns 2B][pkey]
+0x10  node → handle   [ns][0x10][node_ns 2B][pkey]   → [handle 8 BE]
 ```
 
-Both are FIXED faces — one byte each, no counter, no discriminator byte anywhere in the key — and they are adjacent: the forward face's scan range ends exactly where the reverse face's begins, which is what makes "one row per direction, one registry" visible in the key space. They sit immediately after the core (`0x00`–`0x0F`) because the band is packed from `0x00`: the node-cluster faces (`0x12`/`0x13`) follow them, then the band's one reserve (`0x14`–`0x1D`), with the tail mnemonics Extension `0x1E` and meta `0x1F` above.
+Both are FIXED faces — one byte each, no counter, no discriminator byte anywhere in the key — and they are adjacent: the forward face's scan range ends exactly where the reverse face's begins, which is what makes "one row per direction, one registry" visible in the key space. They sit immediately after the core (`0x00`–`0x0E`) because the band is packed from `0x00`: the node-cluster faces (`0x11`/`0x12`) follow them, then the band's one reserve (`0x14`–`0x1D`), with the tail mnemonics Extension `0x1E` and meta `0x1F` above.
 
 The pair is two fixed faces rather than one counting family with a direction byte: a family number spent on two values, plus a discriminator in every key, buys nothing the fixed band cannot give directly. No family number, no discriminator, and the adjacency is real rather than numeric coincidence.
 
-`0x10` is authority — it holds the `(ns, pkey)` pair, which nothing else in the graph's key space carries. `0x11` is derived from it and rebuildable from it alone (`Handles::rebuild_reverse`), so a missing reverse row is a freshness problem, never a correctness one, and the repair needs no traversal key at all.
+`0x0F` is authority — it holds the `(ns, pkey)` pair, which nothing else in the graph's key space carries. `0x10` is derived from it and rebuildable from it alone (`Handles::rebuild_reverse`), so a missing reverse row is a freshness problem, never a correctness one, and the repair needs no traversal key at all.
 
-The allocation cursor is a face-level singleton on the FORWARD face: `[ns][0x10]` with no suffix, the same shape the vocabulary cursors use, and legal for the same reason — every real entry of that face is exactly eight bytes after the prefix, so a zero-length suffix is not expressible as data, and an eight-byte decoder rejects the cursor instead of reading a handle out of it. A registry whose cursor is absent falls back ONCE to "highest issued handle + 1", one scan of the forward face; the fallback cannot reissue a live handle, and it is unreachable once the cursor is written.
+The allocation cursor is a face-level singleton on the FORWARD face: `[ns][0x0F]` with no suffix, the same shape the vocabulary cursors use, and legal for the same reason — every real entry of that face is exactly eight bytes after the prefix, so a zero-length suffix is not expressible as data, and an eight-byte decoder rejects the cursor instead of reading a handle out of it. A registry whose cursor is absent falls back ONCE to "highest issued handle + 1", one scan of the forward face; the fallback cannot reissue a live handle, and it is unreachable once the cursor is written.
 
 Lifecycle: a handle is issued the first time a node appears as an ENDPOINT of an edge in this namespace, monotonically from `1` (`0` is the never-issued `Handle::NONE`), and it is never reused. A delete does not reclaim it: a handle that outlives its last edge is waste, and reclaiming one would mean reference counting, a resource this model does not otherwise have. Waste is bounded by the nodes that ever had an edge, and 2^64 makes it a space question rather than a correctness question. Issue order is not key order — a range over handles is a range over "when this node first appeared" — so no face may read a handle range as value order.
 
@@ -245,10 +245,10 @@ reduce entry  [ ns 2B ][ 0x5nnn ][ group seg ]   value = acc encoding
 ```
 
 For scans, the prefixes inside one ns segment enumerate everything derived
-for this document: fixed faces 0x00–0x03 (primary, dynamic segment, both
+for this document: fixed faces 0x00–0x02 (primary, both
 field-name vocabulary directions), then the counting families: 0x2/0x3 the
-vocabularies' two directions, 0x4 indexes, 0x5 reduces, 0x6 lead faces. A graph (edge collection) adds its own fixed faces: the predicate vocabulary 0x04/0x05 (its predicates), 0x06–0x09 (out/in edges and
-the two predicate-qualified faces, each carrying BOTH endpoints as handles — `0x06` is the
-edge row itself, and the predicate index is the bare-prefix scan of 0x08, not a face of its own), 0x0A–0x0F (the cluster-kind vocabulary, the cluster row, its edge members and two derived faces) and 0x10/0x11 (the handle registry — the only place a `(ns, pkey)` pair survives in the graph's key space). A document collection that carries kind
+vocabularies' two directions, 0x4 indexes, 0x5 reduces, 0x6 lead faces. A graph (edge collection) adds its own fixed faces: the predicate vocabulary 0x03/0x04 (its predicates), 0x05–0x08 (out/in edges and
+the two predicate-qualified faces, each carrying BOTH endpoints as handles — `0x05` is the
+edge row itself, and the predicate index is the bare-prefix scan of 0x07, not a face of its own), 0x09–0x0E (the cluster-kind vocabulary, the cluster row, its edge members and two derived faces) and 0x0F/0x10 (the handle registry — the only place a `(ns, pkey)` pair survives in the graph's key space). A document collection that carries kind
 tokens declares the same vocabulary pair — one rule, whichever collection
 needs it. Mechanism in [reduce mechanism](reduce-mechanism.md).

@@ -314,7 +314,7 @@ let entries = t.scan::<ByOrg>(&7u32.to_be_bytes())
     .parts::<(parts::Fields, parts::Key)>()
     .collect::<Result<Vec<_>>>()?;
 
-t.purge(&user)?; // removes the primary key + all declared index entries (+ the dynamic segment)
+t.purge(&user)?; // removes the primary key + all declared index entries (+ the dynamic half)
 // (multi-value indexes clear entry by entry — no dangling entries)
 ```
 
@@ -386,7 +386,7 @@ pub struct Profile {
 - **`user_id` above is two fields, not one stored twice.** The key's `user_id` is
 the address; the row's `user_id` is data that may legitimately differ — a denormalized copy for an index, or so a reader need not re-derive it from the key. Nothing dedupes, nothing errors, nothing compares them on a read.
 - **Names are classified by the declaration, not by the key.** In a whole-document
-write a name that is a declared payload field updates the row; anything else lands in the dynamic segment (ADR-0012). The key's own bytes never appear in the document map — that map is payload fields plus segment.
+write a name that is a declared payload field updates the row; anything else joins the dynamic half of the same merged document (ADR-0093). The key's own bytes never appear in the document map — that map is payload fields plus segment.
 
 The boundary with SQL is structural, and it sits here. A relational engine hides the key inside the row, so a value split off into overflow pages is an engine detail addressed by the row id with a chunk ordinal appended. okm has no row outside a key — the table IS a key space — so the same split is a DECLARED side table whose ns sits at the FRONT of the address while the key payload stays byte-identical. Hence: the side table is still scanned by the parent's key prefix, it commits on its own, and nothing can join the two halves back — composition is the application's two point reads (ADR-0036).
 
@@ -434,86 +434,43 @@ None of the five is SQL habit; each is a workaround for something the model does
 
 The far end of the same spectrum is aura's `MqData`, whose row type is empty (`pub struct MqData {}`): event, instance key and sequence are the key, depth and write head are reduces, and nothing needs saying twice.
 
-### Dynamic fields: the document API (ADR-0012)
+### Dynamic fields and the merged document (ADR-0093)
 
-One encoding serves declared rows and external data. Declared fields ride the hot/cold segments as usual; anything else lands in the **dynamic segment** (fixed face 0x01) as a block table over a value area — `toc_len u16 | blocks | values`, an entry being `[field-id][head]` (one byte: length, type, composite), nested blocks breadth-first (ADR-0057; the bytes and the size envelope are in [dynamic-segment.md](internals/dynamic-segment.md)) — with names allocated on first sight in the **field-name vocabulary** (fixed faces 0x02/0x03). Runtime surface on `Collection` — the split is about what a call may LOOK AT, and it is spelled in the type: `get_row` is the **struct door** (the row only — no vocabulary load, no segment access; the compiled-schema path), `get::<(parts::Row, parts::Value)>` names the halves it wants and pays for those, and a write is ONE verb whose payload picks the door — `put(&key, &R)` is the struct door, `put(&key, &map)` and `put(&key, (&map,))` are the whole-document door (ADR-0035 as amended).
+A row is one merged acc document under the primary key. Declared fields are schema-driven typed cells in that document; open fields use the field-name vocabulary (`0x01`/`0x02`) as the acc map-key scope and live in the same document. The old two-slot layout (slot `0x01` dynamic segment, separate hot/cold payload halves) is retired; there is no separate dynamic-segment entry and no `parts::Value` half-door.
 
-The classifier is the payload declaration — hot or cold — and nothing else. A name that coincides with a key field is not special: OKM is a key-value store, the key and the value are separate things, so such a name is simply a field in the value and lands in the dynamic segment. The identity still comes from the key: no map can move it, and a map naming `org_id` creates no row at `org_id`. Nothing needs checking here, and no confusion needs preventing — a caller that stores a field named like a key field gets exactly what it asked for.
+On `Collection`, read is one path: `fetch(&key) -> Result<Option<Dict>>` returns the merged document map (declared schema types, resolved references and vocabulary labels). `get_row` is a typed projection over the same decode path. Scan projections remain `Fields`, `Key`, `Row`, and `Include`.
 
-**What a declared field is for, and what the segment is for.** A declared payload field is a typed column: its type is fixed before the write, it sits at a fixed offset in the row, and what it buys is the operations that address it by name or by value — a typed read, a probe, a declared face, a reduce. A field none of those touch, wrapping a value whose shape varies per row (arbitrary JSON), gains nothing from the declaration: `Str` does not describe the content, cannot be queried, and only moves dynamic-segment data into slot 0. That data belongs in the dynamic segment, which is structured storage rather than a text bag: names are interned once per table in the field-name vocabulary (nested maps share it), ids are varints, unsigned and signed integers are minimal-width big-endian, `F64` is eight bytes, and a string carries its bytes plus a length. Two costs stay with it: the vocabulary is append-only — every distinct name ever seen accumulates for the table's life — and a document is a map, so a top-level scalar or array value has to ride under a name. JSON's interoperable number range is the double's (`|n| ≤ 2^53 − 1`), which `Variant` covers and exceeds (`u64`/`i64`/`f64`); integers outside 64 bits are refused with a typed error — a bigint representation is a separate extension.
-
-Writing is one verb, and the payload type chooses the path. The three face lifecycles never followed from a verb name anyway — they follow from what the payload IS:
+Writing is one verb, and the payload picks the branch:
 
 | payload | path |
 |---|---|
-| `&R` | the row and its faces. The fresh-row fast path: it does NOT clean the previous values' faces (that is `purge` / `save_with_prev_into`'s job) |
-| `&Variant::Map(map)` (or `&Dict` on the dynamic side) | partial document: a declared name is a row read-modify-write (superseded face swept, ledger compensated), every other name overwrites itself in the segment, names the map omits keep their stored values |
-| `(&Variant::Map(map),)` (or `(&Dict,)`) | whole document: the map IS the document — an omitted declared field takes its default, an omitted dynamic name is removed |
-| `purge` | both slots, one commit — the ONE removal verb |
+| `&R` | the declared row and its faces; fresh-row fast path, previous values' faces are not swept |
+| `&Dict` / `&Variant::Map(map)` | partial document: a declared name is one row RMW (superseded face swept, ledger compensated); names the map omits keep stored values |
+| `(&Dict,)` / `(&Variant::Map(map),)` | whole document: an omitted declared field takes its default |
+| `purge` | removes the row and its faces in one commit |
 
 A scalar or array payload is refused (`Error::NotADocument`): a scalar is a field VALUE, not a document. The payload is caller data, so a refused write writes nothing.
 
-Reading is parts, and the composition is the caller's. There is deliberately no assembly function: a row converts with `Document::to_value` (its name map as one `Variant::Map`) and two values compose with `Variant::merge` / `merged` — objects merge name by name, nested objects recursively, and anything else replaces the left side (an array is a value, not a list of names).
-
 ```rust
-// A point read names its parts, in the caller's order, and only those are
-// decoded: Row is slot 0, Value is slot 1 as Variant::Map.
-let (row, dyn_) = t.get::<(parts::Row, parts::Value)>(&key)?;  // (Option<R>, Option<Variant>)
-t.get_row(&key)?;                              // sugar for get::<(parts::Row,)> — Option<R>
-t.get::<(parts::Value,)>(&key)?;               // slot 1 alone; the row is never decoded
+let doc: Option<Dict> = t.fetch(&key)?;        // merged document map
+let row: Option<R> = t.get_row(&key)?;         // typed projection, same read path
 
-// The document: the row as one value, the segment laid over it. `None` only
-// when BOTH slots are empty — a dynamic-only document still answers.
-let doc = match (row, dyn_) {
-    (None, None) => None,
-    (row, dyn_) => Some(
-        row.map(|r| r.to_value())   // Option<Variant::Map>
-            .unwrap_or_default()    // an absent half contributes no names
-            .merged(dyn_.unwrap_or_default()),
-    ),
-};
-
-// Partial write: declared names are a row RMW (typed path, previous faces
-// cleaned), unknown names overwrite just those names in the dynamic segment.
-t.put(&key, &patch)?;                          // Dict / Variant::Map
-
-// Whole-document replacement: the map IS the document — absent declared
-// fields take defaults, unnamed dynamic names are removed. The one-element
-// tuple IS the whole-document arm.
-t.put(&key, (&doc.unwrap_or_default(),))?;
-
-// Both slots, one commit — the ONE removal verb (a row cannot outlive its
-// segment, so there is no row-only delete to get wrong).
-t.purge(&key)?;                               // -> bool (something was there)
+t.put(&key, &patch)?;                          // partial document
+t.put(&key, (&whole,))?;                       // whole document
+t.purge(&key)?;                                // row + faces, one commit
 ```
 
-- `Variant` is the tagged union of the value kinds a document can hold: `U8`/`U16`/
-`U32`/`U64`/`I64`/`F64`/`Str`/`Bytes`/`Bool`/`Null`/`Array`/`Map` — `Map` is the
-name-keyed object (a document is one), and nested `Map`s recurse as native frames
-(type tag 7) sharing the table's vocabulary; no CBOR.
-- The object is `okm_value::Dict`, a type and not an alias: an insertion-ordered
-name → value map whose surface is an explicit method list (`get`, `insert`, `len`,
-`iter`, …) written on the type and forwarded to the backing map. There is no
-`Deref`, so the container's name appears nowhere in the API, coercion cannot hand
-a `&Dict` to a `fn f(&<container>)`, and no backing method the contract does not
-list is reachable; swapping the container rewrites that one impl block and nothing
-else. The contract is therefore the type's: iteration is
-INSERTION order (an overwrite keeps a name's place), equality ignores order, and a
-site needing a canonical order sorts explicitly. `Array` stays a plain `Vec` because
-a vector has one canonical implementation; an ordered map's implementation — and the
-ordering it implies — is a design choice the model must own.
-- The value form crosses a boundary as itself, not as a hand-written
-`match` per direction: `Serialize`/`Deserialize` for `Variant` ride the same `schema-serde` feature. `Deserialize` goes through `deserialize_any`, so the format must be self-describing (JSON, CBOR — not bincode); in JSON two collapses are unavoidable and documented — `Bytes` renders as a number array (CBOR keeps a byte string), and a non-negative `Int` reads back as `UInt`. The storage encoding is untouched: the block table's entries plus vocabulary ids remain the representation at rest (ADR-0057).
-- `Bytes` is the **opaque member** of the vocabulary: the store
-interprets nothing — tag and total length only; content and its meaning belong to the application. Opaque means the CONTENT: the frame's `[len]` prefix is payload delimiting (the encoding layer's job — how multi-field payloads are sliced), not interpretation; `String` carries the same header. It is the standard escape hatch for extension types: a new encoding starts life as Bytes, and promoting it to a first-class type later is an additive change. The field name carries the semantics the tag deliberately does not (`embed_v1`, `attrs_cbor`).
-- Unknown names are **normal input** here (external data, MQ payloads);
-the typed decoder's unknown-field rejection applies only to the declared path.
-- Declared fields are indexable through their own declared faces (the `0x4nnn` index family). A dynamic
-field is indexable through a path index over its declared path (ADR-0029: one entry per resolved value, the value types with a storage-form encoding — U8/U16/U32/U64/FixedBytes/Str), landed on the schema-driven (`DynamicCollection`) write path; a typed collection's own dynamic segment has no such maintenance wired yet. What dynamic names can never be is KEY material: a name is runtime data, so a dynamic path is addressed by its declaration, never by the key.
-- The schema export (`CollectionSchema`, serde behind `schema-serde`) drives
-the dynamic codec for embedded-language readers — Python (PyO3) and Steel bindings live in `bindings/`, byte-identical with the Rust derive (cross tests lock this). Version-default migration works on the dynamic read path too: literal `#[ok_default]` travels with the schema.
+The typed map path accepts declared names and refuses unknown names; a table without a declaration uses `DynamicCollection` / `Variant` over the same merged codec (`v2::V2Collection`). `Variant` stays the tagged union (`U8`/`U16`/`U32`/`U64`/`I64`/`F64`/`Str`/`Bytes`/`Bool`/`Null`/`Array`/`Map`), and `Map` is `okm_value::Dict`, an insertion-ordered name → value map.
 
-### Path indexes over the dynamic segment (ADR-0029)
+- Typed struct safety is a projection, not a second storage path: declared fields are decoded with their schema types; a `Variant` map can carry those same typed values but does not recover the Rust struct type without `try_from_map`.
+- Unknown names in a schema-less table are normal input through `DynamicCollection` / `V2Collection`; in a typed `Collection` they are refused.
+- `Bytes` remains opaque content; `String` is UTF-8 text. `Serialize`/`Deserialize` on `Variant` ride `schema-serde`, with self-describing formats.
+- Declared fields are indexable through `0x4nnn` faces; dynamic fields are indexable through path indexes (ADR-0029) on the schema-driven `DynamicCollection` path.
+- Schema export (`CollectionSchema`, `schema-serde`) drives embedded-language readers in `bindings/okm-py` and `bindings/okm-steel` through the same merged codec.
+
+### Path indexes over dynamic documents (ADR-0029)
+
+### Path indexes over dynamic documents (ADR-0029)
 
 An access method can name a PATH into the schema-free zone instead of a declared field:
 
@@ -544,7 +501,7 @@ ADR-0020's range scan covering ranges over the value. The canonical path encodin
 
 ### Embedded documents (`Ref<D, K>` and `Refs<D, K>`)
 
-A child document embedded **by key reference**: the parent's field carries only the child's key on the wire (fixed width, hot segment); the child is a complete document at its own ns/key with its own indexes. In memory the field is `key` + `Option<value>`:
+A child document embedded **by key reference**: the parent's field carries only the child's key on the wire (a fixed-width cell in the merged document); the child is a complete document at its own ns/key with its own indexes. In memory the field is `key` + `Option<value>`:
 
 ```rust
 #[derive(KeyEncode)]
@@ -577,7 +534,7 @@ the stored key and backfilled. A missing child (deleted independently under refe
 OLD document pointed at but the new one doesn't are deleted. No cascade: a shared child survives; an owned-cascade option (`#[ok_embed(own)]`) is a possible future extension.
 - No attribute is required: the derive recognizes `Ref<D, K>` / `List<D, K>`
 from the field type, the same discipline as `Reverse<T>` / `Quant<P>`.
-- **Lists**: `Refs<D, K>` embeds many children — wire is a cold TLV frame
+- **Lists**: `Refs<D, K>` embeds many children — wire is a variable-length cell in the merged document
 `[count][key × n]`; memory is `keys` + index-aligned `values: Vec<Option<D>>` (dangling refs stay visible). Child keys must carry their own list identity (`owner_id + seq`) — OKM never appends positional numbers to keys. Stale release covers shortening: keys the old list held and the new one doesn't are deleted. `Refs` is the declarative carrier of the one-to-many relation above: children stay normalized in their own ns, the parent field holds the foreign-key set.
 - **The identity line**: elements WITH identity (own indexes, sharing,
 independent updates) belong in `Ref`/`Refs`; pure-value elements (`Vec<String>` fields, dynamic `Array` frames) do not — a scalar has no key, and a key reference to it is a category error.
@@ -588,7 +545,7 @@ Embedded is one of three ways fields relate across documents — `includes` copi
 
 ### Layout generations: the segment says which bytes these are
 
-A payload has no header. The bytes are the two segments back to back — `[hot segment][cold TLV]` — and the boundary between them is a compile-time fact of the declaration (`HOT_WIDTH`), so a row repeats nothing its reader already knows, and an empty document is zero bytes.
+A row value is one merged acc document and has no okm-side payload header. The acc schema carries the declared field shapes; an empty document is zero bytes.
 
 The generation lives one level out, in the **segment** header (`layout_version`), and `#[ok_layout(version = N)]` (default 1) is the declaration's half of that number: an identity, never a compatibility promise (ADR-0042). Nothing is compared per row, because nothing may read a row without the log it came from — the bytes never have to vouch for themselves:
 
@@ -662,9 +619,9 @@ High-volume append-only logs want the widest fields to pay for themselves. This 
 | `event` | `Vocab<u16>` | an open-ended label set (`http.request`, `db.timeout`, …) a dynamic writer can extend without a rebuild; `u16` because 256 event types run out fast |
 | `module`, `path` | `Vocab<u16>` | same reasoning when the row carries a source module or an access path; omit the field entirely when it does not |
 | `note` | `String` | free text, never a vocabulary — those values are not enumerable |
-| everything else | the dynamic segment | shape varies per event type; the declared fields are the ones every query filters or groups on |
+| everything else | the dynamic half | shape varies per event type; the declared fields are the ones every query filters or groups on |
 
-The rules behind it: put a field in the payload when you filter, sort or group on it AND its type is stable; make it categorical when the value is a label from a set that keeps growing; leave it dynamic when the shape varies per record. The vocabulary must be shared by the table, so it cannot live in the dynamic segment (those values are per row).
+The rules behind it: put a field in the payload when you filter, sort or group on it AND its type is stable; make it categorical when the value is a label from a set that keeps growing; leave it dynamic when the shape varies per record. The vocabulary must be shared by the table, so it cannot live in the per-row dynamic half.
 
 #### Case: a protocol enum is a code, not a vocabulary — k10r's `role`
 
@@ -718,7 +675,7 @@ mudra's lifecycle fields `opened_at`/`closed_at`/`deleted_at` all use it, and re
 - Flags → `u8` 0/1, not `bool` (no payload `Option` in the wire;
 2..=255 stays free for future states).
 
-The cost is semantic overload: `""` cannot distinguish "explicitly cleared" from "never set". When a field genuinely needs that third state, the answer is **not** a nullable wrapper but an explicit enum (`Unset | Cleared | Set(v)`) — one extra tag byte, and the reader stops guessing. `Variant::Null` is already this shape on the dynamic segment: Null is a variant of the open vocabulary, not an `Option` wrapper.
+The cost is semantic overload: `""` cannot distinguish "explicitly cleared" from "never set". When a field genuinely needs that third state, the answer is **not** a nullable wrapper but an explicit enum (`Unset | Cleared | Set(v)`) — one extra tag byte, and the reader stops guessing. `Variant::Null` is already this shape in the dynamic half: Null is a variant of the open vocabulary, not an `Option` wrapper.
 
 Rule of thumb: if the field's empty state coincides with the type's identity element, use the sentinel; if "cleared" and "never set" must differ, declare a state enum — do not encode state in sentinels.
 
@@ -939,7 +896,7 @@ g.by_attr_face(<BySince as KvIndex>::SLOT, &2020u16.to_be_bytes());
 ```
 
 - **An endpoint reference** is `[ns 2B][pkey]` — the ns marks the collection and the pkey is that collection's own key encoding, with **no length in front**. The width is a fact of the declaration: `#[ok_nodes(User, Org)]` is a closed set of member tables, `KeyEncode` fixes each one's key width, so the graph parses `[src][pred][dst]` by width alone, sorts by value and spends nothing per hop. The same node is the same bytes (a traversal face hits an exact prefix), and a table that wants to be a member must have a fixed-width key — a variable-width identity is refused at declaration. The declaration is also the check: an endpoint whose ns is not a member is `Error::ForeignEndpoint` at write time, and a pkey of the wrong width is `Error::Corrupt`. The derive generates the `XxxNode` enum and the `NodeKinds` impl from that list, each ns read off the table's own `#[ok_ns]`.
-- **Faces**: `0x06` IS the edge — `[ns][0x06][src][pred][dst] -> payload` — and one `incorporate` writes it plus the three derived, empty faces (0x07 in-edges, 0x08/0x09 predicate-qualified) plus one entry per **declared** `#[ok_index]` (counting family 0x4nnn), in one batch. No `0x00` row is written: with no edge number there is nothing for a primary row to hold that the tuple does not. Every face carries **both** endpoints and the predicate (`[src][pred][dst]`, predicate first on 0x08/0x09), so "is this fact already here" is one seek on the tuple and a hop knows its predicate; **there is no separate predicate index** — 0x08's bare `[pred]` prefix is it. A retract reads the 0x06 row to re-derive its declared-face entries and deletes exactly those (no prefix sweep); the all-dynamic form writes open attributes into the dynamic segment (fixed face 0x01, keyed by the same tuple). Predicate names go through the **graph's own predicate vocabulary** (fixed faces 0x04/0x05, first sight gets the number) — separate from the payload's field-name vocabulary (0x02/0x03) and from any node field's vocabulary, so "list this graph's predicates" is one 0x04 prefix scan and never inferred by walking the index faces.
+- **Faces**: `0x05` IS the edge — `[ns][0x05][src][pred][dst] -> payload` — and one `incorporate` writes it plus the three derived, empty faces (0x06 in-edges, 0x07/0x08 predicate-qualified) plus one entry per **declared** `#[ok_index]` (counting family 0x4nnn), in one batch. No `0x00` row is written: with no edge number there is nothing for a primary row to hold that the tuple does not. Every face carries **both** endpoints and the predicate (`[src][pred][dst]`, predicate first on 0x07/0x08), so "is this fact already here" is one seek on the tuple and a hop knows its predicate; **there is no separate predicate index** — 0x07's bare `[pred]` prefix is it. A retract reads the 0x05 row to re-derive its declared-face entries and deletes exactly those (no prefix sweep); open attributes live in the edge document's dynamic half. Predicate names go through the **graph's own predicate vocabulary** (fixed faces 0x03/0x04, first sight gets the number) — separate from the payload's field-name vocabulary (0x01/0x02) and from any node field's vocabulary, so "list this graph's predicates" is one 0x03 prefix scan and never inferred by walking the index faces.
 - **The handle declares nothing.** `Graph<S, E>` binds one engine instance and its per-instance state (the predicate vocabulary cache); the ns comes from the declaration and the member set from `E::Nodes` — the same shape as `Collection<S, K, R>`, which also takes only the engine.
 - **Parallel edges** are separate edges when their predicates differ: two facts between the same pair with different predicates are two tuples, hence two rows. The same tuple asserted twice is the SAME edge — writing it again re-asserts the row, and `on_edge_conflict` decides the payload, so an update and a create are one verb. A repeated assertion of one relation is therefore multiplicity in the payload (a `Variant` holds an array, replaced atomically), not a second row — k10r's functional arbitration and its counter write-back both go this way (ADR-0010's owed item).
 - **Filtering**: walk the most selective face first and converge the ids in memory — no composite face is declared by default (`(*)-[predicate]->(:node kind)` = an 0x08 scan intersected with the node-kind face's pkey set).
@@ -951,7 +908,7 @@ The dividing line: `Refs` = one-to-many; a relation table = many-to-many, fixed 
 A traversal is a lazy ordered stream, not a materialized neighbour list. `graph.out(node)` and `graph.inn(node)` answer the SAME type — an `EdgeStream` over face 0x06 or 0x07, with the direction as a field — and each `next()` reads one entry and yields one `EdgeStep { far, head }`, where `head` is the tuple `HopHead { src, dst, predicate }` and `.key()` assembles the `EdgeKey`. The two directions composing as one type is the point: `chain`, `zip` and `flat_map` work across them without the consumer matching on a shape.
 
 - **The far endpoint comes from the entry, not from a row.** Every traversal entry carries both endpoints (`[src][pred][dst]`), so a hop's destination is already in the key. A walk fetches no primary rows at all; the eager `out_nodes` shape (scan the face, then read each edge) is one read per hop that this does not pay.
-- **What the step can state is what the entry states.** Both endpoints and the predicate, on every face: the predicate's `u16` vocabulary id sits in the key of 0x06–0x09 alike, and `predicate_vocab_name` resolves it to the name. A hop therefore never reads a row and never guesses a predicate.
+- **What the step can state is what the entry states.** Both endpoints and the predicate, on every face: the predicate's `u16` vocabulary id sits in the key of 0x05–0x08 alike, and `predicate_vocab_name` resolves it to the name. A hop therefore never reads a row and never guesses a predicate.
 - **Predicate filtering is pushed down, not filtered after.** `.by("employs")` reopens the SAME stream type on the predicate-qualified face — one scan of that predicate's entries for the node, instead of the node's whole face with discards. On a hub whose out-degree is mostly one predicate, that is the difference between reading the edges you asked for and reading every edge and throwing most of them away. A predicate nobody ever interned answers an empty stream without opening a scan: no edge can carry it.
 - **Short-circuiting is free**, because nothing is collected: `find`, `take`, `take_while` and `try_fold` read only the entries up to the answer, and dropping the stream stops the scan where it stands. (The cursor keeps the item on top — a position has to exist before it can be read — so a stream may read at most one entry ahead of what it handed out.)
 - **Both directions are `Seekable` over their entry key**, so the repositioning operators in `okm-query` work on them unchanged: `intersect_seek`, `difference` and `union` over two walks are ordinary one-pass alignments, and a seek forward skips a range instead of stepping through it.
@@ -1045,7 +1002,7 @@ graph.incorporate(fragment)?;                       // edges + clusters + hooks,
 graph.retract(fragment)?;                           // delete_node / delete_edge / delete(cluster)
 ```
 
-The two delete rules are the static form's, unchanged in shape: deleting a **node** takes every edge incident to it — the traversal row, the other three traversal faces, the dynamic segment and those edges' membership rows — plus its own node memberships, found through the node → cluster face in one scan; deleting an **edge** (`.delete_edge(head)`, the head being the identity) leaves both endpoints alone, even when they are then connected to nothing, and leaves every node cluster alone, because an entity does not leave a group when an assertion about it goes away. Neither takes a cluster row: losing members is not losing a scope, so the cluster stays with its counts lowered (zero included). Membership is idempotent in the same way (`(kind, cluster, edge)` twice is one row, `(kind, cluster, handle)` twice is one row), and a re-asserted edge updates only its frames: the declaration carries a `Dict`, the reduce folds over it — on a live id it folds over the STORED map, which is what makes an update `incorporate` with a reduce instead of a verb.
+The two delete rules are the static form's, unchanged in shape: deleting a **node** takes every edge incident to it — the traversal row, the other three traversal faces, the edge document's dynamic half and those edges' membership rows — plus its own node memberships, found through the node → cluster face in one scan; deleting an **edge** (`.delete_edge(head)`, the head being the identity) leaves both endpoints alone, even when they are then connected to nothing, and leaves every node cluster alone, because an entity does not leave a group when an assertion about it goes away. Neither takes a cluster row: losing members is not losing a scope, so the cluster stays with its counts lowered (zero included). Membership is idempotent in the same way (`(kind, cluster, edge)` twice is one row, `(kind, cluster, handle)` twice is one row), and a re-asserted edge updates only its frames: the declaration carries a `Dict`, the reduce folds over it — on a live id it folds over the STORED map, which is what makes an update `incorporate` with a reduce instead of a verb.
 
 The reads are the same shapes, so a schema-as-data store answers the same questions: `edge_member_of(kind, cluster, &key)` is the edge mirror's exact key (one point read, and therefore a `.filter` on a hop), `node_member_of(kind, cluster, node)` is the node member face's exact key (one point read, and the answer for an entity that has no edge at all), `edge_members(kind, cluster)` is one scan of the edge member face and `node_members(kind, cluster)` one scan of the node member face, `children(kind, parent)` one scan of the child index, `lookup(kind, id)` one point read of the row, and `rebuild_derived(chunk)` rebuilds the child index from the cluster rows and each mirror from its own member face alone.
 
@@ -1150,13 +1107,13 @@ struct Facts { /* scope, since, confidence, weight, three counters, two clocks, 
 
 **A relation is the edge's predicate, so adding one is adding a name.** Ingestion hands over the relation's name (`PREFERS`, `RUNS`, `BLOCKED_BY`) and the graph interns it into a predicate id — no field, no enum, no declaration, no migration. One edge collection thus holds every relation this memory can express, and "which relations did this corpus use" is one scan of the graph's predicate vocabulary, not a walk over the edges. The twin on the node side is `kind`: the same label, the same interning, but it is a `Vocab` field in the node's payload — kind types the **node**, a predicate types the **assertion**.
 
-**Attributes are the reason the edge exists.** A fact carries its own assertional context: `since` (the caller's clock), `confidence`, and the three counters and two access clocks the weighting system folds into `weight`; the relation's open props (cause, condition, strength, a per-assertion `functional` marker) land in the edge's dynamic segment. A relation table has no per-assertion payload, and none of this would have a place to sit.
+**Attributes are the reason the edge exists.** A fact carries its own assertional context: `since` (the caller's clock), `confidence`, and the three counters and two access clocks the weighting system folds into `weight`; the relation's open props (cause, condition, strength, a per-assertion `functional` marker) land in the edge document's dynamic half. A relation table has no per-assertion payload, and none of this would have a place to sit.
 
 **Recent access lives in a fixed-length ring, not in a counter.** A count answers "how many times" and two clocks answer "how recently", and neither answers "what shape does this distribution have" — while the decay bill is decided by exactly that distribution. So the row gains `recent: Vector<u32>` at its tail: 8 slots, second offsets from 2026-01-01, ascending, `0` meaning unused, shifted one position right on write, and an older row missing this frame is filled to 8 slots by the declared default. Why not `Offset`, not `Bytes`, not a cursor and not a wrapper is the case under "Homogeneous lists".
 
 **Parallel edges are facts.** Two assertions between the same pair are two truths — different sources, different clocks, different confidence. When they name different relations they are two edges, because the predicate is in the key. When they name the same relation they are ONE edge: multiplicity lives in the payload (`Variant` holds an array, replaced and appended to atomically), and a single-source-per-value relation is declared by **each assertion itself** (the `functional` prop), because dropping a fact is a net loss while an extra edge can be reclaimed. The arbitration is the conflict hook: incumbent and challenger judge each other (`since >`, or `confidence >=`), and the winner's payload lands on the **same** tuple in one batch — at commit the edge was never absent, and no identity was minted or lost. Counter write-back goes the same way.
 
-**Which side of the fact an attribute lands on is decided by what it describes.** Props describing the **relation** land on the edge; props describing the **entity** land in the node row's dynamic segment and merge — a prop of the same name takes the newer value, the rest survive. An attribute shared by several facts about one entity therefore has exactly one home.
+**Which side of the fact an attribute lands on is decided by what it describes.** Props describing the **relation** land on the edge; props describing the **entity** land in the node row's dynamic half and merge — a prop of the same name takes the newer value, the rest survive. An attribute shared by several facts about one entity therefore has exactly one home.
 
 **A tenant is not the graph's boundary.** `scope` (one user's corpus) leads the node key — `[scope 8B][node_id 8B]` — while the edge key carries no scope at all, because the edge collection builds its own keys. Scope rides on the **endpoint**: an entity's primary key carries it, and a traversal that starts at a scoped node stays inside that scope. The edge row keeps a redundant `scope` field for one reason only: a sort face can only be probed by what it encodes. The user node is the one endpoint **without** a scope (a channel belongs to one scope, so a member row is store-global), and it is the edge row's own copy that keeps such a fact inside the scope it was written in. One semantic domain = one graph; a partition **inside** a domain is a key prefix plus endpoints, never a second graph — splitting ns per tenant would copy the declarations, the predicate vocabulary and the code paths once per user.
 
@@ -1302,7 +1259,7 @@ Do not split: every access reads the row anyway **and** nothing in it is written
 ### The three shapes it is not
 
 - **An off-row annotation inside the row codec** (`#[ok_offrow]`, ADR-0036): the value stays under the same row's key, only on another face, with a per-document tag enum as a field-level selector. The cost is a fifth storage position threaded through `FieldDesc`, `FieldSchema`, `split_names`, the four whole-document verbs and every walk of the derive, and it **forbids** indexing or reduce grouping on that column — all to save at most one round trip on a whole-document read.
-- **Stuffing it into the dynamic segment (slot 1)**: slot 1 is rewritten whole, exactly like the row, so it isolates nothing; and it is the schema-free zone, not where a declared, typed column belongs.
+- **Stuffing it into the dynamic half**: the merged document is rewritten whole, so it isolates nothing; and the dynamic half is the schema-free zone, not where a declared, typed column belongs.
 - **A `Ref<D, K>` on the parent row**: that type says "the child document belongs to the parent" — identity, lifecycle and automatic dereference bound together — while what is wanted here is "two parts of one identity, each with its own writer". Four costs: `get` dereferences automatically, so every read of the parent also reads the large column (the read amplification comes back); `Ref::own` makes a parent write also write the child (the write coupling comes back); `purge` removes only the primary entry, the faces and the reduce ledger and never touches the child, so deleting the parent leaves the side row as an orphan; and the release on overwrite does not distinguish `own` from `ref_key`, so it deletes a child that other parents still reference.
 
 ### Indexes and derivatives
@@ -1402,7 +1359,7 @@ okm_subscribe::SINK_ROWEVENT.register(move |ev: okm_subscribe::RowEvent| {
 
 What the consumer receives: `op` (Put/Delete), the row's `epoch` (the emitting collection's monotonic write counter — an exact same-table ordering boundary), the key, and the full row snapshot. `register` returns nothing, and delivery is best-effort: a full queue drops, a missing sink drops, and the write path never notices. That is the contract — a consumer that cannot tolerate a dropped event belongs inside the write (reduce), not here.
 
-Which writes announce: `put`, `upsert_with`, `merge` and `replace` announce the row they leave (`Put`), and `purge` — or a `replace` whose map names no declared field — announces the row it takes (`Delete`). Silent by construction: a `merge` / `replace` that only touches the dynamic segment (there is no row for the event to carry), and every batch writer (`save_with_prev_into` / `commit_batch`) — a batch owns its own events (ADR-0031 §5), and its durable face is the change log (ADR-0047).
+Which writes announce: `put`, `upsert_with`, `merge` and `replace` announce the row they leave (`Put`), and `purge` — or a `replace` whose map names no declared field — announces the row it takes (`Delete`). Silent by construction: a `merge` / `replace` that only touches the dynamic half (there is no declared row for the event to carry), and every batch writer (`save_with_prev_into` / `commit_batch`) — a batch owns its own events (ADR-0031 §5), and its durable face is the change log (ADR-0047).
 
 The stream has two properties independent of the consumer: events carry a monotonically increasing **write-batch epoch** (same-table events therefore carry an exact batch boundary, and a combinator can fold exactly to it, glitch-free rather than by a debounce heuristic), and it only means anything in-process — it is not persisted, it resets on restart, and it offers no cross-table order (independent puts have no atomic "both updated" instant, so a multi-table fan-in is eventually consistent by construction).
 
@@ -1453,7 +1410,7 @@ What that buys is the other half of the same ledger: read paths are predictable 
 
 The remaining raw door, `scan_documents_raw`, is the maintenance surface for the snapshot exporter and the arrow bridge, not an application query path.
 
-Enumeration has two modes, because a document is **two slots** (ADR-0035): `scan_keys` enumerates **rows** (one prefix scan — a document with only a segment is not there), while `scan_document_keys` enumerates **documents** (the row slot and the segment slot merged in memory, which is also why a `put` carrying no declared name shows up). Materialization belongs to neither mode — a key becomes a document with a point read plus the caller's composition; and the merge cannot be an adapter, because an adapter cannot emit something that was never scanned.
+Enumeration has two modes, because a document is **two slots** (ADR-0035): `scan_keys` enumerates **rows** (one prefix scan — a document with only a segment is not there), while `scan_document_keys` enumerates **documents** (the declared fields and the open half merged in memory, which is also why a `put` carrying no declared name shows up). Materialization belongs to neither mode — a key becomes a document with a point read plus the caller's composition; and the merge cannot be an adapter, because an adapter cannot emit something that was never scanned.
 
 Both doors take a prefix probe, and a full-table scan is the **empty probe** — there is no separate full-table door any more (ADR-0049). A composite primary key's leading segments are themselves a read path, not just an address: `scan_keys(&DeviceKey::prefix().org(7).user(11).finish())` answers "all devices of this user" with one prefix scan, declaring no access method. The probe is typed and ordered — the derive emits one builder method per depth, and fields can only be given in declaration order; inserting a field between two others fails to compile at the call site instead of quietly constraining other bytes. `finish()` at any depth is a legal probe, and `PrefixProbe::empty()` constrains nothing. `scan_keys` is lazy — `.take(n)` is a LIMIT and you pay only for reads that execute; `.skip(m).take(n)` is paging; `.rev()` walks the same window backwards — while `scan_document_keys` stays eager, because merging two slots needs both sides in hand. The index-side dual is `scan_prefix_iter::<I>(encoded)`, the streaming form of `scan`, with identical entries and fetch-back.
 
