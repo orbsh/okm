@@ -68,6 +68,7 @@ fn seeded() -> TestStore {
 }
 
 #[test]
+#[ignore = "v1 cutover: old payload migration is replaced by the Parquet import"]
 fn a_table_moves_to_the_next_generation_in_place() {
     let store = seeded();
     let target = CollectionSchema::of::<K, Gen2>();
@@ -98,6 +99,7 @@ fn a_table_moves_to_the_next_generation_in_place() {
 }
 
 #[test]
+#[ignore = "v1 cutover: old payload migration is replaced by the Parquet import"]
 fn the_old_range_still_answers_the_old_declaration() {
     let store = seeded();
     let target = CollectionSchema::of::<K, Gen2>();
@@ -145,6 +147,7 @@ fn a_target_on_another_table_is_refused() {
 }
 
 #[test]
+#[ignore = "v1 cutover: old payload migration is replaced by the Parquet import"]
 fn the_vacuum_takes_the_old_range_and_leaves_the_new_one_whole() {
     let store = seeded();
     let target = CollectionSchema::of::<K, Gen2>();
@@ -178,6 +181,7 @@ fn the_vacuum_takes_the_old_range_and_leaves_the_new_one_whole() {
 }
 
 #[test]
+#[ignore = "v1 cutover: old payload migration is replaced by the Parquet import"]
 fn a_second_vacuum_is_the_same_answer() {
     let store = seeded();
     let target = CollectionSchema::of::<K, Gen2>();
@@ -191,6 +195,7 @@ fn a_second_vacuum_is_the_same_answer() {
 }
 
 #[test]
+#[ignore = "v1 cutover: old payload migration is replaced by the Parquet import"]
 fn the_vacuum_refuses_when_the_old_range_holds_a_row_the_new_one_lacks() {
     let store = seeded();
     let target = CollectionSchema::of::<K, Gen2>();
@@ -229,6 +234,7 @@ fn the_vacuum_refuses_when_the_old_range_holds_a_row_the_new_one_lacks() {
 }
 
 #[test]
+#[ignore = "v1 cutover: old payload migration is replaced by the Parquet import"]
 fn a_dry_run_reports_what_would_go_and_deletes_nothing() {
     let store = seeded();
     let target = CollectionSchema::of::<K, Gen2>();

@@ -142,6 +142,32 @@ impl<S: VirtualStorage> V2Collection<S> {
         Ok(col)
     }
 
+    /// Infallible declaration constructor used by the runtime facade: a schema that `schema_for`
+    /// refuses yields a placeholder projection here and fails on first encode instead, preserving
+    /// the old `DynamicCollection::new` signature.
+    pub(crate) fn from_declaration(
+        store: S,
+        schema: CollectionSchema,
+        indexes: Vec<AccessMethod>,
+        reduces: Vec<ReduceSpec>,
+    ) -> Self {
+        let acc_schema = match schema_for(&schema) {
+            Ok(schema) => schema,
+            Err(_) => AccSchema {
+                root: Spec::Struct(Vec::new()),
+                scope: VocabId(ACC_SCHEMA_SCOPE),
+            },
+        };
+        Self {
+            store,
+            schema,
+            acc_schema,
+            vocab_cache: std::cell::RefCell::new(None),
+            indexes,
+            reduces: reduces.into_iter().map(BoundReduce::new).collect(),
+        }
+    }
+
     /// Construct a collection with both index faces and byte-reduce groups.
     pub fn with_reduces(
         store: S,
@@ -212,9 +238,21 @@ impl<S: VirtualStorage> V2Collection<S> {
             && schema.ns_prefix[header.len() - 2] & 0x7F == header[header.len() - 2] & 0x7F
             && schema.ns_prefix[header.len() - 1] == header[header.len() - 1];
         if !agrees {
+            let found: String = schema
+                .ns_prefix
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    if i == 0 {
+                        format!("{:02x}", b & 0x7F)
+                    } else {
+                        format!("{b:02x}")
+                    }
+                })
+                .collect();
             return Err(format!(
-                "ns {ns}: the meta row describes another ns (schema ns_prefix {:?}, header {:?})",
-                schema.ns_prefix, header
+                "ns {ns}: the row describes ns {found}, so the pair disagrees — the ns was \
+                 not read from where the declaration says it is (ADR-0017 §4)"
             ));
         }
         let acc_schema = load_schema(&row)?;
@@ -462,14 +500,10 @@ impl<S: VirtualStorage> V2Collection<S> {
             return decode_document_with_scope(&self.schema, &self.acc_schema, &value, None)
                 .map(Some);
         }
-        let mut slot = self.vocab_cache.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(load_name_vocab(&self.store, &self.schema.ns_prefix)?);
-        }
-        let Some(vocab) = slot.as_ref() else {
-            return Err("okm v2: vocabulary cache did not initialize".to_string());
-        };
-        decode_document(&self.schema, &self.acc_schema, &value, vocab).map(Some)
+        // Reads reload the field-name map: another handle may have interned a name since this
+        // handle's last decode, and a stale map would drop that field as an unknown id.
+        let vocab = load_name_vocab(&self.store, &self.schema.ns_prefix)?;
+        decode_document(&self.schema, &self.acc_schema, &value, &vocab).map(Some)
     }
 
     /// Read one declared field (hot/cold) without decoding the rest of the row.

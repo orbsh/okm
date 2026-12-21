@@ -126,7 +126,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
         // reads. The old row is a map, not bytes — the compiled walk starts from a payload, and
         // re-encoding one just to delete by it would trade the includes work for a bigger one.
         if let Some(old_row) = old {
-            for ek in index_keys(self.schema(), &self.ns, &self.indexes, pkey, old_row)? {
+            for ek in index_keys(self.schema(), &self.ns, &self.inner.indexes(), pkey, old_row)? {
                 plan.ops.del(&ek);
             }
             self.plan_reduces(pkey, old_row, false, &mut plan, &mut overlay)?;
@@ -146,7 +146,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
         // The faces the walk cannot produce — a callable's result, a predicate's admission —
         // keep their runtime producer. Appended into the same buffer, so what the plan copies
         // out is one list either way.
-        for (ek, ev) in callable_entries(self.schema(), &self.ns, &self.indexes, pkey, document)? {
+        for (ek, ev) in callable_entries(self.schema(), &self.ns, &self.inner.indexes(), pkey, document)? {
             entries.extend_pair(&ek, &ev);
         }
         for (ek, ev) in entries.iter() {
@@ -170,7 +170,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             new_accs: Vec::new(),
         };
         let mut overlay = AccOverlay::new(acc_of);
-        let entries = index_keys(self.schema(), &self.ns, &self.indexes, pkey, old)?;
+        let entries = index_keys(self.schema(), &self.ns, &self.inner.indexes(), pkey, old)?;
         for ek in entries {
             plan.ops.del(&ek);
         }
@@ -385,13 +385,13 @@ impl<S: VirtualStorage> DynamicCollection<S> {
         // A table that declares no reduce group has nothing to fold, and the decode below is
         // the only reason a plan touches the key: spending it per write for an empty loop is
         // an allocation the declaration never asked for.
-        if self.reduces.is_empty() {
+        if self.inner.reduces().is_empty() {
             return Ok(());
         }
         // The key decoded ONCE per plan (schema-driven slicing of the
         // caller's pkey — the embedded path's &Key twin).
         let key = crate::decode::decode_key(self.schema(), pkey).map_err(|e| e.to_string())?;
-        for reduce in &self.reduces {
+        for reduce in self.inner.reduces() {
             let ek = reduce.entry_key(self.schema(), &self.ns, &key, document)?;
             let mut ledger = PlanLedger {
                 sink: &mut *plan,

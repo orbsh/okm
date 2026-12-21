@@ -362,6 +362,9 @@ fn encode_fixed(ty: crate::field::FieldType, v: &Value, buf: &mut Vec<u8>) -> Re
         (FT::U32, Value::U32(n)) => buf.extend_from_slice(&n.to_be_bytes()),
         (FT::U64, Value::U64(n)) => buf.extend_from_slice(&n.to_be_bytes()),
         (FT::FixedBytes, Value::Bytes(b)) => buf.extend_from_slice(b),
+        (FT::Vocab(_), Value::Bytes(b)) => buf.extend_from_slice(b),
+        (FT::Vocab(_), Value::U8(n)) => buf.push(*n),
+        (FT::Vocab(_), Value::U16(n)) => buf.extend_from_slice(&n.to_be_bytes()),
         _ => return Err(unexpected("fixed-width")),
     }
     Ok(())
@@ -629,7 +632,7 @@ fn encode_index_value(
             encode_fixed(ty, &narrowed, buf)
         }
         FT::Str => encode_variable(ty, v, buf),
-        FT::FixedBytes => encode_fixed(ty, v, buf),
+        FT::FixedBytes | FT::Vocab(_) => encode_fixed(ty, v, buf),
         other => Err(format!("path index value type {other:?} has no encoding")),
     }
 }
