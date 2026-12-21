@@ -483,6 +483,7 @@ fn a_lagging_table_is_not_skipped_by_the_one_ahead() {
 /// minus part of itself (ADR-0045 §4). It travels as ONE `variant` column beside the
 /// rows, null where a row has no segment.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_documents_open_fields_travel_as_a_variant_column() {
     let root = tempfile::tempdir().expect("log");
     let out = tempfile::tempdir().expect("lake");
@@ -569,6 +570,7 @@ fn a_documents_open_fields_travel_as_a_variant_column() {
 /// NULL, `variant` carrying what the log actually said. Writing the rows and skipping the
 /// segment would drop truth silently; refusing the window loses the rows beside it.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn an_open_segment_with_no_row_is_a_put_open_row() {
     let root = tempfile::tempdir().expect("log");
     let out = tempfile::tempdir().expect("lake");
@@ -705,6 +707,7 @@ fn a_second_window_appends_one_version_with_one_add() {
 /// A variant column is a table-wide promise: the log must say `variantType`, because a
 /// reader that does not know the feature has to refuse the table rather than guess.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_variant_column_declares_its_table_feature() {
     let root = tempfile::tempdir().expect("root");
     let out = tempfile::tempdir().expect("out");
@@ -826,6 +829,7 @@ fn a_commit_carries_statistics_a_reader_can_skip_with() {
 /// metadata by index attributed the variant's bytes to `okm_op` and a null count to the
 /// wrong name — and a reader then skips the file on a filter that should have matched it.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn statistics_name_the_right_column_when_a_struct_sits_before_it() {
     let root = tempfile::tempdir().expect("root");
     let out = tempfile::tempdir().expect("out");
@@ -1689,6 +1693,7 @@ fn a_drain_folds_the_table_when_the_policy_says_so() {
 /// wrote a row, and the open fields from the window that last wrote those — a `put` in a
 /// later window does not erase the open half of the row before it.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_fold_keeps_open_fields_written_by_an_earlier_window() {
     let root = tempfile::tempdir().expect("root");
     let out = tempfile::tempdir().expect("lake");
@@ -1764,6 +1769,7 @@ fn a_fold_keeps_open_fields_written_by_an_earlier_window() {
 /// them field by field (the later window winning where they overlap) and re-encodes — so a
 /// document's open half accumulates instead of the newer cell replacing the older.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_fold_merges_open_fields_written_by_two_windows() {
     let root = tempfile::tempdir().expect("root");
     let out = tempfile::tempdir().expect("lake");

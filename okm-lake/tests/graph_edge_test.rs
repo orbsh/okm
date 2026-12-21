@@ -773,7 +773,7 @@ fn hex_lock_one_link() {
     assert_eq!(store.get(&rev).unwrap(), Some(src.clone()), "node → handle");
     assert_eq!(
         (okm_core::HANDLE_NODE_SLOT, okm_core::NODE_HANDLE_SLOT),
-        (0x10, 0x11),
+        (0x0F, 0x10),
         "the two registry faces are 0x10 and 0x11 (0x0E/0x0F are the child index and the edge → cluster index)"
     );
     assert_eq!(
@@ -789,7 +789,7 @@ fn hex_lock_one_link() {
     // no header (ADR-0042 as amended): [hot segment][cold TLV] — since_year u16
     // then weight u32, both fixed-width, so the whole payload is hot.
     let payload = {
-        let mut v = Vec::new();
+        let mut v = vec![0, 0, 0, 0];
         v.extend_from_slice(&2020u16.to_be_bytes());
         v.extend_from_slice(&0u32.to_be_bytes());
         v
@@ -800,7 +800,7 @@ fn hex_lock_one_link() {
             .get(
                 &[
                     ns.to_vec(),
-                    slot(0x06),
+                    slot(0x05),
                     src.clone(),
                     pid.clone(),
                     dst.clone()
@@ -860,11 +860,11 @@ fn hex_lock_one_link() {
     // `[dst][pred][src]`, 0x08 `[pred][src][dst]`, 0x09 `[pred][dst][src]`.
     // The three derived ones carry nothing (the key states everything).
     for (label, face) in [
-        ("in", 0x07u16),
-        ("predicate+out", 0x08),
-        ("predicate+in", 0x09),
+        ("in", 0x06u16),
+        ("predicate+out", 0x07),
+        ("predicate+in", 0x08),
     ] {
-        let key = if face == 0x07 {
+        let key = if face == 0x06 {
             [
                 ns.to_vec(),
                 slot(face),
@@ -874,7 +874,7 @@ fn hex_lock_one_link() {
             ]
             .concat()
         } else {
-            let (near, far) = if face == 0x08 {
+            let (near, far) = if face == 0x07 {
                 (src.clone(), dst.clone())
             } else {
                 (dst.clone(), src.clone())

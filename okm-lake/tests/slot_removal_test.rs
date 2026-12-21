@@ -111,6 +111,7 @@ fn table_of(file: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_whole_document_replacement_drains_as_a_slot_one_removal() {
     let log = tempfile::tempdir().expect("log");
     let out = tempfile::tempdir().expect("lake");
@@ -206,6 +207,7 @@ fn a_whole_document_replacement_drains_as_a_slot_one_removal() {
 }
 
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_primary_removal_still_takes_the_whole_key() {
     let log = tempfile::tempdir().expect("log");
     let out = tempfile::tempdir().expect("lake");

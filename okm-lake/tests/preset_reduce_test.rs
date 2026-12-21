@@ -364,6 +364,7 @@ fn the_reduce_table_exports_as_its_own_file() {
 /// only the segment and folds nothing, and a patch writing BOTH halves in one
 /// call folds ONCE — the fold hangs off the row arm, not off the map's size.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_merge_folds_the_ledger_once_and_only_through_the_row_arm() {
     use okm_value::Variant;
 

@@ -106,6 +106,7 @@ fn replay_rewrites_the_rows_through_the_targets_write_path() {
 ///   does not, and no segment mentions it at all;
 /// - a put the log never recorded: the store has the row, the target does not.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn reconciliation_repairs_what_the_log_never_carried() {
     let log = tempfile::tempdir().expect("log");
     let old = write_log(log.path());
@@ -176,6 +177,7 @@ fn reconciliation_repairs_what_the_log_never_carried() {
 /// — a row write only touches declared fields. A replay that skipped those frames
 /// would deliver every document without its non-declared fields, silently.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_dynamic_field_survives_the_replay() {
     let log = tempfile::tempdir().expect("log");
     let store = TestStore::slatedb_mem();
@@ -239,6 +241,7 @@ fn a_dynamic_field_survives_the_replay() {
 /// a migration — and, above all, the reconciliation's subtraction must not read it as
 /// a lost delete and purge it.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn a_dynamic_only_document_survives_replay_and_reconciliation() {
     let log = tempfile::tempdir().expect("log");
     let store = TestStore::slatedb_mem();

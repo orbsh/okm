@@ -30,6 +30,7 @@ pub struct User {
 }
 
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn variant_column_export() {
     let mut t: okm_core::Collection<TestStore, UserKey, User> =
         okm_core::Collection::open(TestStore::slatedb_mem()).unwrap();

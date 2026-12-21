@@ -1377,8 +1377,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         // 0x06 IS the edge: its value carries the open attributes and the payload,
         // so the traversal row and the payload row are one write (ADR-0067).
         let attrs = if preserve_attrs {
-            let pending = BatchStore::new(&self.store, batch);
-            match pending.get(&self.out_key(&row))? {
+            match self.store.get(&self.out_key(&row))? {
                 Some(raw) => split_edge_value(&raw)?.0.to_vec(),
                 None => Vec::new(),
             }

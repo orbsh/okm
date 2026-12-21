@@ -320,6 +320,7 @@ fn an_unnamed_id_exports_as_null_and_import_refuses_it() {
 /// document that has only a segment comes back as a segment, with no invented
 /// row of default values.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn parquet_with_variant_restores_both_halves_and_segment_only_documents() {
     use okm_value::Variant;
 
