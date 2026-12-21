@@ -6,7 +6,10 @@ use acc::{Spec, Vocab, VocabId};
 use okm_value::{Dict, Variant};
 
 use crate::engine::storage::Batch;
-use crate::model::access_method::{AccessMethod, index_entries, index_keys, path_index_entries};
+use crate::model::access_method::{
+    AccessMethod, index_entries, index_keys, path_index_entries, scan_access_method,
+    scan_access_method_covered, scan_access_method_exact, scan_access_method_keys,
+};
 
 use crate::engine::storage::VirtualStorage;
 use crate::model::meta::TableMeta;
@@ -414,6 +417,69 @@ impl<S: VirtualStorage> V2Collection<S> {
         batch.del(&entry);
         self.store.commit_batch(&batch).map_err(|e| e.to_string())?;
         Ok(true)
+    }
+
+    fn index_by_slot(&self, slot: u16) -> Result<&AccessMethod, String> {
+        self.indexes
+            .iter()
+            .find(|i| i.slot == slot)
+            .ok_or_else(|| format!("no access method with slot {slot}"))
+    }
+
+    /// Access-method scan (leftmost prefix over the indexed fields, caller-encoded): returns the
+    /// matching documents' key maps, same contract as `DynamicCollection::scan`.
+    pub fn scan(&self, index_slot: u16, encoded_prefix: &[u8]) -> Result<Vec<Dict>, String> {
+        let index = self.index_by_slot(index_slot)?;
+        scan_access_method(
+            &self.store,
+            &self.schema,
+            &self.schema.ns_prefix,
+            index,
+            encoded_prefix,
+        )
+    }
+
+    pub fn scan_exact(&self, index_slot: u16, encoded_prefix: &[u8]) -> Result<Vec<Dict>, String> {
+        let index = self.index_by_slot(index_slot)?;
+        scan_access_method_exact(
+            &self.store,
+            &self.schema,
+            &self.schema.ns_prefix,
+            index,
+            encoded_prefix,
+        )
+    }
+
+    /// The raw entry keys `[ns][slot][indexed values][pkey]` for one face within a prefix.
+    pub fn scan_access_method_keys(
+        &self,
+        index_slot: u16,
+        encoded_prefix: &[u8],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let index = self.index_by_slot(index_slot)?;
+        scan_access_method_keys(
+            &self.store,
+            &self.schema,
+            &self.schema.ns_prefix,
+            index,
+            encoded_prefix,
+        )
+    }
+
+    /// Covered scan: `(key fields, covered fields)` per hit, decoded from the entry value.
+    pub fn scan_covered(
+        &self,
+        index_slot: u16,
+        encoded_prefix: &[u8],
+    ) -> Result<Vec<(Dict, Dict)>, String> {
+        let index = self.index_by_slot(index_slot)?;
+        scan_access_method_covered(
+            &self.store,
+            &self.schema,
+            &self.schema.ns_prefix,
+            index,
+            encoded_prefix,
+        )
     }
 
     /// Every document's primary key (pkey bytes), in key order.

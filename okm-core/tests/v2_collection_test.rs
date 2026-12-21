@@ -427,6 +427,33 @@ fn v2_collection_maintains_plain_and_path_faces() {
     col.replace(&key, &doc(2)).expect("replace");
     assert_eq!(scan(&plain_prefix).len(), 1);
     assert_eq!(scan(&path_prefix).len(), 1);
+    let hits = col
+        .scan(0x4001, &2u32.to_be_bytes())
+        .expect("scan by level");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].get("org_id"), Some(&Value::U32(1)));
+    assert_eq!(
+        col.scan(0x4001, &1u32.to_be_bytes())
+            .expect("old level")
+            .len(),
+        0
+    );
+    assert_eq!(
+        col.scan_exact(0x4001, &2u32.to_be_bytes())
+            .expect("exact")
+            .len(),
+        1
+    );
+    assert_eq!(
+        col.scan_access_method_keys(0x4001, &[])
+            .expect("keys")
+            .len(),
+        1
+    );
+    let covered = col.scan_covered(0x4001, &[]).expect("covered");
+    assert_eq!(covered.len(), 1);
+    assert_eq!(covered[0].1.get("name"), Some(&Value::Str("user-2".into())));
+    assert!(col.scan(0x9999, &[]).is_err());
     let new_plain = full(&plain_prefix, &scan(&plain_prefix)[0]);
     let new_path = full(&path_prefix, &scan(&path_prefix)[0]);
     assert_ne!(old_plain, new_plain);
