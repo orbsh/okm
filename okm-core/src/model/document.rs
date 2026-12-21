@@ -1020,13 +1020,27 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     /// treats it as a fault says so with `.ok_or_else(..)`, and one that asks a question
     /// with a legitimate "no" says nothing. [`has_row`](Self::has_row) is the existence
     /// check: same read, no payload decode.
-    pub fn get_row(&self, key: &K) -> crate::error::Result<Option<R>> {
+    fn fetch_document(&self, key: &K) -> crate::error::Result<Option<R>> {
         let k = self.primary_key(key);
         let v = match self.store.get(&k)? {
             Some(v) => v,
             None => return Ok(None),
         };
         Ok(Some(self.decode_row(&v)?))
+    }
+
+    /// The merged document read: one decoded value returned as a field map.
+    /// Declared fields carry their schema-driven types; embedded references
+    /// and vocabulary labels are already resolved.
+    pub fn fetch(&self, key: &K) -> crate::error::Result<Option<Dict>> {
+        Ok(self.fetch_document(key)?.map(|document| document.to_map()))
+    }
+
+    /// Typed projection of [`fetch`](Self::fetch): the same single read path,
+    /// rendered as the declaration's struct. Convenience only — not a second
+    /// storage door.
+    pub fn get_row(&self, key: &K) -> crate::error::Result<Option<R>> {
+        self.fetch_document(key)
     }
 
     /// Payload bytes into a document, dereferences included — the half of
