@@ -327,3 +327,51 @@ fn static_and_dynamic_modes_stay_close() {
         );
     }
 }
+
+#[test]
+fn declared_field_access_reads_and_patches_alone() {
+    let col = v2::V2Collection::new(TestStore::default(), schema()).expect("new");
+    col.ensure_layout().expect("layout");
+
+    let key = pkey(5);
+    col.put(&key, &doc(5)).expect("put");
+    let mut entry = col.schema().ns_prefix.clone();
+    entry.push(0x00);
+    entry.extend_from_slice(&key);
+    let raw = col.store().get(&entry).expect("get").expect("row");
+    let span = acc::field_span(&col.acc_schema().root, &raw, v2::DYNAMIC_FIELD)
+        .expect("span")
+        .expect("dynamic cell present");
+    let mut broken = raw.clone();
+    broken[span.offset] = 0xFF; // invalid generic value tag in the sibling dynamic cell
+    col.store()
+        .put(entry.clone(), broken.clone())
+        .expect("write broken");
+    assert!(col.fetch(&key).is_err(), "whole-document decode must fail");
+    assert_eq!(
+        col.fetch_field(&key, "name").expect("field read"),
+        Some(Value::Str("user-5".into())),
+        "declared field read must skip the broken dynamic sibling"
+    );
+    assert!(col.fetch_field(&key, "missing").is_err());
+    col.store().put(entry, raw).expect("restore");
+
+    col.patch_field(&key, "level", &Value::U32(42))
+        .expect("patch fixed");
+    col.patch_field(&key, "name", &Value::Str("renamed-longer".into()))
+        .expect("patch variable");
+    col.patch_field(&key, "score", &Value::U16(7))
+        .expect("patch fixed 2");
+    let got = col.fetch(&key).expect("fetch").expect("present");
+    assert_eq!(got.get("level"), Some(&Value::U32(42)));
+    assert_eq!(got.get("name"), Some(&Value::Str("renamed-longer".into())));
+    assert_eq!(got.get("score"), Some(&Value::U16(7)));
+    assert_eq!(got.get("note"), Some(&Value::Str("note-5".into())));
+    assert!(matches!(got.get("nested"), Some(Value::Map(_))));
+
+    let dyn_col = v2::V2Collection::new(TestStore::default(), dyn_schema()).expect("dyn");
+    dyn_col.ensure_layout().expect("dyn layout");
+    let dkey = pkey(1);
+    dyn_col.put(&dkey, &dynamic_only_doc(1)).expect("dyn put");
+    assert!(dyn_col.fetch_field(&dkey, "level").is_err());
+}

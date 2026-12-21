@@ -3,12 +3,15 @@
 use std::collections::BTreeSet;
 
 use acc::{Spec, Vocab, VocabId};
-use okm_value::Dict;
+use okm_value::{Dict, Variant};
 
 use crate::engine::storage::VirtualStorage;
 use crate::model::meta::TableMeta;
 use crate::model::schema::CollectionSchema;
 
+use super::access::{
+    read_declared_field, write_declared_field, write_declared_field_in_place,
+};
 use super::codec::{
     collect_dynamic_names, decode_document, decode_document_with_scope, encode_document,
     load_name_vocab,
@@ -232,6 +235,28 @@ impl<S: VirtualStorage> V2Collection<S> {
             return Err("okm v2: vocabulary cache did not initialize".to_string());
         };
         decode_document(&self.schema, &self.acc_schema, &value, vocab).map(Some)
+    }
+
+    /// Read one declared field (hot/cold) without decoding the rest of the row.
+    pub fn fetch_field(&self, pkey: &[u8], name: &str) -> Result<Option<Variant>, String> {
+        let entry = pkey_entry(&self.schema, pkey)?;
+        let Some(value) = self.store.get(&entry).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        read_declared_field(&self.schema, &self.acc_schema, &value, name)
+    }
+
+    /// Replace one declared field, re-encoding only that cell and splicing it into the row.
+    pub fn patch_field(&self, pkey: &[u8], name: &str, value: &Variant) -> Result<(), String> {
+        let entry = pkey_entry(&self.schema, pkey)?;
+        let Some(mut raw) = self.store.get(&entry).map_err(|e| e.to_string())? else {
+            return Err("okm v2: patch_field on a missing row".to_string());
+        };
+        if write_declared_field_in_place(&self.schema, &self.acc_schema, &mut raw, name, value)? {
+            return self.store.put(entry, raw).map_err(|e| e.to_string());
+        }
+        let next = write_declared_field(&self.schema, &self.acc_schema, &raw, name, value)?;
+        self.store.put(entry, next).map_err(|e| e.to_string())
     }
 
     pub fn purge(&self, pkey: &[u8]) -> Result<bool, String> {

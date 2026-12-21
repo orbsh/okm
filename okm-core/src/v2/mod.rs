@@ -12,6 +12,7 @@
 //! codec over okm's field-name vocabulary; `store` is the primary-entry storage wiring.
 //! acc knows only its generic schema/value vocabulary, so acc and okm evolve independently.
 
+pub mod access;
 pub mod codec;
 pub mod store;
 pub mod types;
@@ -24,6 +25,7 @@ pub const ACC_SCHEMA_SCOPE: u64 = 1;
 /// refused rather than silently colliding.
 pub const DYNAMIC_FIELD: &str = "__okm_dynamic__";
 
+pub use access::{read_declared_field, write_declared_field, write_declared_field_in_place};
 pub use codec::{decode_document, encode_document};
 pub use store::{
     V2Collection, get_document, get_store, init_store, primary_key, put_document, put_store,
