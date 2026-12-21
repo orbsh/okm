@@ -11,16 +11,17 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 ## 决定
 
 1. **每份文档一个 acc 值。** acc schema 从 `CollectionSchema` 导出：热字段是定宽透明字节格，冷字段是变长字节格，再加一个可选的 `Dynamic` 格（`__okm_dynamic__`）承载动态半边。两个旧存储槽合并：键仍是 `[ns][primary slot][okm key]`，整份文档住在主值里，不再写槽 0x01。键和 slot/face 布局都不动。
+1. （帧位置说明）布局代际的奇偶不在值里：它是键地址第一个 ns 字节的高位（`[ns_with_parity][slot]...`，ADR-0075），表的 `version` 字节住在元数据面值 map 里。行值没有 okm 头、长度或版本字节，也没有 acc 帧版本字节（acc `VERSION = 8` 只起于带帧消息的首字节）；存储值直接从 acc 行编码开始。
 2. **元数据面承载 acc schema 词表。** 面 `0x1F` 保留自己的 `name → bytes` map 和已有名字（`version`、`faces`、`table`、`schema`），新增 `acc_schema` 条目放序列化的 acc schema 词表（`SchemaVocab` 条目）；`schema` 仍是 PLAN/导出的规范 `CollectionSchema` 来源。行里不带 schema 字节（`decode_with_spec` / `encode_with_spec` 带外 API）。
 3. **okm 专用声明类型用透明字节。** okm 把字段类型映射为 `Spec::Bytes(Some(width))` / `Spec::Bytes(None)`，语义留在自己的 schema/codec（Quant scale、Offset base、Vocab face、Uuid、VarInt、Vector）。acc 不学扩展 kind，也不要 codec 注册表。
-4. **动态半边走 acc。** 动态格是 acc 的 `Dynamic` 值；名字把 okm 字段名词典当作 acc 的 map 键词表作用域；值用 acc 核心类型（Bool/Int/Uint/Float/Str/Bytes/Null/List/Map），`Bytes` 只在 JSON 边界用 `acc:bytes:<base64>`。map 保持插入顺序（acc `preserve_order` / IndexMap）。旧块表布局不进入 v2。
+4. **动态半边走 acc。** 动态格是 acc 的 `Dynamic` 值；名字把 okm 字段名词典当作 acc 的 map 键词表作用域；值通过原生 `acc::Value` 编解码用 acc 核心类型（Bool/Int/Uint/Float/Str/Bytes/Null/List/Map），正常路径不经 JSON、不用 base64（`acc:bytes:<base64>` 只属于 JSON 交换边界）。map 保持插入顺序。旧块表布局不进入 v2。
 5. **合并后的 API 语义。** `v2::encode_document` / `decode_document` 收发一个扁平 `Dict`：声明字段按 schema 顺序，随后动态字段按插入顺序。缺失的冷字段编码前取 okm 默认值。`v2::put_document` / `get_document` 演示单 entry 存储路径。明确不承诺与旧 `get_row`/动态段分工语义兼容。
 
 ## `v2` 分支已落地
 
-- acc 主线（`v0.6.0`，`ec7836e`，wire `VERSION = 8`，ADR-0008）：`Spec::Bytes(Option<usize>)` kind 11、`serde_json` `preserve_order` 保序 map、`encode_with_spec`/`decode_with_spec`；测试 `bytes_v2.rs`（5 过）。acc 不用实验分支：透明类型就是正常演进。
-- okm 分支 `v2`：`okm-core/src/v2.rs`（从 `CollectionSchema` 导出 schema、元数据 `acc_schema` 安装/加载、扁平文档编解码、基于真实 `VirtualStorage` 的 `init_store`/`put_store`/`get_store`，并把已有字段名词典面 0x02/0x03 加载成 acc map 键词表作用域），`okm-core/tests/v2_value_test.rs`（5 过：合并往返、冷字段默认、无动态行、`schema` 不变的元数据面、单 store entry + 真实词典 intern）；`V2Collection` 高层门面（`new`/`ensure_layout`/`put`/`replace`/`merge`/`fetch`/`purge`/`scan_keys`，字段名词表缓存）与 `v2_collection_test.rs`（2 过：增删改合并+扫描；100 行对照旧 `DynamicCollection`）。okm-core 依赖 acc 主线（`branch = "main"`）。
-- 原型未落地：现有 `Collection`/`DynamicCollection` 存储路径未接线；索引/reduce/事件/path 索引/图面/变更日志/绑定仍走旧值编码；低层 `encode_document`/`decode_document` 仍接收显式 `Vocab`（store 函数从真实词典加载）；没有迁移；没有字节/延迟基准。
+- acc 主线（tag `v0.6.0`，wire `VERSION = 8`，ADR-0008 + 原生 `Value` 章节）：`Spec::Bytes(Option<usize>)` kind 11、保序 map、原生 `acc::Value`（`encode_value_with_spec`/`decode_value_with_spec`，无 JSON/base64，Int/Uint 区分）、JSON 边界形态；测试 `transparent_bytes.rs`（6 过）。acc 不用实验分支：透明类型就是正常演进。
+- okm 分支 `v2`：`okm-core/src/v2.rs`（从 `CollectionSchema` 导出 schema、元数据 `acc_schema` 安装/加载、扁平文档编解码、基于真实 `VirtualStorage` 的 `init_store`/`put_store`/`get_store`，并把已有字段名词典面 0x02/0x03 加载成 acc map 键词表作用域），`okm-core/tests/v2_value_test.rs`（5 过：合并往返、冷字段默认、无动态行、`schema` 不变的元数据面、单 store entry + 真实词典 intern）；`V2Collection` 高层门面（`new`/`ensure_layout`/`put`/`replace`/`merge`/`fetch`/`purge`/`scan_keys`，字段名词表缓存）与 `v2_collection_test.rs`（3 过：增删改合并+扫描；100 行对照旧 `DynamicCollection`；`TestStore::matrix()` 启用的每种引擎往返）。okm-core 依赖 acc 主线（`branch = "main"`）。
+- 原型未落地：现有 `Collection`/`DynamicCollection` 存储路径未接线；索引/reduce/事件/path 索引/图面/变更日志/绑定仍走旧值编码；低层 `encode_document`/`decode_document` 仍接收显式 `Vocab`（store 函数从真实词典加载）；没有迁移。
 
 ## 原型结果（2026-12-21）
 
