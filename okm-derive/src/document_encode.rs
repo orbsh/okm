@@ -202,129 +202,6 @@ fn defaults_entries(schema: &DocumentSchema) -> TS2 {
     quote! { &[ #(#documents),* ] }
 }
 
-/// ---- encode: [hot segment][cold TLV] ----
-// reason: the field comes out of `schema.fields`, so `position` is Some —
-// the tag is its declaration index.
-#[allow(clippy::unwrap_used)]
-fn emit_payload_encode(schema: &DocumentSchema) -> TS2 {
-    // Segment split. Hot = fixed-width fields (contiguous, O(1) offsets);
-    // cold = variable-width fields (TLV frames, tag = declaration index
-    // over ALL fields so tags stay stable across the hot/cold split).
-    let hot_fields: Vec<_> = schema.fields.iter().filter(|f| f.hot).collect();
-    let cold_fields: Vec<_> = schema.fields.iter().filter(|f| !f.hot).collect();
-
-    let mut hot_enc = quote! {};
-    for f in &hot_fields {
-        let enc = &f.enc;
-        hot_enc.extend(quote! { #enc });
-    }
-    let mut cold_enc = quote! {};
-    for f in &cold_fields {
-        let tag = proc_macro2::Literal::u8_unsuffixed(
-            schema
-                .fields
-                .iter()
-                .position(|x| std::ptr::eq(x, *f))
-                .unwrap() as u8,
-        );
-        let len = &f.len_expr;
-        let enc = &f.enc;
-        cold_enc.extend(quote! {
-            buf.push(#tag);
-            ::okm_core::put_len(&mut buf, #len);
-            #enc
-        });
-    }
-    // No header at all: the hot segment's width is a compile-time fact of the
-    // declaration (`HOT_WIDTH`), so the payload is the two segments back to back and
-    // an empty document is zero bytes (ADR-0042 as amended).
-    quote! {
-        #hot_enc
-        #cold_enc
-    }
-}
-
-/// ---- decode: hot walk, cold TLV walk, defaults ----
-/// A hot field becomes `let <name> = <dec_val>;` — fixed width, so it is always
-/// present (ADR-0075 re-encodes rows before a new generation reads them). Cold
-/// fields are matches on their TLV tag, defaulting when the tag is absent. A dec
-/// block reads from b[offset..], advances offset, and yields the value.
-// reason: same as `emit_payload_encode` — the tag is the field's position in
-// `schema.fields`, which the iterator just yielded it from.
-#[allow(clippy::unwrap_used)]
-fn emit_payload_decode(schema: &DocumentSchema) -> TS2 {
-    let hot_fields: Vec<_> = schema.fields.iter().filter(|f| f.hot).collect();
-    let cold_fields: Vec<_> = schema.fields.iter().filter(|f| !f.hot).collect();
-
-    let mut hot_dec = quote! {};
-    for f in &hot_fields {
-        let id = &f.ident;
-        let dec = &f.dec;
-        // Hygiene (ADR-0053): these arms live in the same scope as the
-        // `let <field> = …` bindings, so the template's own names are
-        // definition-site; `#id` is interpolated and keeps its call-site span.
-        //
-        // Every hot field is fixed-width, so `offset + w` never exceeds `hot_end`:
-        // there is no defaulting arm, because a field cannot be missing from a hot
-        // segment (ADR-0075 re-encodes rows before a new generation reads them). The
-        // guard this replaced could never fire.
-        hot_dec.extend(quote_spanned! { crate::hyg::mixed()=>
-            let #id = #dec;
-        });
-    }
-    let mut cold_dec = quote! {};
-    for f in &cold_fields {
-        let tag = proc_macro2::Literal::u8_unsuffixed(
-            schema
-                .fields
-                .iter()
-                .position(|x| std::ptr::eq(x, *f))
-                .unwrap() as u8,
-        );
-        let id = &f.ident;
-        let dec = &f.dec;
-        let dflt = &f.default_expr;
-        cold_dec.extend(quote_spanned! { crate::hyg::mixed()=>
-            let #id = if cold_pos < cold_end && b[cold_pos] == #tag {
-                cold_pos += 1;
-                let (len, len_n) = ::okm_core::take_len(&b[cold_pos..])
-                    .expect("cold frame: truncated length prefix");
-                cold_pos += len_n;
-                // dec blocks advance `offset`; alias it to the cold cursor
-                // for the duration of the frame, then write the position
-                // back (String/VarInt decs move it past the value).
-                offset = cold_pos;
-                let v = #dec;
-                cold_pos = offset;
-                v
-            } else {
-                #dflt
-            };
-        });
-    }
-    // The hot half's width, as an EXPRESSION over the same width tokens the field
-    // encoders use. Parsing the tokens as an integer would silently read an embedded
-    // field's width (a const expression such as `<K as KeyEncode>::KEY_LEN`) as 0 and
-    // put the cold boundary in the wrong place.
-    let hot_widths: Vec<_> = schema
-        .fields
-        .iter()
-        .filter(|f| f.hot)
-        .map(|f| &f.width)
-        .collect();
-    let hot_width_expr = quote! { 0usize #( + (#hot_widths))* };
-    quote_spanned! { crate::hyg::mixed()=>
-        let mut offset = 0usize;
-        let hot_end = #hot_width_expr;
-        #hot_dec
-        offset = hot_end;
-        let cold_end = b.len();
-        let mut cold_pos = offset;
-        #cold_dec
-        let _ = cold_pos;
-    }
-}
-
 /// The read half of `includes` (ADR-0006): one generated struct holding a
 /// covering declaration's payload fields in `INCLUDES` order, typed exactly as
 /// in the document, plus the body of `KvIndex::decode_covered`.
@@ -1515,10 +1392,6 @@ fn emit_subscribe(schema: &DocumentSchema) -> syn::Result<(TS2, TS2)> {
 pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
     let row_name = &schema.row_name;
     let key_ty = &schema.key_ty;
-    // Hygiene (ADR-0053): the decoder's byte-slice parameter is a generated
-    // local like every other name in that body, so a payload field called `b`
-    // cannot shadow it.
-    let decode_b = crate::hyg::ident("b");
     // #[ok_ns(N)] → the document's table ns prefix bytes (big-endian u16,
     // matching the raw `[ns 2B]` header). Absent = default empty.
     // #[ok_uncaptured] → the table never enters the changelog. Emitted as the negative of
@@ -1659,8 +1532,6 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             const FIELD_CONTRACTS: &'static [(&'static str, usize)] = &[ #((#names, #lens)),* ];
         }
     };
-    let encode_body = emit_payload_encode(schema);
-    let decode_body = emit_payload_decode(schema);
     // Hot width as a numeric literal — widths are fixed `quote!{ N }`
     // tokens, so parsing the token text is exact for every supported kind.
     let hot_widths: Vec<_> = schema
@@ -1785,6 +1656,7 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                             ::okm_core::error::Error::bad_value(#name, stringify!(#t), *v)
                         })?
                     }
+                    Some(::okm_core::okm_value::Variant::U64(v)) => *v as #t,
                     None => #dflt,
                     Some(__okm_got) => {
                         return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
@@ -2100,6 +1972,9 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                                 ))?;
                             ::okm_core::Reverse(logical)
                         }
+                        Some(::okm_core::okm_value::Variant::U64(v)) => {
+                            ::okm_core::Reverse(*v as #inner_ty)
+                        }
                         None => #dflt,
                         Some(__okm_got) => {
                             return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
@@ -2194,6 +2069,29 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                             values: (0..items.len()).map(|_| ::core::option::Option::None).collect(),
                         }
                     }
+                    Some(::okm_core::okm_value::Variant::Bytes(b)) => {
+                        let kl = <#kt as ::okm_core::KeyEncode>::KEY_LEN;
+                        if b.len() < 4 {
+                            return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                #name, "Refs frame (count prefix)", b.len(),
+                            ));
+                        }
+                        let n = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+                        if b.len() != 4 + n * kl {
+                            return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                #name, "Refs frame body", b.len(),
+                            ));
+                        }
+                        let mut __okm_keys = ::std::vec::Vec::with_capacity(n.min(4096));
+                        for i in 0..n {
+                            let at = 4 + i * kl;
+                            __okm_keys.push(<#kt as ::okm_core::KeyEncode>::decode(&b[at..at + kl]));
+                        }
+                        ::okm_core::Refs {
+                            keys: __okm_keys,
+                            values: (0..n).map(|_| ::core::option::Option::None).collect(),
+                        }
+                    }
                     None => #embed_default,
                     Some(__okm_got) => {
                         return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Array", __okm_got))
@@ -2221,7 +2119,6 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         }
     }
 
-    let names: Vec<_> = schema.fields.iter().map(|f| &f.ident).collect();
     let name_strs: Vec<_> = schema.fields.iter().map(|f| f.ident.to_string()).collect();
     let widths: Vec<_> = schema.fields.iter().map(|f| &f.width).collect();
 
@@ -2438,6 +2335,41 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         }
     };
 
+    let payload_map_fn = if vocab_fields.is_empty() && !embed_fields.iter().any(|(_, _, _, list)| *list) {
+        quote! {}
+    } else {
+        let vocab_arms = vocab_fields.iter().map(|(fid, _)| {
+            let name = fid.to_string();
+            quote! {
+                if let Some(id) = self.#fid.id() {
+                    map.insert(#name.to_string(), ::okm_core::okm_value::Variant::U64(
+                        ::okm_core::Id::as_u128(id) as u64,
+                    ));
+                }
+            }
+        });
+        let list_arms = embed_fields.iter().filter(|(_, _, _, list)| *list).map(|(fid, _, kt, _)| {
+            let name = fid.to_string();
+            quote! {
+                map.insert(#name.to_string(), ::okm_core::okm_value::Variant::Bytes({
+                    let mut buf = ::std::vec::Vec::new();
+                    buf.extend_from_slice(&(self.#fid.keys.len() as u32).to_be_bytes());
+                    for k in &self.#fid.keys {
+                        buf.extend_from_slice(&<#kt as ::okm_core::KeyEncode>::encode(k));
+                    }
+                    buf
+                }));
+            }
+        });
+        quote! {
+            fn __okm_payload_map(&self) -> ::okm_core::okm_value::Dict {
+                let mut map = self.to_map();
+                #(#vocab_arms)*
+                #(#list_arms)*
+                map
+            }
+        }
+    };
     Ok(quote! {
         #ns_entry
         #vocabs_decl
@@ -2465,19 +2397,6 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             const DEFAULTS: &'static [(&'static str, ::okm_core::field::DefaultValueConst)] = #row_defaults;
             #contracts_const
             const HOT_WIDTH: usize = #hot_width_lit;
-            fn encode_payload(&self) -> Vec<u8> {
-                let mut buf = Vec::new();
-                #encode_body
-                buf
-            }
-            // Decode is allowed to abort (ADR-0040): a payload this SDK cannot
-            // read was not written by this SDK, and a half-decoded document would
-            // corrupt the derived state written back from it.
-            #[allow(clippy::expect_used, clippy::unwrap_used)]
-            fn decode_payload(#decode_b: &[u8]) -> Self {
-                #decode_body
-                Self { #(#names),* }
-            }
             /// document -> map: every declared field lifted into Variant
             /// (ADR-0012 document-map bridge).
             fn to_map(&self) -> ::okm_core::okm_value::Dict {
@@ -2485,6 +2404,7 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 #to_map_arms
                 out
             }
+            #payload_map_fn
             /// map -> document, fallibly: matched fields assigned from
             /// Variant. An ABSENT name takes `#[ok_default]`/Default (the
             /// same evolution rule as the payload decoder); a name that IS

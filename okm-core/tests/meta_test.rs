@@ -75,7 +75,7 @@ fn the_stamp_lives_at_the_highest_fixed_face_with_no_suffix() {
     assert_eq!(stamped_row.faces(), Some(MetaRow::FACES));
     assert_eq!(
         stamped_row.iter().map(|(n, _)| n).collect::<Vec<_>>(),
-        vec!["faces", "schema", "table", "version"],
+        vec!["acc_schema", "faces", "schema", "table", "version"],
         "the fingerprint, the declaration itself, the table's name and the layout it speaks — nothing else"
     );
     assert_eq!(
@@ -121,7 +121,7 @@ fn a_second_name_rides_beside_the_stamp() {
     assert_eq!(after.get("build"), Some(&b"20261028"[..]));
     assert_eq!(
         after.iter().map(|(n, _)| n).collect::<Vec<_>>(),
-        vec!["build", "faces", "schema", "table", "version"],
+        vec!["acc_schema", "build", "faces", "schema", "table", "version"],
         "the caller's map plus the names the runtime owns"
     );
     let stored = table.meta().unwrap().unwrap();

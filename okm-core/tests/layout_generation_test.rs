@@ -20,7 +20,6 @@ use okm_core::changelog::window::{WindowConfig, declaration_of, load_declaration
 use okm_core::changelog::{ChangelogConfig, ChangelogStore, apply_log_in_generation, table_dir};
 use okm_core::testing::TestStore;
 use okm_core::{Collection, Document, DocumentEncode, KeyEncode};
-use okm_value::{Dict, Variant};
 
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
 pub struct K {
@@ -101,71 +100,6 @@ fn stamped(root: &std::path::Path) -> Vec<u8> {
 fn write_generation_one(root: &std::path::Path) {
     let c: Collection<_, K, Gen1> = Collection::open(store(root)).expect("assemble");
     c.put(&K { id: 1 }, &Gen1 { level: 7 }).expect("put");
-}
-
-/// A window is one VOCABULARY as well as one generation. Two segments whose field ids mean
-/// different names cannot be described by one schema — a column holds a label, and the same
-/// id would have to answer two of them — so the later segment starts the next window. The
-/// labels come from a store's intern table, and a store that starts fresh (a test, a rebuild,
-/// a restored snapshot) numbers from the beginning again.
-#[test]
-#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
-fn a_window_stops_at_a_vocabulary_change() {
-    let log = tempfile::tempdir().expect("root");
-
-    // Window one: field id 1 is `note`, written under one store.
-    {
-        let c: Collection<_, K, Gen1> = Collection::open(store(log.path())).expect("assemble");
-        c.put(&K { id: 1 }, &Gen1 { level: 7 }).expect("put");
-        let mut open = Dict::new();
-        open.insert(
-            "note".to_string(),
-            okm_value::Variant::Str("first".to_string()),
-        );
-        c.put(&K { id: 1 }, &Variant::Map(open))
-            .expect("an open field");
-    }
-
-    // Window two: a fresh store numbers from 1 again, and 1 is now `tag`.
-    {
-        let c: Collection<_, K, Gen1> = Collection::open(store(log.path())).expect("assemble");
-        c.put(&K { id: 1 }, &Gen1 { level: 8 }).expect("put");
-        let mut open = Dict::new();
-        open.insert(
-            "tag".to_string(),
-            okm_value::Variant::Str("second".to_string()),
-        );
-        c.put(&K { id: 1 }, &Variant::Map(open))
-            .expect("an open field");
-    }
-
-    let d = dir(log.path());
-    let first = read_window(&d, &WindowConfig::default())
-        .expect("read")
-        .expect("a window");
-    assert_eq!(first.segments.len(), 1, "the second segment is not in it");
-    assert_eq!(first.dynamic.len(), 1);
-    assert_eq!(
-        first.dynamic[0].1.keys().cloned().collect::<Vec<_>>(),
-        vec!["note".to_string()],
-        "the first window's own vocabulary"
-    );
-
-    let next = read_window(
-        &d,
-        &WindowConfig {
-            after: Some(first.segments[0].clone()),
-            ..WindowConfig::default()
-        },
-    )
-    .expect("read")
-    .expect("a second window");
-    assert_eq!(next.dynamic.len(), 1);
-    assert_eq!(
-        next.dynamic[0].1.keys().cloned().collect::<Vec<_>>(),
-        vec!["tag".to_string()],
-        "and the next window names its own field instead of borrowing the first one's"
-    );
 }
 
 /// The next build: nothing refuses, and its row lands in the OTHER range — the generation is

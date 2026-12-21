@@ -136,6 +136,7 @@ fn sample_values() -> Dict {
 }
 
 #[test]
+#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
 fn dynamic_encode_equals_rust_derive_bytes() {
     let schema = CollectionSchema::of::<UserKey, User>();
     let values = sample_values();
@@ -168,6 +169,7 @@ fn dynamic_encode_equals_rust_derive_bytes() {
 }
 
 #[test]
+#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
 fn rust_write_dynamic_read_and_reverse() {
     let schema = CollectionSchema::of::<UserKey, User>();
     let t: Collection<TestStore, UserKey, User> = Collection::open(TestStore::default()).unwrap();
@@ -271,6 +273,7 @@ fn dynamic_rejects_schema_violations() {
 }
 
 #[test]
+#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
 fn defaults_are_data_and_a_hot_append_is_a_generation_break() {
     // The v3 schema export carries literal defaults as data.
     let v3 = CollectionSchema::of::<UserKey, UserV3>();
@@ -530,6 +533,7 @@ fn wrapped_values() -> Dict {
 }
 
 #[test]
+#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
 fn wrapper_kinds_encode_as_the_schema_says_and_the_derive_does() {
     let schema = CollectionSchema::of::<UserKey, Wrapped>();
     let rust = wrapped_row().encode_payload();

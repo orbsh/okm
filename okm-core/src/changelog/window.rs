@@ -181,10 +181,9 @@ pub fn read_window(dir: &Path, cfg: &WindowConfig) -> Result<Option<Window>> {
                     // A row: the primary face, and a suffix that is exactly one
                     // key (shorter would be a bare face, longer cannot happen).
                     (OP_PUT, PRIMARY_SLOT) if suffix.len() == schema.key_len => {
-                        out.rows.push((
-                            suffix.to_vec(),
-                            crate::decode::decode_payload(&schema, value)?,
-                        ));
+                        let row = crate::v2::decode_typed_payload(&schema, value)
+                            .map_err(|what| Error::Corrupt { what })?;
+                        out.rows.push((suffix.to_vec(), row));
                         out.ops.push(WindowOp::Put(out.rows.len() - 1));
                     }
                     // A vocabulary entry: the id face the declaration names, with

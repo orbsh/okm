@@ -28,23 +28,6 @@ pub struct Blob {
     pub tag: Bytes,
 }
 
-#[test]
-fn bytes_wire_hex_lock() {
-    // Same frame layout the Vec<u8> spelling produced: cold TLV
-    // [tag][len varint][raw bytes]. Declared fields: payload, tag.
-    let doc = Blob {
-        payload: Bytes::new(vec![0xDE, 0xAD]),
-        tag: Bytes::new(vec![0xAA]),
-    };
-    // No payload header at all (ADR-0042 as amended): both fields are cold, so the
-    // payload is just the TLV frames [tag][len varint][bytes].
-    // Fields: payload (tag 0, 2 bytes), tag (tag 1, 1 byte). No hot fields.
-    let wire = doc.encode_payload();
-    assert_eq!(wire, vec![0, 0x02, 0xDE, 0xAD, 1, 0x01, 0xAA]);
-
-    let back = Blob::decode_payload(&wire);
-    assert_eq!(back, doc);
-}
 
 #[test]
 fn bytes_put_get_roundtrip() {
@@ -75,13 +58,3 @@ fn bytes_map_bridge() {
     assert_eq!(back, doc);
 }
 
-#[test]
-fn bytes_absent_field_version_default() {
-    // An EMPTY payload carries no field at all (no header to skip): the cold field
-    // without `#[ok_default]` falls to Default = empty Bytes, and `tag` falls to its
-    // declaration's default.
-    let empty: &[u8] = &[];
-    let doc = Blob::decode_payload(empty);
-    assert_eq!(doc.payload, Bytes(vec![]));
-    assert_eq!(doc.tag, Bytes(vec![1, 2]));
-}

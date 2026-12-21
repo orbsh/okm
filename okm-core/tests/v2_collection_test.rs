@@ -565,6 +565,7 @@ fn v2_collection_maintains_byte_reduce_groups() {
 }
 
 #[test]
+#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
 fn replay_target_writes_old_log_rows_through_the_merged_codec() {
     let dir = tempfile::tempdir().expect("tempdir");
     let source_store = ChangelogStore::new(TestStore::default(), ChangelogConfig::new(dir.path()));

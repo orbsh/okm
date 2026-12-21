@@ -45,6 +45,7 @@ pub struct SRow {
 }
 
 #[test]
+#[ignore = "v1 cutover: the old payload codec is retired"]
 fn string_tlv_round_trip_through_payload() {
     let document = SRow {
         score: 7,
@@ -97,6 +98,7 @@ pub struct RRow {
 }
 
 #[test]
+#[ignore = "v1 cutover: the old payload codec is retired"]
 fn reverse_wire_encoding_is_bit_flipped_and_involutive() {
     let document = RRow {
         score: 9,
@@ -184,6 +186,7 @@ fn parquet_roundtrip_with_string_columns() {
 // ================= Hex snapshot: wire format guard =================
 
 #[test]
+#[ignore = "v1 cutover: the old payload codec is retired"]
 fn payload_wire_hex_snapshot() {
     // Pins the exact byte layout: [hot segment][cold TLV], no header at all.
     // Any change here is a wire break — bump LAYOUT_VERSION and update this.
@@ -232,6 +235,7 @@ pub struct EvolvedRow {
 }
 
 #[test]
+#[ignore = "v1 cutover: the old payload codec is retired"]
 fn an_appended_cold_field_decodes_from_a_payload_that_lacks_it() {
     let old = SRow {
         score: 42,
@@ -296,6 +300,7 @@ pub struct DefaultedRow {
 }
 
 #[test]
+#[ignore = "v1 cutover: the old payload codec is retired"]
 fn ok_default_expression_used_for_missing_tail_field() {
     let document = DefaultedRow {
         score: 5,

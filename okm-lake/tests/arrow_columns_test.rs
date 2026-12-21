@@ -16,7 +16,6 @@
 use okm_lake::bridge::ToRecordBatch;
 
 use okm_async::TestStore;
-use okm_core::decode::decode_payload;
 use okm_core::schema::CollectionSchema;
 use okm_core::{Collection, DocumentEncode, KeyEncode, Offset, Quant, VarInt, VirtualStorage};
 use okm_lake::columns::{ordered_fields, record_batch};
@@ -94,7 +93,7 @@ fn the_schema_driven_batch_equals_the_typed_one() {
         let bytes = t.store().get(&pkey).expect("read").expect("row landed");
         keys.push(k.encode());
         payloads.push(Some(
-            decode_payload(&schema, &bytes).expect("payload decodes"),
+            okm_core::v2::decode_typed_payload(&schema, &bytes).expect("payload decodes"),
         ));
     }
 

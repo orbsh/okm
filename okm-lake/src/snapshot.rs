@@ -495,6 +495,7 @@ pub mod parquet_io {
         let row_fields = <R as Document>::FIELDS;
         let nkey = key_fields.len();
         let n = batch.num_rows();
+        let cschema = okm_core::schema::CollectionSchema::of::<K, R>();
         // Vocabulary keys live under the same `[part][ns]` header the intern hook
         // writes through — the COLLECTION's, not the declaration's.
         let ns_header = collection.header().to_vec();
@@ -585,7 +586,36 @@ pub mod parquet_io {
                     .iter()
                     .any(|i| !batch.column(*i).is_null(document));
             if has_row {
-                let rv = R::decode_payload(&payloads[document]);
+                let mut map = okm_core::decode::decode_payload(&cschema, &payloads[document])
+                    .map_err(|e| parquet::errors::ParquetError::General(e.to_string()))?;
+                for f in cschema.hot_fields.iter().chain(cschema.cold_fields.iter()) {
+                    match f.ty {
+                        okm_core::FieldType::Vocab(_) => {
+                            if let Some(okm_value::Variant::Bytes(raw)) = map.get(&f.name) {
+                                let id = raw.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64);
+                                map.insert(f.name.clone(), okm_value::Variant::U64(id));
+                            }
+                        }
+                        okm_core::FieldType::U8
+                        | okm_core::FieldType::U16
+                        | okm_core::FieldType::U32
+                        | okm_core::FieldType::U64 => {
+                            let as_u64 = match map.get(&f.name) {
+                                Some(okm_value::Variant::U8(x)) => Some(*x as u64),
+                                Some(okm_value::Variant::U16(x)) => Some(*x as u64),
+                                Some(okm_value::Variant::U32(x)) => Some(*x as u64),
+                                Some(okm_value::Variant::U64(x)) => Some(*x),
+                                _ => None,
+                            };
+                            if let Some(x) = as_u64 {
+                                map.insert(f.name.clone(), okm_value::Variant::U64(x));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let rv = R::try_from_map(&map)
+                    .map_err(|e| parquet::errors::ParquetError::General(e.to_string()))?;
                 collection
                     .put(&key, &rv)
                     .map_err(|e| parquet::errors::ParquetError::General(e.to_string()))?;
@@ -797,6 +827,7 @@ pub mod parquet_io {
             let mut props: Vec<Dict> = Vec::with_capacity(n);
             {
                 let store = self.store_mut();
+                let cschema = okm_core::schema::CollectionSchema::of::<okm_core::model::graph::EdgeKey, E>();
                 let mut ns_header = <E as Document>::PARTITION_PREFIX.to_vec();
                 ns_header.extend_from_slice(<E as Document>::NS_PREFIX);
                 for row in 0..n {
@@ -843,7 +874,35 @@ pub mod parquet_io {
                         dst,
                         predicate: predicates.value(row).to_string(),
                     });
-                    payloads.push(E::decode_payload(&payload));
+                    let mut map = okm_core::decode::decode_payload(&cschema, &payload)
+                        .map_err(|e| format!("edge payload decode: {e}"))?;
+                    for f in cschema.hot_fields.iter().chain(cschema.cold_fields.iter()) {
+                        match f.ty {
+                            okm_core::FieldType::Vocab(_) => {
+                                if let Some(okm_value::Variant::Bytes(raw)) = map.get(&f.name) {
+                                    let id = raw.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64);
+                                    map.insert(f.name.clone(), okm_value::Variant::U64(id));
+                                }
+                            }
+                            okm_core::FieldType::U8
+                            | okm_core::FieldType::U16
+                            | okm_core::FieldType::U32
+                            | okm_core::FieldType::U64 => {
+                                let as_u64 = match map.get(&f.name) {
+                                    Some(okm_value::Variant::U8(x)) => Some(*x as u64),
+                                    Some(okm_value::Variant::U16(x)) => Some(*x as u64),
+                                    Some(okm_value::Variant::U32(x)) => Some(*x as u64),
+                                    Some(okm_value::Variant::U64(x)) => Some(*x),
+                                    _ => None,
+                                };
+                                if let Some(x) = as_u64 {
+                                    map.insert(f.name.clone(), okm_value::Variant::U64(x));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    payloads.push(E::try_from_map(&map).map_err(|e| format!("edge payload map: {e}"))?);
                     props.push(variant_map(batch.column(c_variant), row)?);
                 }
             }

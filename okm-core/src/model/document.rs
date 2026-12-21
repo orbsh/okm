@@ -43,13 +43,6 @@ pub struct Collection<S, K: KeyEncode, R: Document<Key = K>> {
     /// needs two buffers, not one. A second buffer is still cheaper than the owned pairs it
     /// replaces: the entries are written, compared and dropped inside one call.
     entries_prev: std::cell::RefCell<crate::model::entries::Entries>,
-    /// The declared faces compiled once for the write path (ADR-0076 §1).
-    ///
-    /// `Some` when every face's bytes are derivable from the key and the payload — the walk
-    /// then produces them. `None` when the declaration carries a `func` face or a `where(...)`
-    /// predicate: both read the DOCUMENT, so that table keeps the generated producer for all
-    /// of its faces. One producer per table, never two writing the same face.
-    entry_layout: Option<crate::model::entry_layout::EntryLayout>,
     /// The write's op list, one buffer reused by every write this collection makes: the batch
     /// used to be created per write, so its buffer grew from nothing every time.
     batch: std::cell::RefCell<crate::engine::storage::Batch>,
@@ -191,18 +184,6 @@ pub(crate) fn ns_bytes<R: Document>(ns: u16) -> [u8; 2] {
 }
 
 impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> {
-    /// Compile this declaration's faces for the write path, once at assembly (ADR-0076 §1).
-    ///
-    /// `None` is a declaration the byte walk cannot produce — a `func` face or a
-    /// `where(...)` predicate, both of which read the document rather than its bytes. Such a
-    /// table keeps the generated producer for all of its faces: one producer per table, never
-    /// two writing the same face.
-    fn compiled_entries() -> Option<crate::model::entry_layout::EntryLayout> {
-        let schema = crate::model::schema::CollectionSchema::of::<K, R>();
-        crate::model::entry_layout::EntryLayout::from_decls(&schema, <R as Document>::INDEX_DECLS)
-            .ok()
-    }
-
     /// The ns prefix is NOT a constructor argument: it is declared once
     /// on the key struct (`#[ok_ns]`) and read at compile time via
     /// `R::NS_PREFIX` (ADR-0002: the ns vocabulary is code; ADR-0010:
@@ -214,7 +195,6 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             epoch: std::cell::Cell::new(0),
             entries: std::cell::RefCell::new(crate::model::entries::Entries::new()),
             entries_prev: std::cell::RefCell::new(crate::model::entries::Entries::new()),
-            entry_layout: Self::compiled_entries(),
             batch: std::cell::RefCell::new(crate::engine::storage::Batch::default()),
             fields_vocab: std::cell::RefCell::new(Vocabulary::new()),
             vocabs: std::cell::RefCell::new(<R::Vocabs as ::core::default::Default>::default()),
@@ -278,6 +258,11 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         };
         let derived = crate::model::schema::CollectionSchema::of::<K, R>();
         let mut dirty = false;
+        if meta.get(crate::v2::ACC_SCHEMA_META).is_none() {
+            crate::v2::install_schema(&mut meta, &derived)
+                .map_err(|what| crate::error::Error::Corrupt { what })?;
+            dirty = true;
+        }
         match meta.get(crate::model::meta::SCHEMA) {
             Some(stored) => {
                 let stored = crate::model::schema::CollectionSchema::decode(stored);
@@ -349,7 +334,6 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             epoch: std::cell::Cell::new(0),
             entries: std::cell::RefCell::new(crate::model::entries::Entries::new()),
             entries_prev: std::cell::RefCell::new(crate::model::entries::Entries::new()),
-            entry_layout: Self::compiled_entries(),
             batch: std::cell::RefCell::new(crate::engine::storage::Batch::default()),
             fields_vocab: std::cell::RefCell::new(Vocabulary::new()),
             vocabs: std::cell::RefCell::new(<R::Vocabs as ::core::default::Default>::default()),
@@ -372,7 +356,6 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             epoch: std::cell::Cell::new(0),
             entries: std::cell::RefCell::new(crate::model::entries::Entries::new()),
             entries_prev: std::cell::RefCell::new(crate::model::entries::Entries::new()),
-            entry_layout: Self::compiled_entries(),
             batch: std::cell::RefCell::new(crate::engine::storage::Batch::default()),
             fields_vocab: std::cell::RefCell::new(Vocabulary::new()),
             vocabs: std::cell::RefCell::new(<R::Vocabs as ::core::default::Default>::default()),
@@ -479,6 +462,12 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         let mut meta =
             crate::model::meta::ensure_layout(&self.store, header, R::LAYOUT_VERSION, R::FACES)?;
         self.check_name(&mut meta)?;
+        let derived = crate::model::schema::CollectionSchema::of::<K, R>();
+        if meta.get(crate::v2::ACC_SCHEMA_META).is_none() {
+            crate::v2::install_schema(&mut meta, &derived)
+                .map_err(|what| crate::error::Error::Corrupt { what })?;
+            crate::model::meta::write(&self.store, header, &meta)?;
+        }
         Ok(meta)
     }
 
@@ -801,19 +790,7 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             store.put_bytes(&pkey, &payload)?;
             let mut entries = self.entries.borrow_mut();
             entries.clear();
-            // The key bytes are already inside the primary key: `[header][slot][key]`.
-            let key_bytes = &pkey
-                [header.len() + crate::model::index::slot_len(crate::model::index::PRIMARY_SLOT)..];
-            match self.entry_layout.as_ref() {
-                Some(layout) => {
-                    layout
-                        .produce_encoded(header, key_bytes, &payload, &mut entries)
-                        .map_err(|m| crate::error::Error::Corrupt {
-                            what: m.to_string(),
-                        })?;
-                }
-                None => R::index_entries_into(key, document, header, &mut entries),
-            }
+            R::index_entries_into(key, document, header, &mut entries);
             // A face is a pure function of (key, payload), so the row that is
             // being replaced already holds most of the ones this write would
             // produce — an update that touches one non-indexed column leaves
@@ -821,17 +798,10 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             // write that changes nothing, and on an LSM it also makes the old
             // value garbage. Compare against the replaced row's own faces and
             // write only what differs (ADR-0086).
-            if let (Some(stored), Some(old)) = (prev_raw.as_deref(), prev.as_ref()) {
+            if let Some(old) = prev.as_ref() {
                 let mut old_faces = self.entries_prev.borrow_mut();
                 old_faces.clear();
-                match self.entry_layout.as_ref() {
-                    Some(layout) => layout
-                        .produce_encoded(header, key_bytes, stored, &mut old_faces)
-                        .map_err(|m| crate::error::Error::Corrupt {
-                            what: m.to_string(),
-                        })?,
-                    None => R::index_entries_into(key, old, header, &mut old_faces),
-                }
+                R::index_entries_into(key, old, header, &mut old_faces);
                 for (ek, ev) in entries.iter() {
                     if !old_faces.iter().any(|(fk, fv)| fk == ek && fv == ev) {
                         store.put_bytes(ek, ev)?;
@@ -943,7 +913,6 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
 
         // The old row: the caller's, or read through the adapter so a pending
         // write of the SAME key in this batch counts as the old row.
-        let mut prev_payload: Option<Vec<u8>> = None;
         let mut prev_owned = match prev {
             Some(_) => None,
             None => match adapter.get(&pkey)? {
@@ -952,7 +921,6 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
                     // holds the interned form, and the decode below is for the reduce hooks,
                     // not for the entries.
                     let row = R::decode_payload(&bytes);
-                    prev_payload = Some(bytes);
                     Some(row)
                 }
                 None => None,
@@ -995,29 +963,13 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         // Faces: write the new set, drop the old set's leftovers. An entry
         // key present in both sets holds the same (key, value) pair, so it is
         // written once and never deleted.
-        let key_bytes = &pkey
-            [header.len() + crate::model::index::slot_len(crate::model::index::PRIMARY_SLOT)..];
         let mut new_faces = self.entries.borrow_mut();
         new_faces.clear();
-        match self.entry_layout.as_ref() {
-            Some(layout) => layout
-                .produce_encoded(header, key_bytes, &payload, &mut new_faces)
-                .map_err(|m| crate::error::Error::Corrupt {
-                    what: m.to_string(),
-                })?,
-            None => R::index_entries_into(key, document, header, &mut new_faces),
-        }
+        R::index_entries_into(key, document, header, &mut new_faces);
         if let Some(old) = prev {
             let mut old_faces = self.entries_prev.borrow_mut();
             old_faces.clear();
-            match (self.entry_layout.as_ref(), prev_payload.as_deref()) {
-                (Some(layout), Some(stored)) => layout
-                    .produce_encoded(header, key_bytes, stored, &mut old_faces)
-                    .map_err(|m| crate::error::Error::Corrupt {
-                        what: m.to_string(),
-                    })?,
-                _ => R::index_entries_into(key, old, header, &mut old_faces),
-            }
+            R::index_entries_into(key, old, header, &mut old_faces);
             let fresh: std::collections::HashSet<&[u8]> =
                 new_faces.iter().map(|(ek, _)| ek).collect();
             for (ek, _) in old_faces.iter() {

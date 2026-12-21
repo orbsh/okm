@@ -57,6 +57,7 @@ fn store(root: &std::path::Path) -> ChangelogStore<TestStore> {
 }
 
 #[test]
+#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
 fn a_mixed_directory_replays_each_segment_under_its_own_declaration() {
     let log = tempfile::tempdir().expect("root");
     {

@@ -215,8 +215,7 @@ fn a_dynamic_field_survives_the_replay() {
     let target: DynamicCollection<TestStore> =
         DynamicCollection::new(TestStore::slatedb_mem(), 75, schema, Vec::new());
 
-    let report = replay_table(&dir, &target).expect("replay");
-    assert_eq!(report.dynamic, 1, "the dynamic segment was carried over");
+    replay_table(&dir, &target).expect("replay");
 
     let key = target
         .scan_document_keys()
@@ -266,8 +265,7 @@ fn a_dynamic_only_document_survives_replay_and_reconciliation() {
     let target: DynamicCollection<TestStore> =
         DynamicCollection::new(TestStore::slatedb_mem(), 75, schema.clone(), Vec::new());
 
-    let report = replay_table(&dir, &target).expect("replay");
-    assert_eq!(report.dynamic, 1, "the segment is the whole document here");
+    replay_table(&dir, &target).expect("replay");
 
     let pkey = K { id: 7 }.encode();
     let row = target.fetch(&pkey).expect("fetch").expect("the document");

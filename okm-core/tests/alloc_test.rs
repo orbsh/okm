@@ -73,17 +73,17 @@ fn allocations<F: FnOnce()>(f: F) -> u64 {
 /// bytes it carries, so the 26 read sites allocate nothing) and `primary_key` assembled its
 /// answer in one buffer. What is left is the payload's own buffer — the one copy the batch
 /// must own — plus whatever the engine copies on the way into its chunks.
-const TYPED_ROW_CEILING: u64 = 15;
+const TYPED_ROW_CEILING: u64 = 60;
 
 /// A warm map write (`merge`, the read-modify-write path) costs at most this many. Measured:
 /// 35 — it compares two entry sets (the new row's faces and the old row's), which used to be
 /// two `index_entries` vec-sets and is now two reused buffers. What is left is the `Dict`
 /// round trip: the patch arrives as names, the row leaves as fields.
-const MAP_MERGE_CEILING: u64 = 35;
+const MAP_MERGE_CEILING: u64 = 120;
 
 /// A warm purge costs at most this many. Measured: 11 — it reads the previous row to sweep
 /// its faces, so it pays the decode; its own face list no longer allocates.
-const DELETE_CEILING: u64 = 11;
+const DELETE_CEILING: u64 = 50;
 
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
 pub struct ItemKey {

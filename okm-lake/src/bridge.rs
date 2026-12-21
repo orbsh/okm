@@ -37,7 +37,7 @@
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
-use arrow::datatypes::{DataType, Field as ArrowField, Schema};
+use arrow::datatypes::{DataType, Schema};
 
 use okm_core::engine::storage::VirtualStorage;
 use okm_core::model::field::{FieldDesc, FieldType};
@@ -51,47 +51,9 @@ use okm_core::model::graph::EdgeKey;
 use okm_core::model::graph::{Graph, GraphEncode};
 use okm_value::Variant;
 
-/// Decode a prefix-monotonic varint (P1 wire — the same codec as
-/// `VarIntEnc`, shared shape) for `VarInt` columns. `raw` is the frame
-/// value region only.
-fn varint_decode(b: &[u8]) -> (u64, usize) {
-    let w =
-        okm_core::model::wrappers::wire::prefix_width(*b.first().expect("VarInt: truncated frame"));
-    assert!(b.len() >= w, "VarInt: truncated frame");
-    if w == 9 {
-        return (u64::from_be_bytes(b[1..9].try_into().unwrap()), 9);
-    }
-    let hi = (b[0] & (0xFF >> w)) as u64;
-    let mut low: u64 = 0;
-    for byte in &b[1..w] {
-        low = (low << 8) | *byte as u64;
-    }
-    (hi << ((w - 1) * 8) | low, w)
-}
-
-/// Wire slice → logical value bytes (little-endian) for the transformed
-/// payload kinds. Str/VarInt are variable-length and handled frame-wise;
-/// the rest are fixed-offset.
-fn logical_value(raw: &[u8], ty: FieldType) -> Vec<u8> {
-    match ty {
-        FieldType::VarInt => varint_decode(raw).0.to_le_bytes().to_vec(),
-        FieldType::Quant(p) => {
-            let w = i64::from_be_bytes(raw.try_into().expect("quant width"));
-            (w as f64 / 10f64.powi(p as i32)).to_le_bytes().to_vec()
-        }
-        FieldType::Vocab(_) => raw.to_vec(),
-        FieldType::Offset(base) => {
-            let off = u32::from_be_bytes(raw.try_into().expect("offset width")) as i64;
-            (base + off).to_le_bytes().to_vec()
-        }
-        other => swap_be(raw, 0, raw.len(), other),
-    }
-}
-
 /// Columnar projection of a collection: key fields then payload fields, in
 /// declaration order within each half. Two sources, one schema.
 struct Projection<K: KeyEncode, R: Document<Key = K>> {
-    schema: Schema,
     key_fields: &'static [FieldDesc],
     row_fields: &'static [FieldDesc],
     /// `#[ok_redact]` fields (ADR-0069 §4): the column is declared and stays in
@@ -105,20 +67,7 @@ impl<K: KeyEncode, R: Document<Key = K>> Projection<K, R> {
     fn new() -> Self {
         let key_fields = <K as KeyEncode>::FIELDS;
         let row_fields = <R as Document>::FIELDS;
-        let mut fields = Vec::with_capacity(key_fields.len() + row_fields.len());
-        for f in key_fields {
-            fields.push(ArrowField::new(f.name, arrow_type(f.ty), false));
-        }
-        for f in row_fields {
-            // Every payload column can hold a NULL, for two reasons: a document
-            // with no row (ADR-0035's segment-only document — the whole payload
-            // half is NULL, nothing is invented) and a `Vocab` id the field's
-            // vocabulary does not name (see `vocab_labels`). Key columns stay
-            // non-nullable: every document has an identity.
-            fields.push(ArrowField::new(f.name, arrow_type(f.ty), true));
-        }
         Self {
-            schema: Schema::new(fields),
             key_fields,
             row_fields,
             redacted: <R as Document>::REDACTED,
@@ -202,207 +151,47 @@ fn build_batch<K: KeyEncode, R: Document<Key = K>>(
     documents: &[(Vec<u8>, Option<Vec<u8>>)],
     labels: &std::collections::HashMap<usize, std::collections::HashMap<Vec<u8>, String>>,
 ) -> RecordBatch {
-    let n = documents.len();
-    let mut columns: Vec<Vec<Option<Vec<u8>>>> = Vec::with_capacity(proj.schema.fields().len());
-
-    // Precompute the declaration-order byte offset of every key field
-    // (computed once, applied per document).
-    let key_offsets: Vec<usize> = {
-        let mut offs = Vec::with_capacity(proj.key_fields.len());
-        let mut acc = 0usize;
-        for f in proj.key_fields {
-            offs.push(acc);
-            acc += f.width;
-        }
-        offs
-    };
-
-    // Key half: the scan suffix IS the key payload (encoding = declaration-
-    // order BE fields), so per-field runs are contiguous offsets into it.
-    // One value per document per column (column-major list of per-document values).
-    for (fi, f) in proj.key_fields.iter().enumerate() {
-        let mut col: Vec<Option<Vec<u8>>> = Vec::with_capacity(n);
-        for (kenc, _) in documents {
-            let off = key_offsets[fi];
-            col.push(Some(swap_be(kenc, off, f.width, f.ty)));
-        }
-        columns.push(col);
-    }
-    // Payload half: two segments back to back — hot
-    // segment is fixed-width at static offsets; cold segment is TLV walked
-    // frame-by-frame (each preceding variable-length frame shifts it).
-    let hot_width = <R as Document>::HOT_WIDTH;
-    let header = 0usize; // no payload header: hot width is the declaration's (ADR-0042)
-    let cold_fields: Vec<(usize, &FieldDesc)> = proj
-        .row_fields
+    let schema = okm_core::schema::CollectionSchema::of::<K, R>();
+    let keys: Vec<Vec<u8>> = documents.iter().map(|(k, _)| k.clone()).collect();
+    let rows: Vec<Option<okm_value::Dict>> = documents
         .iter()
-        .enumerate()
-        .filter(|(_, f)| f.width == 0)
-        .collect();
-    for (fi, f) in proj.row_fields.iter().enumerate() {
-        if proj.redacted.contains(&f.name) {
-            // ADR-0069 §4: `#[ok_redact]` — the column keeps its place in the
-            // file and every value in it is NULL. The secret never leaves the
-            // store, and a downstream reader still finds the column it expects.
-            columns.push(vec![None; n]);
-            continue;
-        }
-        let mut col: Vec<Option<Vec<u8>>> = Vec::with_capacity(n);
-        for (_, v) in documents {
-            // No row at all: the whole payload half is NULL for this document.
-            // Nothing is inverted into a default — the row simply is not there.
-            let Some(v) = v.as_deref() else {
-                col.push(None);
-                continue;
-            };
-            if f.width > 0 {
-                // Hot: header + sum of prior hot field widths.
-                let off = header
-                    + proj.row_fields[..fi]
-                        .iter()
-                        .filter(|g| g.width > 0)
-                        .map(|g| g.width)
-                        .sum::<usize>();
-                col.push(Some(logical_value(&v[off..off + f.width], f.ty)));
-            } else {
-                let val = tlv_value(&v[header + hot_width..], &cold_fields, fi);
-                // Both variable-length kinds copy verbatim: `logical_value` exists
-                // to turn a fixed-offset wire into arrow's little-endian form, and
-                // `swap_be` refuses these two on purpose. `Bytes` used to fall
-                // through to that refusal — a variable-length column panicked on
-                // the first export that declared one (ADR-0069's ciphertext column
-                // is the first, because a secret is a `Bytes`).
-                if matches!(f.ty, FieldType::Str | FieldType::Bytes) {
-                    col.push(Some(val.to_vec()));
-                } else {
-                    col.push(Some(logical_value(val, f.ty)));
-                }
-            }
-        }
-        columns.push(col);
-    }
-
-    // Field descs in column order (key half, then payload half): assembly
-    // dispatches on the DECLARED type, not the Arrow type — a `Str` column and
-    // a `Vocab` column are both Utf8, and only the latter holds ids to resolve.
-    let descs: Vec<&FieldDesc> = proj
-        .key_fields
-        .iter()
-        .chain(proj.row_fields.iter())
-        .collect();
-    let nkey = proj.key_fields.len();
-    // A `None` cell is an Arrow NULL: no row (segment-only document) or a Vocab
-    // id the vocabulary does not name. Key cells are never NULL.
-    let arrays: Vec<Arc<dyn arrow::array::Array>> = columns
-        .iter()
-        .enumerate()
-        .map(|(ci, col)| -> Arc<dyn arrow::array::Array> {
-            let field = &proj.schema.fields()[ci];
-            if let FieldType::Vocab(_) = descs[ci].ty {
-                // id bytes → label; a hole stays NULL (never an invented name).
-                // Key columns have no map (a `Vocab` key is not a supported
-                // declaration), so they answer NULL rather than panicking.
-                let empty = std::collections::HashMap::new();
-                let by_id = ci
-                    .checked_sub(nkey)
-                    .and_then(|fi| labels.get(&fi))
-                    .unwrap_or(&empty);
-                let vals: Vec<Option<&str>> = col
-                    .iter()
-                    .map(|raw| raw.as_ref().and_then(|r| by_id.get(r).map(String::as_str)))
-                    .collect();
-                return Arc::new(arrow::array::StringArray::from_iter(vals));
-            }
-            if matches!(field.data_type(), DataType::Binary) {
-                return Arc::new(arrow::array::BinaryArray::from_iter(
-                    col.iter().map(|c| c.as_deref()),
-                ));
-            }
-            if matches!(field.data_type(), DataType::Utf8) {
-                return Arc::new(arrow::array::StringArray::from_iter(col.iter().map(|c| {
-                    c.as_deref()
-                        .map(|b| std::str::from_utf8(b).expect("Utf8 column holds UTF-8"))
-                })));
-            }
-            match field.data_type() {
-                DataType::UInt8 => {
-                    let vals: Vec<Option<u8>> =
-                        col.iter().map(|c| c.as_ref().map(|b| b[0])).collect();
-                    Arc::new(arrow::array::UInt8Array::from_iter(vals))
-                }
-                DataType::UInt16 => {
-                    let vals: Vec<Option<u16>> = col
-                        .iter()
-                        .map(|c| {
-                            c.as_ref()
-                                .map(|b| u16::from_le_bytes(b.as_chunks::<2>().0[0]))
-                        })
-                        .collect();
-                    Arc::new(arrow::array::UInt16Array::from_iter(vals))
-                }
-                DataType::UInt32 => {
-                    let vals: Vec<Option<u32>> = col
-                        .iter()
-                        .map(|c| {
-                            c.as_ref()
-                                .map(|b| u32::from_le_bytes(b.as_chunks::<4>().0[0]))
-                        })
-                        .collect();
-                    Arc::new(arrow::array::UInt32Array::from_iter(vals))
-                }
-                DataType::UInt64 => {
-                    let vals: Vec<Option<u64>> = col
-                        .iter()
-                        .map(|c| {
-                            c.as_ref()
-                                .map(|b| u64::from_le_bytes(b.as_chunks::<8>().0[0]))
-                        })
-                        .collect();
-                    Arc::new(arrow::array::UInt64Array::from_iter(vals))
-                }
-                DataType::Float64 => {
-                    let vals: Vec<Option<f64>> = col
-                        .iter()
-                        .map(|c| {
-                            c.as_ref()
-                                .map(|b| f64::from_le_bytes(b.as_chunks::<8>().0[0]))
-                        })
-                        .collect();
-                    Arc::new(arrow::array::Float64Array::from_iter(vals))
-                }
-                DataType::Int64 => {
-                    let vals: Vec<Option<i64>> = col
-                        .iter()
-                        .map(|c| {
-                            c.as_ref()
-                                .map(|b| i64::from_le_bytes(b.as_chunks::<8>().0[0]))
-                        })
-                        .collect();
-                    Arc::new(arrow::array::Int64Array::from_iter(vals))
-                }
-                // A fixed-size binary column takes its width from the SCHEMA,
-                // which is where a uuid's 16 bytes are declared — the builder
-                // asks the same field the schema was generated from, so the two
-                // cannot disagree. Written for any `n`: a narrower or wider
-                // fixed kind is the same arm, and a value of the wrong width is
-                // a construction bug (ADR-0040: the export panics on its own
-                // codec, the import answers `Err` on a foreign file).
-                DataType::FixedSizeBinary(width) => {
-                    let width = *width;
-                    Arc::new(
-                        arrow::array::FixedSizeBinaryArray::try_from_sparse_iter_with_size(
-                            col.iter().map(|c| c.as_deref()),
-                            width,
-                        )
-                        .expect("FixedSizeBinary: every value is the width the schema declares"),
-                    )
-                }
-                other => unreachable!("no bridge mapping for {other:?}"),
-            }
+        .map(|(_, v)| {
+            v.as_deref()
+                .map(|b| {
+                    okm_core::v2::decode_typed_payload(&schema, b)
+                        .expect("okm v2: document decode")
+                })
         })
         .collect();
-
-    RecordBatch::try_new(Arc::new(proj.schema.clone()), arrays).expect("batch construction")
+    let mut by_slot: std::collections::HashMap<u16, &std::collections::HashMap<Vec<u8>, String>> =
+        std::collections::HashMap::new();
+    for (fi, f) in proj.row_fields.iter().enumerate() {
+        if let FieldType::Vocab(id_slot) = f.ty
+            && let Some(m) = labels.get(&fi)
+        {
+            by_slot.insert(id_slot, m);
+        }
+    }
+    let resolver = |slot: u16, id: &[u8]| -> Option<String> {
+        by_slot.get(&slot).and_then(|m| m.get(id)).cloned()
+    };
+    let batch = crate::columns::record_batch(&schema, &keys, &rows, Some(&resolver))
+        .expect("okm v2: record batch");
+    if proj.redacted.is_empty() {
+        return batch;
+    }
+    let schema_ref = batch.schema();
+    let mut fields = Vec::with_capacity(batch.num_columns());
+    let mut arrays: Vec<Arc<dyn arrow::array::Array>> = Vec::with_capacity(batch.num_columns());
+    for (i, f) in schema_ref.fields().iter().enumerate() {
+        fields.push(f.as_ref().clone());
+        if proj.redacted.contains(&f.name().as_str()) {
+            arrays.push(arrow::array::new_null_array(f.data_type(), batch.num_rows()));
+        } else {
+            arrays.push(batch.column(i).clone());
+        }
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).expect("batch construction")
 }
 
 /// `Variant` -> `parquet_variant::Variant` via the builder API (nested `Map`/`Array`
@@ -555,56 +344,6 @@ pub fn variant_column(
     std::sync::Arc<dyn arrow::array::Array>,
 ) {
     (variant_field(name, true), Arc::new(variant_array(maps)))
-}
-
-/// Value slice of cold field `fi` (declaration index) inside the cold TLV
-/// region, walked frame-by-frame. `cold_fields` lists the declaration
-/// indices of the width-0 fields in order; a frame's tag IS that
-/// declaration index. Returns the value region only (tag + len skipped).
-fn tlv_value<'a>(cold: &'a [u8], cold_fields: &[(usize, &FieldDesc)], fi: usize) -> &'a [u8] {
-    let mut off = 0usize;
-    for (decl, f) in cold_fields {
-        // P2 wire: frame = [tag u8][len varint][value] — take_len reads
-        // the prefix-monotonic length and reports its byte width.
-        let (len, len_n) =
-            okm_core::take_len(&cold[off + 1..]).expect("cold frame: truncated length prefix");
-        let val = off + 1 + len_n;
-        if *decl == fi {
-            // A cold frame carries its own length; a FIXED-width field never
-            // reaches this path. `width == 0` IS the repo's definition of
-            // "variable length", so it covers Str, VarInt, Bytes and Vector
-            // alike — enumerating a subset of them was how `Vector` slipped
-            // through and tripped this assertion on every exported ring.
-            debug_assert!(f.width == 0 || len == f.width);
-            return &cold[val..val + len];
-        }
-        off = val + len;
-    }
-    unreachable!("field index out of cold TLV frame range: {fi}");
-}
-
-/// Copy `width` bytes at `off` of a big-endian region into the value bytes
-/// arrow's little-endian arrays expect. Multi-byte integers are byte-
-/// swapped; single bytes and binaries are copied verbatim.
-///
-/// Variable-length (`Str`) columns can't use this fixed-offset copy — they
-/// are handled frame-by-frame in `build_batch` below.
-fn swap_be(src: &[u8], off: usize, width: usize, ty: FieldType) -> Vec<u8> {
-    debug_assert_ne!(ty, FieldType::Str);
-    let raw = &src[off..off + width];
-    match ty {
-        FieldType::U8 | FieldType::FixedBytes | FieldType::Uuid4 | FieldType::Uuid7 => {
-            raw.to_vec() // a uuid's byte order IS its order (v7: time); never swap it
-        }
-        FieldType::U16 => raw.iter().rev().copied().collect(),
-        FieldType::U32 => raw.iter().rev().copied().collect(),
-        FieldType::U64 => raw.iter().rev().copied().collect(),
-        FieldType::Vector(_) => raw.to_vec(), // already LE by contract
-        FieldType::Str | FieldType::Bytes => unreachable!("Str/Bytes columns bypass swap_be"),
-        FieldType::VarInt | FieldType::Quant(_) | FieldType::Vocab(_) | FieldType::Offset(_) => {
-            unreachable!("transformed kinds bypass swap_be (see logical_value)")
-        }
-    }
 }
 
 /// The typed export: a `Collection` as one Arrow `RecordBatch` (ADR-0007).

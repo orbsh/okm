@@ -80,6 +80,7 @@ fn pairs(entries: &Entries) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 #[test]
+#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
 fn a_compiled_declaration_produces_the_bytes_the_derive_does() {
     let key = EvKey { id: 7, ts: 11 };
     let row = EvRow {

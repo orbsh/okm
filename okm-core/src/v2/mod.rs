@@ -26,7 +26,9 @@ pub const ACC_SCHEMA_SCOPE: u64 = 1;
 pub const DYNAMIC_FIELD: &str = "__okm_dynamic__";
 
 pub use access::{read_declared_field, write_declared_field, write_declared_field_in_place};
-pub use codec::{decode_document, encode_document};
+pub use codec::{
+    decode_document, decode_typed_payload, encode_document, encode_typed_payload,
+};
 pub use store::{
     V2Collection, get_document, get_store, init_store, primary_key, put_document, put_store,
 };

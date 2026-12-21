@@ -225,3 +225,32 @@ pub(super) fn load_name_vocab<S: VirtualStorage + ?Sized>(
     let names: Vec<&str> = pairs.iter().map(|(_, name)| name.as_str()).collect();
     Vocab::from_names(VocabId(ACC_SCHEMA_SCOPE + 1), names).map_err(|e| e.to_string())
 }
+
+
+/// Encode a declared-field map as one merged v2 document (no dynamic names).
+pub fn encode_typed_payload(
+    schema: &crate::schema::CollectionSchema,
+    map: &okm_value::Dict,
+) -> Result<Vec<u8>, String> {
+    let acc_schema = super::schema_for(schema)?;
+    let mut vocab = acc::Vocab::from_names(
+        acc::VocabId(super::ACC_SCHEMA_SCOPE + 1),
+        Vec::<&'static str>::new(),
+    )
+    .map_err(|e| e.to_string())?;
+    encode_document(schema, &acc_schema, map, &mut vocab)
+}
+
+/// Decode one merged v2 document into its declared-field map (no dynamic vocab).
+pub fn decode_typed_payload(
+    schema: &crate::schema::CollectionSchema,
+    payload: &[u8],
+) -> Result<okm_value::Dict, String> {
+    let acc_schema = super::schema_for(schema)?;
+    let vocab = acc::Vocab::from_names(
+        acc::VocabId(super::ACC_SCHEMA_SCOPE + 1),
+        Vec::<&'static str>::new(),
+    )
+    .map_err(|e| e.to_string())?;
+    decode_document(schema, &acc_schema, payload, &vocab)
+}

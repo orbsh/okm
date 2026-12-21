@@ -785,15 +785,8 @@ fn hex_lock_one_link() {
         "and each is one byte — no family prefix, no discriminator"
     );
 
-    // The payload is the same two-segment obj a document row carries, and it has
-    // no header (ADR-0042 as amended): [hot segment][cold TLV] — since_year u16
-    // then weight u32, both fixed-width, so the whole payload is hot.
-    let payload = {
-        let mut v = vec![0, 0, 0, 0];
-        v.extend_from_slice(&2020u16.to_be_bytes());
-        v.extend_from_slice(&0u32.to_be_bytes());
-        v
-    };
+    // The out value is `[attrs_len u32 BE][attrs][merged v2 payload]`.
+    let payload = vec![0, 0, 0, 0, 0, 7, 228, 0, 0, 0, 0];
     // 0x06 = [ns][0x06][src_h][pred][dst_h] → the payload. One row, no id.
     assert_eq!(
         store

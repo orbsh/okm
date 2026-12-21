@@ -377,10 +377,63 @@ pub trait Document: Sized + Clone {
     /// split point of the two segments (hot walk ends, cold TLV walk
     /// begins). Empty hot segment = 0.
     const HOT_WIDTH: usize = 0;
-    /// TLV payload encoding of the attribute fields.
-    fn encode_payload(&self) -> Vec<u8>;
-    /// Decode payload; `b` holds only the two-segment region (no key bytes).
-    fn decode_payload(b: &[u8]) -> Self;
+    /// Merged v2 payload encoding: one acc document from the field map.
+    fn encode_payload(&self) -> Vec<u8> {
+        let schema = crate::schema::CollectionSchema::of::<Self::Key, Self>();
+        let acc_schema = crate::v2::schema_for(&schema).expect("okm v2: schema projection");
+        let mut vocab = acc::Vocab::from_names(
+            acc::VocabId(crate::v2::ACC_SCHEMA_SCOPE + 1),
+            Vec::<&'static str>::new(),
+        )
+        .expect("okm v2: empty vocabulary");
+        crate::v2::encode_document(&schema, &acc_schema, &self.__okm_payload_map(), &mut vocab)
+            .expect("okm v2: document encode")
+    }
+    /// Decode merged v2 payload.
+    fn decode_payload(b: &[u8]) -> Self {
+        let schema = crate::schema::CollectionSchema::of::<Self::Key, Self>();
+        let acc_schema = crate::v2::schema_for(&schema).expect("okm v2: schema projection");
+        let vocab = acc::Vocab::from_names(
+            acc::VocabId(crate::v2::ACC_SCHEMA_SCOPE + 1),
+            Vec::<&'static str>::new(),
+        )
+        .expect("okm v2: empty vocabulary");
+        let mut map = crate::v2::decode_document(&schema, &acc_schema, b, &vocab)
+            .expect("okm v2: document decode");
+        for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
+            let Some(value) = map.get_mut(&f.name) else { continue };
+            match f.ty {
+                crate::field::FieldType::Vocab(_) => {
+                    if let okm_value::Variant::Bytes(raw) = value {
+                        let id = raw.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64);
+                        *value = okm_value::Variant::U64(id);
+                    }
+                }
+                crate::field::FieldType::U8
+                | crate::field::FieldType::U16
+                | crate::field::FieldType::U32
+                | crate::field::FieldType::U64 => {
+                    let as_u64 = match value {
+                        okm_value::Variant::U8(x) => Some(*x as u64),
+                        okm_value::Variant::U16(x) => Some(*x as u64),
+                        okm_value::Variant::U32(x) => Some(*x as u64),
+                        okm_value::Variant::U64(x) => Some(*x),
+                        _ => None,
+                    };
+                    if let Some(x) = as_u64 {
+                        *value = okm_value::Variant::U64(x);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self::try_from_map(&map).expect("okm v2: document from map")
+    }
+    /// Payload map: semantic map by default; declarations override categorical
+    /// fields with their interned id so the wire encoder can see the id.
+    fn __okm_payload_map(&self) -> Dict {
+        self.to_map()
+    }
     /// `(entry key, entry value)` pairs for the faces whose data comes from the
     /// KEY alone — lead faces (ADR-0054) — in slot order.
     ///

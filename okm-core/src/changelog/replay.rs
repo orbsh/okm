@@ -44,7 +44,7 @@
 
 use super::{baseline_segments, read_sealed, sealed_segments};
 use crate::VirtualStorage;
-use crate::decode::{decode_key, decode_payload};
+use crate::decode::decode_key;
 use crate::{OP_DELETE, OP_PUT, PRIMARY_SLOT};
 use okm_value::{Dict, Variant};
 use std::collections::HashMap;
@@ -365,6 +365,11 @@ fn ordered_segments(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(ordered)
 }
 
+/// Decode one stored row through the merged v2 codec.
+fn v2_row(schema: &crate::schema::CollectionSchema, payload: &[u8]) -> Result<Dict, String> {
+    crate::v2::decode_typed_payload(schema, payload).map_err(|e| e.to_string())
+}
+
 /// Decode one captured row into the document the target's write path expects.
 ///
 /// Two id translations, in this order: the log's label frames name the ids the
@@ -379,7 +384,7 @@ fn row_of<S: crate::VirtualStorage>(
     payload: &[u8],
     labels: &HashMap<(u16, Vec<u8>), String>,
 ) -> Result<Dict, String> {
-    let mut row = decode_payload(schema, payload).map_err(|e| e.to_string())?;
+    let mut row = v2_row(schema, payload)?;
     let _key = decode_key(schema, suffix).map_err(|e| e.to_string())?;
     for field in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
         let crate::FieldType::Vocab(face) = field.ty else {
@@ -474,7 +479,7 @@ where
     let mut present: HashMap<Vec<u8>, ()> = HashMap::with_capacity(face.len());
     for (pkey, payload) in face {
         present.insert(pkey.clone(), ());
-        let mut row = decode_payload(schema, &payload).map_err(|e| e.to_string())?;
+        let mut row = v2_row(schema, &payload)?;
         // The old store's own vocabulary names the ids in its own rows — the one
         // place they are still resolvable after the log's label frames are gone.
         for field in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {

@@ -120,18 +120,36 @@ pub(super) fn encode_declared_value(f: &FieldSchema, v: &Variant) -> Result<Vec<
     match ty {
         FieldType::U8 => match v {
             Variant::U8(x) => Ok(vec![*x]),
+            Variant::U16(x) => u8::try_from(*x).map(|x| vec![x]).map_err(|_| bad("U8")),
+            Variant::U32(x) => u8::try_from(*x).map(|x| vec![x]).map_err(|_| bad("U8")),
+            Variant::U64(x) => u8::try_from(*x).map(|x| vec![x]).map_err(|_| bad("U8")),
+            Variant::I64(x) => i8::try_from(*x)
+                .map(|x| vec![x as u8])
+                .map_err(|_| bad("U8")),
             _ => Err(bad("U8")),
         },
         FieldType::U16 => match v {
             Variant::U16(x) => Ok(x.to_be_bytes().to_vec()),
+            Variant::U8(x) => Ok((*x as u16).to_be_bytes().to_vec()),
+            Variant::U32(x) => u16::try_from(*x).map(|x| x.to_be_bytes().to_vec()).map_err(|_| bad("U16")),
+            Variant::U64(x) => u16::try_from(*x).map(|x| x.to_be_bytes().to_vec()).map_err(|_| bad("U16")),
+            Variant::I64(x) => i16::try_from(*x).map(|x| (x as u16).to_be_bytes().to_vec()).map_err(|_| bad("U16")),
             _ => Err(bad("U16")),
         },
         FieldType::U32 => match v {
             Variant::U32(x) => Ok(x.to_be_bytes().to_vec()),
+            Variant::U8(x) => Ok((*x as u32).to_be_bytes().to_vec()),
+            Variant::U16(x) => Ok((*x as u32).to_be_bytes().to_vec()),
+            Variant::U64(x) => u32::try_from(*x).map(|x| x.to_be_bytes().to_vec()).map_err(|_| bad("U32")),
+            Variant::I64(x) => i32::try_from(*x).map(|x| (x as u32).to_be_bytes().to_vec()).map_err(|_| bad("U32")),
             _ => Err(bad("U32")),
         },
         FieldType::U64 => match v {
             Variant::U64(x) => Ok(x.to_be_bytes().to_vec()),
+            Variant::U8(x) => Ok((*x as u64).to_be_bytes().to_vec()),
+            Variant::U16(x) => Ok((*x as u64).to_be_bytes().to_vec()),
+            Variant::U32(x) => Ok((*x as u64).to_be_bytes().to_vec()),
+            Variant::I64(x) => Ok((*x as u64).to_be_bytes().to_vec()),
             _ => Err(bad("U64")),
         },
         FieldType::FixedBytes => match v {
@@ -157,6 +175,18 @@ pub(super) fn encode_declared_value(f: &FieldSchema, v: &Variant) -> Result<Vec<
         },
         FieldType::Vocab(_) => match v {
             Variant::U8(x) => Ok(vec![*x]),
+            Variant::U16(x) => {
+                let b = x.to_be_bytes();
+                if f.width <= 2 { Ok(b[2 - f.width..].to_vec()) } else { Err(bad("Vocab id width")) }
+            }
+            Variant::U32(x) => {
+                let b = x.to_be_bytes();
+                if f.width <= 4 { Ok(b[4 - f.width..].to_vec()) } else { Err(bad("Vocab id width")) }
+            }
+            Variant::U64(x) => {
+                let b = x.to_be_bytes();
+                if f.width <= 8 { Ok(b[8 - f.width..].to_vec()) } else { Err(bad("Vocab id width")) }
+            }
             Variant::Bytes(b) if b.len() == f.width => Ok(b.clone()),
             _ => Err(bad("Vocab id")),
         },
@@ -173,7 +203,21 @@ pub(super) fn encode_declared_value(f: &FieldSchema, v: &Variant) -> Result<Vec<
             _ => Err(bad("16-byte uuid")),
         },
         FieldType::Vector(_) => match v {
-            Variant::Bytes(b) => Ok(b.clone()),
+            Variant::Bytes(b) => {
+                if let Some(n) = f.expect_len {
+                    let got = if b.len() >= 4 {
+                        u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize
+                    } else {
+                        usize::MAX
+                    };
+                    if got != n {
+                        return Err(format!(
+                            "count {got} violates the #[ok_len({n})] contract"
+                        ));
+                    }
+                }
+                Ok(b.clone())
+            }
             _ => Err(bad("Vector frame bytes")),
         },
     }
