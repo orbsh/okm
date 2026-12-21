@@ -1241,7 +1241,7 @@ mod bin {
         }
     }
 
-    pub(super) fn decode(bytes: &[u8]) -> CollectionSchema {
+    pub(crate) fn decode(bytes: &[u8]) -> CollectionSchema {
         let mut c = Cursor::new(bytes);
         let fmt = c.u8();
         assert_eq!(

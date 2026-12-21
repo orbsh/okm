@@ -375,3 +375,15 @@ fn declared_field_access_reads_and_patches_alone() {
     dyn_col.put(&dkey, &dynamic_only_doc(1)).expect("dyn put");
     assert!(dyn_col.fetch_field(&dkey, "level").is_err());
 }
+
+#[test]
+fn open_reconstructs_table_from_meta() {
+    let col = v2::V2Collection::new(TestStore::default(), schema()).expect("new");
+    col.ensure_layout().expect("layout");
+    let key = pkey(9);
+    col.put(&key, &doc(9)).expect("put");
+    let store = col.into_store();
+    let opened = v2::V2Collection::open(store, 78).expect("open");
+    assert_eq!(opened.schema().ns_prefix, schema().ns_prefix);
+    assert_eq!(opened.fetch(&key).expect("fetch").expect("present"), doc(9));
+}

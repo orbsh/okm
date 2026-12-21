@@ -9,9 +9,7 @@ use crate::engine::storage::VirtualStorage;
 use crate::model::meta::TableMeta;
 use crate::model::schema::CollectionSchema;
 
-use super::access::{
-    read_declared_field, write_declared_field, write_declared_field_in_place,
-};
+use super::access::{read_declared_field, write_declared_field, write_declared_field_in_place};
 use super::codec::{
     collect_dynamic_names, decode_document, decode_document_with_scope, encode_document,
     load_name_vocab,
@@ -113,6 +111,41 @@ impl<S: VirtualStorage> V2Collection<S> {
             acc_schema,
             vocab_cache: std::cell::RefCell::new(None),
         })
+    }
+
+    /// Open an already attached v2 table from the store's meta row (schema + `acc_schema`
+    /// vocabulary), without carrying a declaration. Mirrors `DynamicCollection::open`: the row
+    /// supplies the schema and the generation header decides where the table lives.
+    pub fn open(store: S, ns: u16) -> Result<Self, String> {
+        let (_, header, row) = crate::model::meta::current(&store, &ns.to_be_bytes(), 0)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                format!("ns {ns}: the store has no meta row for this table; attach it first")
+            })?;
+        let stored = row
+            .get(crate::model::meta::SCHEMA)
+            .ok_or_else(|| format!("ns {ns}: the meta row names no schema"))?;
+        let schema = CollectionSchema::decode(stored);
+        let agrees = schema.ns_prefix.len() == header.len()
+            && schema.ns_prefix[header.len() - 2] & 0x7F == header[header.len() - 2] & 0x7F
+            && schema.ns_prefix[header.len() - 1] == header[header.len() - 1];
+        if !agrees {
+            return Err(format!(
+                "ns {ns}: the meta row describes another ns (schema ns_prefix {:?}, header {:?})",
+                schema.ns_prefix, header
+            ));
+        }
+        let acc_schema = load_schema(&row)?;
+        Ok(Self {
+            store,
+            schema,
+            acc_schema,
+            vocab_cache: std::cell::RefCell::new(None),
+        })
+    }
+
+    pub fn into_store(self) -> S {
+        self.store
     }
 
     pub fn schema(&self) -> &CollectionSchema {
