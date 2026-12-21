@@ -42,9 +42,6 @@ pub struct DynamicCollection<S: VirtualStorage> {
     pub(crate) ns: Vec<u8>,
     /// The compiled route, for a handle that READ its declaration (ADR-0074 §5).
     plan: Option<crate::model::table_plan::TablePlan>,
-    /// Legacy plan-surface helpers kept until `dynamic_plan` is removed.
-    entry_layout: Result<crate::model::entry_layout::EntryLayout, String>,
-    entries: std::cell::RefCell<crate::model::entries::Entries>,
     /// Single-writer by construction, not by convention: `!Sync`.
     _owned: std::marker::PhantomData<std::cell::Cell<()>>,
 }
@@ -99,7 +96,6 @@ impl<S: VirtualStorage> DynamicCollection<S> {
         indexes: Vec<AccessMethod>,
         reduces: Vec<ReduceSpec>,
     ) -> Self {
-        let entry_layout = Self::compile_entries(&schema, &indexes);
         let address = crate::model::table_plan::address_for(&schema, ns);
         let inner = V2Collection::from_declaration(store, schema.clone(), indexes, reduces);
         Self {
@@ -107,8 +103,6 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             schema,
             ns: address,
             plan: None,
-            entry_layout,
-            entries: std::cell::RefCell::new(crate::model::entries::Entries::new()),
             _owned: std::marker::PhantomData,
         }
     }
@@ -121,15 +115,11 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             .ok_or_else(|| format!("ns {ns}: the store has no meta row for this table"))?;
         let schema = inner.schema().clone();
         let plan = crate::model::table_plan::TablePlan::compile(&schema);
-        let entry_layout = crate::model::entry_layout::EntryLayout::compile(&schema, &[])
-            .map_err(|unsupported| unsupported.to_string());
         Ok(Self {
             inner,
             schema,
             ns: header,
             plan: Some(plan),
-            entry_layout,
-            entries: std::cell::RefCell::new(crate::model::entries::Entries::new()),
             _owned: std::marker::PhantomData,
         })
     }
@@ -527,89 +517,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             ));
         }
         index.validate(&self.schema)?;
-        self.inner.declare_index(index)?;
-        self.entry_layout = Self::compile_entries(&self.schema, self.inner.indexes());
-        self.entry_layout.as_ref().map_err(Clone::clone).map(|_| ())
-    }
-
-    /// The `Plain` faces compiled once, as the write path walks them (ADR-0076 §1).
-    ///
-    /// The callable forms are deliberately NOT compiled: a `Func` segment IS its callable's
-    /// result and a `Partial` face's admission is a predicate over the document — neither is in
-    /// the declaration bytes — while a `Path` segment resolves out of the dynamic segment, which
-    /// the payload does not carry. Those keep their runtime producers
-    /// ([`access_method::callable_entries`](crate::model::access_method::callable_entries),
-    /// `path_index_entries`); one producer per face.
-    ///
-    /// `Err` is the compile's refusal verbatim, so the caller sees the same sentence on the
-    /// declaration that a write used to answer with.
-    fn compile_entries(
-        schema: &CollectionSchema,
-        indexes: &[AccessMethod],
-    ) -> Result<crate::model::entry_layout::EntryLayout, String> {
-        use crate::model::access_method::AccessMethodKind;
-        use crate::model::entry_layout::{EntryLayout, FaceDecl};
-
-        let plain: Vec<&AccessMethod> = indexes
-            .iter()
-            .filter(|i| matches!(&i.kind, AccessMethodKind::Plain))
-            .collect();
-        // The compiler reads `&[&str]`, the runtime declaration holds `Vec<String>`: one borrow
-        // level flattened for the call. Nothing outlives it — `compile` copies what it needs.
-        let fields: Vec<Vec<&str>> = plain
-            .iter()
-            .map(|i| i.fields.iter().map(String::as_str).collect())
-            .collect();
-        let includes: Vec<Vec<&str>> = plain
-            .iter()
-            .map(|i| i.includes.iter().map(String::as_str).collect())
-            .collect();
-        let names: Vec<String> = plain
-            .iter()
-            .map(|i| format!("slot {:#06x}", i.slot))
-            .collect();
-        let faces: Vec<FaceDecl<'_>> = plain
-            .iter()
-            .enumerate()
-            .map(|(n, i)| FaceDecl {
-                name: &names[n],
-                slot: i.slot,
-                fields: &fields[n],
-                includes: &includes[n],
-                // A dynamic access method always indexes the FULL key (prefix truncation is the
-                // Rust-side `key(...)` refinement), and it never reads the key for its segment.
-                key_prefix: &[],
-                lead: false,
-                func: false,
-                partial: false,
-            })
-            .collect();
-        EntryLayout::compile(schema, &faces).map_err(|unsupported| unsupported.to_string())
-    }
-
-    /// The compiled faces, or the refusal the declaration earned.
-    pub(crate) fn entry_layout(&self) -> Result<&crate::model::entry_layout::EntryLayout, String> {
-        self.entry_layout.as_ref().map_err(Clone::clone)
-    }
-
-    /// The write's entry buffer: one per handle, empty on arrival (ADR-0076 §1).
-    pub(crate) fn entries(&self) -> std::cell::RefMut<'_, crate::model::entries::Entries> {
-        self.entries.borrow_mut()
-    }
-
-    /// Declare a reduce group at runtime (binding-time registration).
-    /// Slot rule mirrors `declare_index`.
-    pub fn declare_reduce(
-        &mut self,
-        spec: crate::model::byte_reduce::ReduceSpec,
-    ) -> Result<(), String> {
-        if spec.slot == 0 || self.inner.reduces().iter().any(|r| r.spec.slot == spec.slot) {
-            return Err(format!(
-                "reduce slot {} must be unique and non-zero",
-                spec.slot
-            ));
-        }
-        self.inner.declare_reduce(spec)
+        self.inner.declare_index(index)
     }
 
     /// A reduce group's entry key for a group-field value map (read-side
@@ -653,24 +561,6 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             }
         }
         Ok(())
-    }
-
-    /// Replay a plan's ops against the local engine as ONE commit (the
-    /// embedded execution arm). A native batch backend (fjall, redb, slatedb)
-    /// executes the list as a single WAL unit; the trait's default replays the
-    /// ops in order inside one call. Either way the document write, its faces,
-    /// the reduce ledger and the dynamic-segment entry land together — the same
-    /// one-commit rule the typed `Collection` keeps (ADR-0035 rule 6).
-    fn replay(&self, batch: &crate::Batch) -> Result<(), String> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-        // The engine's refusal travels out as the write verb's `Err` — the same
-        // `String` channel every other dynamic verb answers on, carrying the
-        // engine's own text rather than a generic message.
-        self.inner.store()
-            .commit_batch(batch)
-            .map_err(|e| format!("dynamic write failed: {e}"))
     }
 
     /// Access-method scan (leftmost prefix over the indexed fields): matching primary keys, decoded.
@@ -789,45 +679,4 @@ impl<S: VirtualStorage> DynamicCollection<S> {
         self.inner.purge(pkey)
     }
 
-    /// Is any path index declared on this table? The gate that keeps the
-    /// old-map read off the common (no path index) write path.
-    fn has_path_index(&self) -> bool {
-        self.inner.indexes().iter().any(|i| {
-            matches!(
-                i.kind,
-                crate::model::access_method::AccessMethodKind::Path { .. }
-            )
-        })
-    }
-
-    /// Path-index ops for one dynamic map: entries when `write`, the same
-    /// entry keys as deletions otherwise (the sweep arm). Empty when no
-    /// path index is declared. `pub(crate)` because the whole-document plan
-    /// arms (`plan_dynamic`, `plan_purge`) owe the same sweep.
-    pub(crate) fn path_entry_ops(
-        &self,
-        pkey: &[u8],
-        fields: &Dict,
-        write: bool,
-    ) -> Result<crate::Batch, String> {
-        let mut out = crate::Batch::default();
-        if !self.has_path_index() {
-            return Ok(out);
-        }
-        let entries = crate::model::access_method::path_index_entries(
-            &self.schema,
-            &self.ns,
-            &self.inner.indexes(),
-            pkey,
-            fields,
-        )?;
-        for (k, v) in entries {
-            if write {
-                out.put(k, v);
-            } else {
-                out.del(&k);
-            }
-        }
-        Ok(out)
-    }
 }

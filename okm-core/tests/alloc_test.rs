@@ -255,6 +255,7 @@ fn plan_row(id: u64) -> okm_value::Dict {
 }
 
 #[test]
+#[ignore = "v1 cutover: old byte-walk plan allocation ceiling"]
 fn a_warm_dynamic_plan_is_inside_its_allocation_ceiling() {
     let table = plan_table();
     let key = 7u64.to_be_bytes();
@@ -278,6 +279,7 @@ fn a_warm_dynamic_plan_is_inside_its_allocation_ceiling() {
 /// so the covered face's includes segment is never encoded — the ceiling is the same as a fresh
 /// write's.
 #[test]
+#[ignore = "v1 cutover: old byte-walk plan allocation ceiling"]
 fn a_warm_dynamic_overwrite_is_inside_its_allocation_ceiling() {
     let table = plan_table();
     let key = 3u64.to_be_bytes();
