@@ -9,7 +9,10 @@
 
 use std::time::Instant;
 
+use okm_core::model::access_method::AccessMethod;
 use okm_core::model::dynamic_collection::DynamicCollection;
+use okm_core::model::field::FieldType;
+use okm_core::model::path::Path;
 use okm_core::schema::CollectionSchema;
 use okm_core::testing::TestStore;
 use okm_core::v2;
@@ -386,4 +389,68 @@ fn open_reconstructs_table_from_meta() {
     let opened = v2::V2Collection::open(store, 78).expect("open");
     assert_eq!(opened.schema().ns_prefix, schema().ns_prefix);
     assert_eq!(opened.fetch(&key).expect("fetch").expect("present"), doc(9));
+}
+
+#[test]
+fn v2_collection_maintains_plain_and_path_faces() {
+    let indexes = vec![
+        AccessMethod::plain(0x4001, vec!["level".into()], vec!["name".into()]),
+        AccessMethod::path(0x4002, Path::parse("note").unwrap(), FieldType::Str).unwrap(),
+    ];
+    let col = v2::V2Collection::with_indexes(TestStore::default(), schema(), indexes)
+        .expect("with indexes");
+    col.ensure_layout().expect("layout");
+    let key = pkey(1);
+
+    let prefix = |slot: u16| {
+        let mut p = col.schema().ns_prefix.clone();
+        okm_core::write_slot(&mut p, slot);
+        p
+    };
+    let plain_prefix = prefix(0x4001);
+    let path_prefix = prefix(0x4002);
+    let scan = |prefix: &[u8]| col.store().scan_suffix(prefix).expect("scan");
+    let full = |prefix: &[u8], suffix: &[u8]| {
+        let mut k = prefix.to_vec();
+        k.extend_from_slice(suffix);
+        k
+    };
+
+    col.put(&key, &doc(1)).expect("put");
+    assert_eq!(scan(&plain_prefix).len(), 1);
+    assert_eq!(scan(&path_prefix).len(), 1);
+    let old_plain = full(&plain_prefix, &scan(&plain_prefix)[0]);
+    let old_path = full(&path_prefix, &scan(&path_prefix)[0]);
+    assert!(col.store().get(&old_plain).expect("get").unwrap().len() > 0);
+
+    // Replace changes level and note: the old face keys are swept and one new key lands per face.
+    col.replace(&key, &doc(2)).expect("replace");
+    assert_eq!(scan(&plain_prefix).len(), 1);
+    assert_eq!(scan(&path_prefix).len(), 1);
+    let new_plain = full(&plain_prefix, &scan(&plain_prefix)[0]);
+    let new_path = full(&path_prefix, &scan(&path_prefix)[0]);
+    assert_ne!(old_plain, new_plain);
+    assert_ne!(old_path, new_path);
+    assert!(col.store().get(&old_plain).expect("get").is_none());
+    assert!(col.store().get(&old_path).expect("get").is_none());
+
+    // Merge over the merged document keeps faces in step (dynamic `note` is path-indexed).
+    let mut patch = Dict::new();
+    patch.insert("note".into(), Value::Str("changed".into()));
+    col.merge(&key, &patch).expect("merge");
+    assert_eq!(scan(&plain_prefix).len(), 1);
+    assert_eq!(scan(&path_prefix).len(), 1);
+    assert_ne!(new_path, full(&path_prefix, &scan(&path_prefix)[0]));
+
+    // patch_field on an indexed table routes through replace and maintains faces.
+    col.patch_field(&key, "level", &Value::U32(99))
+        .expect("patch");
+    let got = col.fetch(&key).expect("fetch").expect("present");
+    assert_eq!(got.get("level"), Some(&Value::U32(99)));
+    assert_eq!(scan(&plain_prefix).len(), 1);
+
+    assert!(col.purge(&key).expect("purge"));
+    assert!(scan(&plain_prefix).is_empty());
+    assert!(scan(&path_prefix).is_empty());
+    assert!(col.fetch(&key).expect("fetch").is_none());
 }

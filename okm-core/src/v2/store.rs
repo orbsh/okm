@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use acc::{Spec, Vocab, VocabId};
 use okm_value::{Dict, Variant};
 
+use crate::engine::storage::Batch;
+use crate::model::access_method::{AccessMethod, index_entries, index_keys, path_index_entries};
+
 use crate::engine::storage::VirtualStorage;
 use crate::model::meta::TableMeta;
 use crate::model::schema::CollectionSchema;
@@ -100,6 +103,7 @@ pub struct V2Collection<S: VirtualStorage> {
     schema: CollectionSchema,
     acc_schema: AccSchema,
     vocab_cache: std::cell::RefCell<Option<Vocab>>,
+    indexes: Vec<AccessMethod>,
 }
 
 impl<S: VirtualStorage> V2Collection<S> {
@@ -110,7 +114,25 @@ impl<S: VirtualStorage> V2Collection<S> {
             schema,
             acc_schema,
             vocab_cache: std::cell::RefCell::new(None),
+            indexes: Vec::new(),
         })
+    }
+
+    /// Construct a collection that maintains declared index/path faces over the merged value
+    /// (plain, partial, func and path access methods are planned by the shared access_method
+    /// entry producers; the old slot-1 dynamic table is not involved).
+    pub fn with_indexes(
+        store: S,
+        schema: CollectionSchema,
+        indexes: Vec<AccessMethod>,
+    ) -> Result<Self, String> {
+        let mut col = Self::new(store, schema)?;
+        col.indexes = indexes;
+        Ok(col)
+    }
+
+    pub fn indexes(&self) -> &[AccessMethod] {
+        &self.indexes
     }
 
     /// Open an already attached v2 table from the store's meta row (schema + `acc_schema`
@@ -141,6 +163,7 @@ impl<S: VirtualStorage> V2Collection<S> {
             schema,
             acc_schema,
             vocab_cache: std::cell::RefCell::new(None),
+            indexes: Vec::new(),
         })
     }
 
@@ -170,6 +193,75 @@ impl<S: VirtualStorage> V2Collection<S> {
 
     pub fn meta(&self) -> Result<Option<TableMeta>, String> {
         crate::model::meta::read(&self.store, &self.schema.ns_prefix).map_err(|e| e.to_string())
+    }
+
+    fn indexed_document(&self, doc: &Dict) -> Dict {
+        let mut filled = doc.clone();
+        crate::decode::fill_schema_defaults(&self.schema, &mut filled);
+        filled
+    }
+
+    fn entries_for(&self, doc: &Dict, pkey: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+        let filled = self.indexed_document(doc);
+        let mut entries = index_entries(
+            &self.schema,
+            &self.schema.ns_prefix,
+            &self.indexes,
+            pkey,
+            &filled,
+        )?;
+        entries.extend(path_index_entries(
+            &self.schema,
+            &self.schema.ns_prefix,
+            &self.indexes,
+            pkey,
+            &filled,
+        )?);
+        Ok(entries)
+    }
+
+    fn keys_for(&self, doc: &Dict, pkey: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        let filled = self.indexed_document(doc);
+        let mut keys = index_keys(
+            &self.schema,
+            &self.schema.ns_prefix,
+            &self.indexes,
+            pkey,
+            &filled,
+        )?;
+        keys.extend(
+            path_index_entries(
+                &self.schema,
+                &self.schema.ns_prefix,
+                &self.indexes,
+                pkey,
+                &filled,
+            )?
+            .into_iter()
+            .map(|(k, _)| k),
+        );
+        Ok(keys)
+    }
+
+    fn commit_entries(
+        &self,
+        primary: Vec<u8>,
+        primary_value: Vec<u8>,
+        old_doc: Option<&Dict>,
+        pkey: &[u8],
+        new_doc: &Dict,
+    ) -> Result<(), String> {
+        let mut batch = Batch::default();
+        if let Some(old) = old_doc {
+            for key in self.keys_for(old, pkey)? {
+                batch.del(&key);
+            }
+        }
+        for (key, value) in self.entries_for(new_doc, pkey)? {
+            batch.put(key, value);
+        }
+        batch.put(primary, primary_value);
+        self.store.commit_batch(&batch).map_err(|e| e.to_string())
     }
 
     /// Encode with the collection's cached field-name vocabulary; new dynamic names are
@@ -215,7 +307,11 @@ impl<S: VirtualStorage> V2Collection<S> {
     pub fn replace(&self, pkey: &[u8], doc: &Dict) -> Result<(), String> {
         let entry = pkey_entry(&self.schema, pkey)?;
         let value = self.encode_cached(doc)?;
-        self.store.put(entry, value).map_err(|e| e.to_string())
+        if self.indexes.is_empty() {
+            return self.store.put(entry, value).map_err(|e| e.to_string());
+        }
+        let old = self.fetch(pkey)?;
+        self.commit_entries(entry, value, old.as_ref(), pkey, doc)
     }
 
     /// Whole-document write alias (single merged write path).
@@ -282,6 +378,13 @@ impl<S: VirtualStorage> V2Collection<S> {
     /// Replace one declared field, re-encoding only that cell and splicing it into the row.
     pub fn patch_field(&self, pkey: &[u8], name: &str, value: &Variant) -> Result<(), String> {
         let entry = pkey_entry(&self.schema, pkey)?;
+        if !self.indexes.is_empty() {
+            let mut doc = self
+                .fetch(pkey)?
+                .ok_or_else(|| "okm v2: patch_field on a missing row".to_string())?;
+            doc.insert(name.to_string(), value.clone());
+            return self.replace(pkey, &doc);
+        }
         let Some(mut raw) = self.store.get(&entry).map_err(|e| e.to_string())? else {
             return Err("okm v2: patch_field on a missing row".to_string());
         };
@@ -297,7 +400,19 @@ impl<S: VirtualStorage> V2Collection<S> {
         if self.store.get(&entry).map_err(|e| e.to_string())?.is_none() {
             return Ok(false);
         }
-        self.store.del(&entry).map_err(|e| e.to_string())?;
+        if self.indexes.is_empty() {
+            self.store.del(&entry).map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        let old = self.fetch(pkey)?;
+        let mut batch = Batch::default();
+        if let Some(old) = &old {
+            for key in self.keys_for(old, pkey)? {
+                batch.del(&key);
+            }
+        }
+        batch.del(&entry);
+        self.store.commit_batch(&batch).map_err(|e| e.to_string())?;
         Ok(true)
     }
 
