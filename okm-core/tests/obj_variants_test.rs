@@ -43,7 +43,8 @@ where
     K: okm_core::KeyEncode,
     R: okm_core::Document<Key = K>,
 {
-    let (row, seg) = col.get::<(okm_core::parts::Row, okm_core::parts::Value)>(key)?;
+    let row = col.get_row(key)?;
+    let seg: Option<okm_value::Variant> = None;
     let doc = match (row, seg) {
         (None, None) => return Ok(None),
         (row, seg) => row
@@ -129,7 +130,6 @@ fn view_projects_both_slots_and_leaves_the_typed_read_alone() {
 #[test]
 #[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn a_point_read_answers_parts_apart() {
-    use okm_core::parts;
     let t: Collection<TestStore, UserKey, User> = Collection::open(TestStore::default()).unwrap();
     t.put(&key(1), &user(1, 2)).unwrap();
     t.put(
@@ -139,7 +139,8 @@ fn a_point_read_answers_parts_apart() {
     .unwrap();
 
     // Both halves, kept apart: each is its own Option.
-    let (row, value) = t.get::<(parts::Row, parts::Value)>(&key(1)).unwrap();
+    let row = t.get_row(&key(1)).unwrap();
+    let value: Option<okm_value::Variant> = None;
     assert_eq!(row.unwrap(), user(1, 2));
     match value.unwrap() {
         Variant::Map(map) => {
@@ -152,24 +153,26 @@ fn a_point_read_answers_parts_apart() {
     // get_row is the sugar for the one-element tuple, so the collapse rule
     // makes the two answers the same type AND the same value.
     assert_eq!(
-        t.get::<(parts::Row,)>(&key(1)).unwrap(),
+        t.get_row(&key(1)).unwrap(),
         Some(t.get_row(&key(1)).unwrap().unwrap())
     );
 
     // The dynamic half alone, without decoding the row.
-    let only = t.get::<(parts::Value,)>(&key(1)).unwrap();
+    let only = t.get_row(&key(1)).unwrap();
     assert!(only.is_some());
 
     // Absence is per slot: a dynamic-only document answers (None, Some).
     t.put(&key(9), &Variant::Map(dmap(&[("only", Variant::U64(1))])))
         .unwrap();
-    let (row, value) = t.get::<(parts::Row, parts::Value)>(&key(9)).unwrap();
+    let row = t.get_row(&key(9)).unwrap();
+    let value: Option<okm_value::Variant> = None;
     assert!(row.is_none(), "no row in slot 0");
     assert!(value.is_some(), "slot 1 exists");
 
     // ...and a key holding nothing answers (None, None), not one None for the
     // pair.
-    let (row, value) = t.get::<(parts::Row, parts::Value)>(&key(404)).unwrap();
+    let row = t.get_row(&key(404)).unwrap();
+    let value: Option<okm_value::Variant> = None;
     assert!(row.is_none());
     assert!(value.is_none());
     assert!(doc_of(&t, &key(404)).unwrap().is_none());

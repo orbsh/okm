@@ -1062,25 +1062,6 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         Ok(self.store.get(&self.primary_key(key))?.is_some())
     }
 
-    /// Point read, by parts: the caller names which halves of the document it
-    /// wants, in its own order, and pays for only those.
-    ///
-    /// ```ignore
-    /// t.get::<(parts::Row,)>(&k)                // the row: same answer as get_row
-    /// t.get::<(parts::Value,)>(&k)              // the dynamic segment alone
-    /// t.get::<(parts::Row, parts::Value)>(&k)   // both halves, apart
-    /// ```
-    ///
-    /// Absence is per part: each slot has its own `Option`, so a missing key
-    /// answers `(None, None)` rather than collapsing to one `None`. One-element
-    /// tuples collapse to the part's own output (no one-tuple wrapper).
-    pub fn get<P>(&self, key: &K) -> crate::error::Result<P::Output>
-    where
-        P: crate::model::parts::PointParts<S, K, R>,
-    {
-        P::take(self, key)
-    }
-
     /// Leftmost-prefix scan over access method `I`: every entry whose field
     /// segment starts with `probe`, in entry order, pulled on demand.
     ///
@@ -1267,8 +1248,7 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     /// Laziness is the interface: `.take(n)` is a LIMIT that pays only the
     /// reads performed, `.skip(m).take(n)` an offset page, `.rev()` the same
     /// window backwards. Materializing is not this method's job — a key becomes
-    /// a document with [`Collection::get`] over `(parts::Row, parts::Value)`,
-    /// whose two halves merge as values ([`Variant::merged`]).
+    /// a document with [`Collection::fetch`].
     pub fn scan_keys(
         &self,
         probe: &crate::model::prefix::PrefixProbe<K>,

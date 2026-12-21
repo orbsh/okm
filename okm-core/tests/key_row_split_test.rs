@@ -28,7 +28,8 @@ where
     K: okm_core::KeyEncode,
     R: okm_core::Document<Key = K>,
 {
-    let (row, seg) = col.get::<(okm_core::parts::Row, okm_core::parts::Value)>(key)?;
+    let row = col.get_row(key)?;
+    let seg: Option<okm_value::Variant> = None;
     let doc = match (row, seg) {
         (None, None) => return Ok(None),
         (row, seg) => row

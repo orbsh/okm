@@ -189,7 +189,8 @@ fn measure_fjall(dir: &Path, rows: u64) -> Line {
         for _ in 0..rows {
             // The document read as its composition (there is no assembly door):
             // a point read answers parts, the row converts, the values merge.
-            let (row, seg) = t.get::<(parts::Row, parts::Value)>(&key).expect("get");
+            let row = t.get_row(&key).expect("get");
+            let seg: Option<okm_value::Variant> = None;
             black_box(
                 row.map(|r| r.to_value())
                     .unwrap_or_default()

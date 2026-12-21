@@ -69,17 +69,7 @@ fn faces(t: &Collection<TestStore, DocKey, Doc>, owner: u64) -> usize {
 /// is the two primitives: a point read answers parts, the row converts to a
 /// value, values merge.
 fn doc_map(t: &Collection<TestStore, DocKey, Doc>, k: &DocKey) -> Dict {
-    let (row, seg) = t
-        .get::<(okm_core::parts::Row, okm_core::parts::Value)>(k)
-        .unwrap();
-    let doc = row
-        .map(|r| r.to_value())
-        .unwrap_or_default()
-        .merged(seg.unwrap_or_default());
-    match doc {
-        Variant::Map(map) => map,
-        other => panic!("a document composes to an object, got {other:?}"),
-    }
+    t.fetch(k).unwrap().unwrap_or_default()
 }
 
 #[test]
@@ -224,11 +214,8 @@ fn a_one_element_tuple_payload_replaces_the_whole_document() {
     // same verb.
     t.put(&k, (&Variant::Map(Dict::new()),)).unwrap();
     assert!(!t.has_row(&k).unwrap());
-    let (row, seg) = t
-        .get::<(okm_core::parts::Row, okm_core::parts::Value)>(&k)
-        .unwrap();
     assert!(
-        row.is_none() && seg.is_none(),
+        t.fetch(&k).unwrap().is_none(),
         "an empty replace is a purge"
     );
 }
