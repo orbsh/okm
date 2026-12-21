@@ -19,8 +19,12 @@ The user ruled the direction: value uses acc, the metadata face stays untouched 
 ## What landed on branch `v2`
 
 - acc main (`v0.6.0`, `ec7836e`, wire `VERSION = 8`, ADR-0008): `Spec::Bytes(Option<usize>)` kind 11, ordered maps via `serde_json` `preserve_order`, `encode_with_spec`/`decode_with_spec`; tests `bytes_v2.rs` (5 pass). No acc experiment branch: transparent types are normal evolution.
-- okm branch `v2`: `okm-core/src/v2.rs` (schema projection from `CollectionSchema`, meta `acc_schema` install/load, flat document encode/decode, `init_store`/`put_store`/`get_store` over a real `VirtualStorage` + the existing field-name dictionary faces 0x02/0x03 as the acc map-key vocabulary), `okm-core/tests/v2_value_test.rs` (5 pass: merged round trip, cold default, no-dynamic row, meta face beside unchanged `schema`, one store entry + real dictionary intern). okm-core depends on acc main (`branch = "main"`).
+- okm branch `v2`: `okm-core/src/v2.rs` (schema projection from `CollectionSchema`, meta `acc_schema` install/load, flat document encode/decode, `init_store`/`put_store`/`get_store` over a real `VirtualStorage` + the existing field-name dictionary faces 0x02/0x03 as the acc map-key vocabulary), `okm-core/tests/v2_value_test.rs` (5 pass: merged round trip, cold default, no-dynamic row, meta face beside unchanged `schema`, one store entry + real dictionary intern); `V2Collection` facade (`new`/`ensure_layout`/`put`/`replace`/`merge`/`fetch`/`purge`/`scan_keys`, cached field-name vocab) and `v2_collection_test.rs` (2 pass: CRUD/merge/purge/scan; 100-row comparison vs old `DynamicCollection`). okm-core depends on acc main (`branch = "main"`).
 - Not yet landed in this prototype: existing `Collection`/`DynamicCollection` storage paths not rewired; indexes/reduces/events/path indexes/graph faces/changelog/bindings still run the old value encoding; low-level `encode_document`/`decode_document` still take an explicit `Vocab` (the store functions load it from the real dictionary); no migration; no size/latency benchmark yet.
+
+## Prototype result (2026-12-21)
+
+100 documents on `TestStore` ephemeral (3 declared fields + 5 dynamic names incl. bytes and a nested map), total store bytes (keys + values, both meta rows included): old two-slot encoding 8 121 B, v2 merged acc value 6 683 B (−17.7 %). Release timings over the same 100 rows: put 1 405 µs old vs 1 507 µs v2 (+7.3 %), fetch 715 µs vs 839 µs (+17.3 %). Size is a clear win; the latency gap is the JSON/base64 boundary and per-row acc decode — the next step is a direct binary row codec without the JSON detour before judging the format.
 
 ## Rejected
 
