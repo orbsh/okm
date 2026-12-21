@@ -1,0 +1,37 @@
+# 093 — 值编码 v2：一个合并的 acc 文档（`v2` 分支实验）
+
+**状态：** 实验已接受（2026-12-21）——在分支 `v2` 落地，作为探索方向保留；`main` 仍停在当前的双槽值编码。
+
+## 背景
+
+okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前缀/范围序和所有派生面都不动。值侧目前有两套编码：声明字段是槽 0 的 `[hot][cold TLV]`，动态段是槽 1 的块表。acc 后续的裁决（schema 是带 tag 的紧凑值、schema 词表引用、透明 bytes、保序 map）让单一 schema 驱动的值格式变得可行：一份文档 = 一个 acc 值，表 schema 存在元数据面，而不是每行一份。
+
+用户定下的方向：值用 acc，元数据面不动并承载 acc schema 词表，PLAN 仍从 `CollectionSchema` 生成，静态段和动态段合并成一份文档 API（不要求语义兼容；性能不能明显退化）。不要在 acc 里加扩展类型——透明 bytes 由 okm 解释即可覆盖 okm 专用类型，acc 核心交换保持自描述。实验放在 `v2` 分支；两条发布线用单双数版本同时打 tag。
+
+## 决定
+
+1. **每份文档一个 acc 值。** acc schema 从 `CollectionSchema` 导出：热字段是定宽透明字节格，冷字段是变长字节格，再加一个可选的 `Dynamic` 格（`__okm_dynamic__`）承载动态半边。两个旧存储槽合并：键仍是 `[ns][primary slot][okm key]`，整份文档住在主值里，不再写槽 0x01。键和 slot/face 布局都不动。
+2. **元数据面承载 acc schema 词表。** 面 `0x1F` 保留自己的 `name → bytes` map 和已有名字（`version`、`faces`、`table`、`schema`），新增 `acc_schema` 条目放序列化的 acc schema 词表（`SchemaVocab` 条目）；`schema` 仍是 PLAN/导出的规范 `CollectionSchema` 来源。行里不带 schema 字节（`decode_with_spec` / `encode_with_spec` 带外 API）。
+3. **okm 专用声明类型用透明字节。** okm 把字段类型映射为 `Spec::Bytes(Some(width))` / `Spec::Bytes(None)`，语义留在自己的 schema/codec（Quant scale、Offset base、Vocab face、Uuid、VarInt、Vector）。acc 不学扩展 kind，也不要 codec 注册表。
+4. **动态半边走 acc。** 动态格是 acc 的 `Dynamic` 值；名字把 okm 字段名词典当作 acc 的 map 键词表作用域；值用 acc 核心类型（Bool/Int/Uint/Float/Str/Bytes/Null/List/Map），`Bytes` 只在 JSON 边界用 `acc:bytes:<base64>`。map 保持插入顺序（acc `preserve_order` / IndexMap）。旧块表布局不进入 v2。
+5. **合并后的 API 语义。** `v2::encode_document` / `decode_document` 收发一个扁平 `Dict`：声明字段按 schema 顺序，随后动态字段按插入顺序。缺失的冷字段编码前取 okm 默认值。`v2::put_document` / `get_document` 演示单 entry 存储路径。明确不承诺与旧 `get_row`/动态段分工语义兼容。
+
+## `v2` 分支已落地
+
+- acc 分支 `v2`（`994d2c5`，wire `VERSION = 8`，ADR-0008）：`Spec::Bytes(Option<usize>)` kind 11、`serde_json` `preserve_order` 保序 map、`encode_with_spec`/`decode_with_spec`；测试 `bytes_v2.rs`（5 过）。
+- okm 分支 `v2`：`okm-core/src/v2.rs`（从 `CollectionSchema` 导出 schema、元数据 `acc_schema` 安装/加载、扁平文档编解码、`put_document`/`get_document`），`okm-core/tests/v2_value_test.rs`（5 过：合并往返、冷字段默认、无动态行、`schema` 不变的元数据面、单 store entry），okm-core Cargo 依赖 acc 分支 `v2`。
+- 原型未落地：现有 `Collection`/`DynamicCollection` 存储路径未接线；索引/reduce/事件/path 索引/图面/变更日志/绑定仍走旧值编码；字段名词典到 acc `Vocab` 的适配器目前是测试静态词表；没有迁移；没有字节/延迟基准。
+
+## 否决
+
+- **acc 扩展 kind + namespaced id + codec 注册表。** 透明 bytes 加 schema 宽度就能承载 okm 的类型而不需要 acc 知道它们；没有外部 codec 状态，也没有未知扩展跳过问题。用户接受 okm 内部扩展不必对外部读者自描述。
+- **把旧动态块表包在不透明 bytes 里当合并后的动态格。** 那只是给双槽分工换个名字；合并就是要让 acc 负责混合文档编码（保序 map + 词表 + bytes）。
+- **保留旧 API 语义（`get_row` 缺失与默认值之分、动态部分写）。** 合并的目的就是一份文档 API；用户明确放弃语义兼容，性能才是门槛。
+- **每行带根 schema。** fluxen 的声明层证明 schema 可以在代码/元数据里；okm 把它放在元数据面词表里。根内联只留给 acc 的自描述 `TypedRecords` 批。
+
+## 仍开放
+
+- 把 `v2` 接到 `Collection`/`DynamicCollection`（分支/layout generation 开关），对照旧编码量字节和热路径延迟。
+- 字段名词典到 acc `Vocab` 作用域的真实适配（u8/u16 转义 id → varint id），替换测试静态名字。
+- 索引/include 路径（include 字段字节现在来自 acc 值编码）、合并文档的事件/部分写语义、旧库迁移/replay。
+- 开始发版时，分支 `v2` 与 `main` 按单双数同时打 tag。

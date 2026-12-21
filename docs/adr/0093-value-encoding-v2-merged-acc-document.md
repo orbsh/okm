@@ -1,0 +1,37 @@
+# 093 — Value encoding v2: one merged acc document (branch `v2` experiment)
+
+**Status:** Experiment accepted (2026-12-21) — landed on branch `v2`, kept as an exploration branch; `main` stays on the current two-slot value encoding.
+
+## Context
+
+okm's keyspace encoding stays okm's: `[ns][slot]...`, fixed faces, prefix/range order and all derived faces are unchanged. The value side, however, currently has two encodings: declared fields as `[hot][cold TLV]` in slot 0 and the dynamic segment as a block table in slot 1. acc's later decisions (schema as a tagged compact value, schema-vocabulary references, transparent bytes, ordered maps) make a single schema-driven value format practical: one document = one acc value, with the table schema in the metadata face, not in every row.
+
+The user ruled the direction: value uses acc, the metadata face stays untouched and carries the acc schema vocabulary, PLAN still comes from `CollectionSchema`, and static/dynamic merge into one document API (API compatibility is not required; performance may not regress noticeably). Extension types in acc are not wanted — transparent bytes interpreted by okm cover okm-specific types, and acc core exchange stays self-describing. A `v2` branch carries the experiment; the two release lines are tagged together with odd/even version numbers.
+
+## Decision
+
+1. **One acc value per document.** The acc schema is derived from `CollectionSchema`: hot fields become fixed-width transparent byte cells, cold fields variable-length byte cells, and one optional `Dynamic` cell (`__okm_dynamic__`) carries the dynamic half. The two old storage slots collapse: keys stay `[ns][primary slot][okm key]`, the whole document lives in the primary value, and no slot 0x01 entry is written. Keys and slot/face layout are untouched.
+2. **Meta face carries the acc schema vocabulary.** Face `0x1F` keeps its `name → bytes` map and its existing names (`version`, `faces`, `table`, `schema`) untouched. A new `acc_schema` entry holds the serialized acc schema vocabulary (`SchemaVocab` entries); `schema` stays the canonical `CollectionSchema` source for PLAN/export. Rows carry no schema bytes (`decode_with_spec` / `encode_with_spec` out-of-band API).
+3. **Transparent bytes for okm-specific declared types.** okm maps its field types to `Spec::Bytes(Some(width))` / `Spec::Bytes(None)` and keeps the semantics in its own schema/codec (Quant scale, Offset base, Vocab faces, Uuid, VarInt, Vector). acc does not learn an extension kind or a codec registry.
+4. **The dynamic half is acc.** The dynamic cell is an acc `Dynamic` value; names use the okm field-name vocabulary as the acc map-key scope; values use acc core types (Bool/Int/Uint/Float/Str/Bytes/Null/List/Map), with `Bytes` carried as `acc:bytes:<base64>` at the JSON boundary only. Maps are insertion-ordered (acc `preserve_order` / IndexMap). The old block-table layout is not carried into v2.
+5. **Merged API semantics.** `v2::encode_document` / `decode_document` take and return one flat `Dict`: declared fields in schema order followed by dynamic fields in insertion order. Missing cold fields take okm defaults before encoding. `v2::put_document` / `get_document` demonstrate the one-entry storage path. Semantics compatibility with the old `get_row`/dynamic split is deliberately not promised.
+
+## What landed on branch `v2`
+
+- acc branch `v2` (`994d2c5`, wire `VERSION = 8`, ADR-0008): `Spec::Bytes(Option<usize>)` kind 11, ordered maps via `serde_json` `preserve_order`, `encode_with_spec`/`decode_with_spec`; tests `bytes_v2.rs` (5 pass).
+- okm branch `v2`: `okm-core/src/v2.rs` (schema projection from `CollectionSchema`, meta `acc_schema` install/load, flat document encode/decode, `put_document`/`get_document`), `okm-core/tests/v2_value_test.rs` (5 pass: merged round trip, cold default, no-dynamic row, meta face beside unchanged `schema`, one store entry), okm-core Cargo dependency on acc branch `v2`.
+- Not yet landed in this prototype: existing `Collection`/`DynamicCollection` storage paths not rewired; indexes/reduces/events/path indexes/graph faces/changelog/bindings still run the old value encoding; field-name dictionary adapter to acc `Vocab` is a static test vocab; no migration; no size/latency benchmark yet.
+
+## Rejected
+
+- **Extension kind + namespaced id + codec registry in acc.** Transparent bytes with schema width carries okm's types without acc knowing them; no external codec state and no unknown-extension skip problem. The user accepted that okm-internal extensions need not be self-describing to an outside reader.
+- **Wrapping the old dynamic block table in opaque bytes as the merged dynamic cell.** That would only rename the two-slot split; acc is meant to own the mixed-document encoding (ordered maps + vocab + bytes).
+- **Keeping the old API semantics (`get_row` absent vs defaults, partial dynamic writes).** The point of merging is one document API; semantic compatibility was explicitly waived, performance is the bar.
+- **Every row carrying its root schema.** fluxen's declared layer proves schema can live in code/meta; okm keeps it in the meta face vocabulary. Root-inline stays for acc's self-describing `TypedRecords` batches only.
+
+## Open
+
+- Wire `v2` into `Collection`/`DynamicCollection` behind a branch/layout-generation switch and measure bytes and hot-path latency against the old encoding.
+- Make the field-name dictionary adapter a real acc `Vocab` scope (u8/u16 escape ids → varint ids) instead of static test names.
+- Define the index/include path (included field bytes now come from the acc value encoding), event/partial-write semantics for the merged document, and migration/replay for old stores.
+- Keep branch `v2` and `main` on a simultaneous odd/even tag cadence when releases start.

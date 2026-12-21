@@ -68,6 +68,8 @@ pub mod seek;
 pub mod subscribe;
 /// Test support: the engine matrix the crate's own tests bind. No production use.
 pub mod testing;
+/// v2 value-encoding experiment: one merged document value in acc (branch `v2` only).
+pub mod v2;
 
 // ================= re-exports (stable public surface) =================
 

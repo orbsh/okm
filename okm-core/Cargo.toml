@@ -7,8 +7,9 @@ edition = "2024"
 okm-derive = { path = "../okm-derive" }
 okm-wire = { path = "../okm-wire" }
 okm-value = { path = "../okm-value" }
+acc = { git = "https://github.com/orbsh/acc", branch = "v2" }
 serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 getrandom = "0.3"
 fjall = { version = "3.1.10", optional = true }
@@ -22,7 +23,7 @@ syn = { version = "2", features = ["full", "parsing"] }
 
 [features]
 default = []
-schema-serde = ["dep:serde", "dep:serde_json"]
+schema-serde = ["dep:serde"]
 fjall = ["dep:fjall", "dep:tempfile"]
 redb = ["dep:redb", "dep:tempfile"]
 

@@ -1,0 +1,437 @@
+//! v2 value encoding experiment (branch `v2` only).
+//!
+//! One document is one acc value: declared fields are transparent fixed/variable byte cells
+//! (`Spec::Bytes`), the dynamic half is an acc `Dynamic` cell whose names use the okm field-name
+//! vocabulary as the acc map-key scope. The acc schema lives in the untouched meta face 0x1F as
+//! a separate entry (`acc_schema`), serialized as `SchemaVocab` entries; the existing `schema`
+//! entry stays the source for `CollectionSchema` and PLAN generation. Rows carry no schema bytes;
+//! keys and slot/face layout are unchanged. The two document APIs are merged into one flat `Dict`.
+
+use std::collections::HashSet;
+
+use acc::{
+    Decode, Encode, Field, Reader, SchemaVocab, Spec, Vocab, VocabId, Writer, base64_decode,
+    base64_encode,
+};
+use okm_value::{Dict, Variant};
+use serde_json::{Map as JsonMap, Number, Value as Json};
+
+use crate::engine::storage::VirtualStorage;
+use crate::model::field::FieldType;
+use crate::model::meta::TableMeta;
+use crate::model::schema::{CollectionSchema, FieldSchema};
+
+/// The meta-face entry holding the acc schema vocabulary (the meta face itself is unchanged).
+pub const ACC_SCHEMA_META: &str = "acc_schema";
+/// The schema-vocabulary scope and root id used by the row codec.
+pub const ACC_SCHEMA_SCOPE: u64 = 1;
+/// The reserved struct field that carries the dynamic half. A declared field with this name is
+/// refused rather than silently colliding.
+pub const DYNAMIC_FIELD: &str = "__okm_dynamic__";
+
+/// The acc schema derived from one okm `CollectionSchema` and its scope.
+#[derive(Clone, Debug)]
+pub struct AccSchema {
+    pub root: Spec,
+    pub scope: VocabId,
+}
+
+fn acc_field(name: &str, ty: Spec, optional: bool) -> Field {
+    Field {
+        name: name.to_string(),
+        ty,
+        optional,
+    }
+}
+
+/// Derive the acc value schema from the canonical okm schema: hot fields are fixed-width byte
+/// cells, cold fields are variable-length byte cells, and one optional dynamic cell closes the
+/// struct. okm's `CollectionSchema` stays the semantic source (types, defaults, PLAN).
+pub fn schema_for(schema: &CollectionSchema) -> Result<AccSchema, String> {
+    let mut fields = Vec::with_capacity(schema.hot_fields.len() + schema.cold_fields.len() + 1);
+    for f in &schema.hot_fields {
+        fields.push(acc_field(&f.name, Spec::Bytes(Some(f.width)), false));
+    }
+    for f in &schema.cold_fields {
+        fields.push(acc_field(&f.name, Spec::Bytes(None), false));
+    }
+    if fields.iter().any(|f| f.name == DYNAMIC_FIELD) {
+        return Err(format!(
+            "okm v2: declared field {DYNAMIC_FIELD:?} collides with the reserved dynamic field"
+        ));
+    }
+    fields.push(acc_field(DYNAMIC_FIELD, Spec::Dynamic, true));
+    Ok(AccSchema {
+        root: Spec::Struct(fields),
+        scope: VocabId(ACC_SCHEMA_SCOPE),
+    })
+}
+
+/// Write the acc schema vocabulary into the meta face's `acc_schema` entry. `schema`, `version`,
+/// `faces` and every other meta name stay untouched.
+pub fn install_schema(
+    meta: &mut TableMeta,
+    schema: &CollectionSchema,
+) -> Result<AccSchema, String> {
+    let acc_schema = schema_for(schema)?;
+    let vocab = SchemaVocab::from_specs(acc_schema.scope, [acc_schema.root.clone()])
+        .map_err(|e| e.to_string())?;
+    let mut w = Writer::new();
+    w.put_usize(vocab.len());
+    for id in 1..=vocab.len() as u64 {
+        let spec = vocab
+            .get(id)
+            .ok_or_else(|| format!("okm v2: missing schema entry {id}"))?;
+        spec.encode(&mut w).map_err(|e| e.to_string())?;
+    }
+    meta.set(ACC_SCHEMA_META, w.into_vec());
+    Ok(acc_schema)
+}
+
+/// Load the acc schema vocabulary from the meta face.
+pub fn load_schema(meta: &TableMeta) -> Result<AccSchema, String> {
+    let bytes = meta
+        .get(ACC_SCHEMA_META)
+        .ok_or_else(|| format!("okm v2: meta has no {ACC_SCHEMA_META:?} entry"))?;
+    let mut r = Reader::new(bytes);
+    let count = r.get_usize().map_err(|e| e.to_string())?;
+    let mut specs = Vec::with_capacity(count);
+    for _ in 0..count {
+        specs.push(Spec::decode(&mut r).map_err(|e| e.to_string())?);
+    }
+    r.finish().map_err(|e| e.to_string())?;
+    let scope = VocabId(ACC_SCHEMA_SCOPE);
+    let vocab = SchemaVocab::from_specs(scope, specs).map_err(|e| e.to_string())?;
+    let root = vocab
+        .get(1)
+        .cloned()
+        .ok_or_else(|| "okm v2: acc schema vocabulary has no root entry".to_string())?;
+    Ok(AccSchema { root, scope })
+}
+
+fn declared_names(schema: &CollectionSchema) -> HashSet<&str> {
+    schema
+        .hot_fields
+        .iter()
+        .chain(schema.cold_fields.iter())
+        .map(|f| f.name.as_str())
+        .collect()
+}
+
+fn encode_declared_value(f: &FieldSchema, v: &Variant) -> Result<Vec<u8>, String> {
+    let ty = f.ty;
+    let bad = |what: &str| format!("okm v2: field {:?} expected {what}, got {v:?}", f.name);
+    match ty {
+        FieldType::U8 => match v {
+            Variant::U8(x) => Ok(vec![*x]),
+            _ => Err(bad("U8")),
+        },
+        FieldType::U16 => match v {
+            Variant::U16(x) => Ok(x.to_be_bytes().to_vec()),
+            _ => Err(bad("U16")),
+        },
+        FieldType::U32 => match v {
+            Variant::U32(x) => Ok(x.to_be_bytes().to_vec()),
+            _ => Err(bad("U32")),
+        },
+        FieldType::U64 => match v {
+            Variant::U64(x) => Ok(x.to_be_bytes().to_vec()),
+            _ => Err(bad("U64")),
+        },
+        FieldType::FixedBytes => match v {
+            Variant::Bytes(b) if b.len() == f.width => Ok(b.clone()),
+            _ => Err(bad("FixedBytes")),
+        },
+        FieldType::Str => match v {
+            Variant::Str(s) => Ok(s.as_bytes().to_vec()),
+            _ => Err(bad("Str")),
+        },
+        FieldType::Bytes => match v {
+            Variant::Bytes(b) => Ok(b.clone()),
+            Variant::Str(s) => Ok(s.as_bytes().to_vec()),
+            _ => Err(bad("Bytes")),
+        },
+        FieldType::VarInt => match v {
+            Variant::U64(x) => Ok(crate::VarInt::<u64>(*x).encode()),
+            _ => Err(bad("VarInt as U64")),
+        },
+        FieldType::Quant(p) => match v {
+            Variant::F64(x) => Ok(crate::wire_to_be_bytes(crate::quantize(*x, p))),
+            _ => Err(bad("F64 (Quant)")),
+        },
+        FieldType::Vocab(_) => match v {
+            Variant::U8(x) => Ok(vec![*x]),
+            Variant::Bytes(b) if b.len() == f.width => Ok(b.clone()),
+            _ => Err(bad("Vocab id")),
+        },
+        FieldType::Offset(base) => match v {
+            Variant::I64(x) => {
+                let diff = x.checked_sub(base).ok_or_else(|| bad("Offset in range"))?;
+                let diff = u32::try_from(diff).map_err(|_| bad("Offset in range"))?;
+                Ok(diff.to_be_bytes().to_vec())
+            }
+            _ => Err(bad("I64 (Offset)")),
+        },
+        FieldType::Uuid4 | FieldType::Uuid7 => match v {
+            Variant::Bytes(b) if b.len() == 16 => Ok(b.clone()),
+            _ => Err(bad("16-byte uuid")),
+        },
+        FieldType::Vector(_) => match v {
+            Variant::Bytes(b) => Ok(b.clone()),
+            _ => Err(bad("Vector frame bytes")),
+        },
+    }
+}
+
+fn decode_declared_value(f: &FieldSchema, raw: &[u8]) -> Result<Variant, String> {
+    let trunc = |need: usize| {
+        format!(
+            "okm v2: field {:?} needs {need} byte(s), got {}",
+            f.name,
+            raw.len()
+        )
+    };
+    match f.ty {
+        FieldType::U8 => {
+            let x = *raw.first().ok_or_else(|| trunc(1))?;
+            Ok(Variant::U8(x))
+        }
+        FieldType::U16 => {
+            let arr: [u8; 2] = raw.try_into().map_err(|_| trunc(2))?;
+            Ok(Variant::U16(u16::from_be_bytes(arr)))
+        }
+        FieldType::U32 => {
+            let arr: [u8; 4] = raw.try_into().map_err(|_| trunc(4))?;
+            Ok(Variant::U32(u32::from_be_bytes(arr)))
+        }
+        FieldType::U64 => {
+            let arr: [u8; 8] = raw.try_into().map_err(|_| trunc(8))?;
+            Ok(Variant::U64(u64::from_be_bytes(arr)))
+        }
+        FieldType::FixedBytes => {
+            if f.width > 0 && raw.len() != f.width {
+                return Err(trunc(f.width));
+            }
+            Ok(Variant::Bytes(raw.to_vec()))
+        }
+        FieldType::Str => std::str::from_utf8(raw)
+            .map(|s| Variant::Str(s.to_string()))
+            .map_err(|e| format!("okm v2: field {:?} invalid UTF-8: {e}", f.name)),
+        FieldType::Bytes => Ok(Variant::Bytes(raw.to_vec())),
+        FieldType::VarInt => {
+            let Some(&first) = raw.first() else {
+                return Err(trunc(1));
+            };
+            let w = crate::prefix_width(first);
+            if raw.len() != w {
+                return Err(trunc(w));
+            }
+            Ok(Variant::U64(crate::VarInt::<u64>::decode(raw).0))
+        }
+        FieldType::Quant(p) => {
+            let arr: [u8; 8] = raw.try_into().map_err(|_| trunc(8))?;
+            Ok(Variant::F64(crate::dequantize(i64::from_be_bytes(arr), p)))
+        }
+        FieldType::Vocab(_) => Ok(Variant::Bytes(raw.to_vec())),
+        FieldType::Offset(base) => {
+            let arr: [u8; 4] = raw.try_into().map_err(|_| trunc(4))?;
+            Ok(Variant::I64(base + u32::from_be_bytes(arr) as i64))
+        }
+        FieldType::Uuid4 | FieldType::Uuid7 => {
+            if raw.len() != 16 {
+                return Err(trunc(16));
+            }
+            Ok(Variant::Bytes(raw.to_vec()))
+        }
+        FieldType::Vector(_) => Ok(Variant::Bytes(raw.to_vec())),
+    }
+}
+
+fn variant_to_json(v: &Variant) -> Result<Json, String> {
+    Ok(match v {
+        Variant::U8(x) => Json::Number(Number::from(*x)),
+        Variant::U16(x) => Json::Number(Number::from(*x)),
+        Variant::U32(x) => Json::Number(Number::from(*x)),
+        Variant::U64(x) => Json::Number(Number::from(*x)),
+        Variant::I64(x) => Json::Number(Number::from(*x)),
+        Variant::F64(x) => Json::Number(
+            Number::from_f64(*x)
+                .ok_or_else(|| format!("okm v2: non-finite float {x} in dynamic value"))?,
+        ),
+        Variant::Str(s) => Json::String(s.clone()),
+        Variant::Bytes(b) => Json::String(format!("acc:bytes:{}", base64_encode(b))),
+        Variant::Bool(b) => Json::Bool(*b),
+        Variant::Null => Json::Null,
+        Variant::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(variant_to_json(item)?);
+            }
+            Json::Array(out)
+        }
+        Variant::Map(map) => {
+            let mut out = JsonMap::new();
+            for (k, item) in map.iter() {
+                out.insert(k.clone(), variant_to_json(item)?);
+            }
+            Json::Object(out)
+        }
+    })
+}
+
+fn json_to_variant(v: &Json) -> Result<Variant, String> {
+    Ok(match v {
+        Json::Null => Variant::Null,
+        Json::Bool(b) => Variant::Bool(*b),
+        Json::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if i < 0 {
+                    Variant::I64(i)
+                } else {
+                    Variant::U64(i as u64)
+                }
+            } else if let Some(u) = n.as_u64() {
+                Variant::U64(u)
+            } else if let Some(f) = n.as_f64() {
+                Variant::F64(f)
+            } else {
+                return Err(format!("okm v2: unrepresentable number {n}"));
+            }
+        }
+        Json::String(s) => match s.strip_prefix("acc:bytes:") {
+            Some(encoded) => {
+                let bytes = base64_decode(encoded).map_err(|e| e.to_string())?;
+                Variant::Bytes(bytes)
+            }
+            None => Variant::Str(s.clone()),
+        },
+        Json::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_to_variant(item)?);
+            }
+            Variant::Array(out)
+        }
+        Json::Object(map) => {
+            let mut dict = Dict::new();
+            for (k, item) in map {
+                dict.insert(k.clone(), json_to_variant(item)?);
+            }
+            Variant::Map(dict)
+        }
+    })
+}
+
+/// Encode one document (declared + dynamic names, one flat map) as one acc value. The caller
+/// supplies the dynamic-name vocabulary scope (in okm the field-name dictionary is that table);
+/// faces whose values are missing take the okm schema defaults, matching the dynamic reader.
+pub fn encode_document(
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    doc: &Dict,
+    vocab: &mut Vocab,
+) -> Result<Vec<u8>, String> {
+    let declared = declared_names(schema);
+    let mut filled = doc.clone();
+    crate::decode::fill_schema_defaults(schema, &mut filled);
+    let mut row = JsonMap::new();
+    for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
+        let value = filled
+            .get(&f.name)
+            .ok_or_else(|| format!("okm v2: missing declared field {:?}", f.name))?;
+        let raw = encode_declared_value(f, value)?;
+        row.insert(f.name.clone(), Json::String(base64_encode(&raw)));
+    }
+    let mut dynamic = JsonMap::new();
+    for (name, value) in doc.iter() {
+        if !declared.contains(name.as_str()) {
+            dynamic.insert(name.clone(), variant_to_json(value)?);
+        }
+    }
+    if !dynamic.is_empty() {
+        row.insert(DYNAMIC_FIELD.to_string(), Json::Object(dynamic));
+    }
+    let root = Json::Object(row);
+    acc::encode_with_spec(&acc_schema.root, &root, Some(vocab)).map_err(|e| e.to_string())
+}
+
+/// Decode one document: declared fields in schema order followed by dynamic fields in wire
+/// insertion order. The result is the single merged document map.
+pub fn decode_document(
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    bytes: &[u8],
+    vocab: &Vocab,
+) -> Result<Dict, String> {
+    let value =
+        acc::decode_with_spec(&acc_schema.root, bytes, Some(vocab)).map_err(|e| e.to_string())?;
+    let Json::Object(row) = value else {
+        return Err("okm v2: row is not an acc object".to_string());
+    };
+    let mut out = Dict::new();
+    for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
+        let Some(Json::String(encoded)) = row.get(&f.name) else {
+            return Err(format!(
+                "okm v2: row is missing declared field {:?}",
+                f.name
+            ));
+        };
+        let raw = base64_decode(encoded).map_err(|e| e.to_string())?;
+        let value = decode_declared_value(f, &raw)?;
+        out.insert(f.name.clone(), value);
+    }
+    if let Some(Json::Object(dynamic)) = row.get(DYNAMIC_FIELD) {
+        for (name, value) in dynamic {
+            if out.contains_key(name) {
+                return Err(format!(
+                    "okm v2: dynamic name {name:?} collides with a declared field"
+                ));
+            }
+            out.insert(name.clone(), json_to_variant(value)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The primary key bytes for one row in the v2 layout: unchanged okm ns header, primary slot
+/// 0x00 and the unchanged okm key encoding. There is no slot 0x01: the whole document is one
+/// value under this key.
+pub fn primary_key(schema: &CollectionSchema, key: &Dict) -> Result<Vec<u8>, String> {
+    let mut buf = schema.ns_prefix.clone();
+    crate::model::index::write_slot(&mut buf, crate::model::index::PRIMARY_SLOT);
+    let pkey = crate::model::encode::encode_key(schema, key).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(&pkey);
+    Ok(buf)
+}
+
+/// Store one merged document as one entry (prototype storage path; faces/indexes/reduces still
+/// live on the old path). Returns the entry key.
+#[allow(clippy::too_many_arguments)]
+pub fn put_document<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    key: &Dict,
+    doc: &Dict,
+    vocab: &mut Vocab,
+) -> Result<Vec<u8>, String> {
+    let entry = primary_key(schema, key)?;
+    let value = encode_document(schema, acc_schema, doc, vocab)?;
+    store.put(entry.clone(), value).map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
+/// Fetch and decode one v2 document entry.
+pub fn get_document<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    key: &Dict,
+    vocab: &Vocab,
+) -> Result<Option<Dict>, String> {
+    let entry = primary_key(schema, key)?;
+    let Some(value) = store.get(&entry).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    decode_document(schema, acc_schema, &value, vocab).map(Some)
+}
