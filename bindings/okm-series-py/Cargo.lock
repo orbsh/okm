@@ -111,7 +111,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "okm-series"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "okm-value",
  "xxhash-rust",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "okm-series-py"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "okm-series",
  "pyo3",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "okm-value"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "indexmap",
 ]

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "okm"
-version = "0.5.0"
+version = "0.5.1"
 description = "OKM dynamic codec: schema-driven key/payload encode-decode for Python readers"
 requires-python = ">=3.8"
 
