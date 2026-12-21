@@ -100,9 +100,8 @@ impl TablePlan {
     /// construction rather than by discipline.
     pub const fn of(header: &'static [u8], slots: SlotMap) -> Self {
         let mut sides = [0u64; BITMAP_SLOTS / 64];
-        let named: [Slot; 14] = [
+        let named: [Slot; 13] = [
             slots.primary,
-            slots.dynamic,
             slots.field_vocab_id,
             slots.field_vocab_name,
             slots.predicate_vocab_id,

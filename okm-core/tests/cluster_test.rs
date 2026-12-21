@@ -222,16 +222,16 @@ fn every_row_kind_round_trips_at_the_layout_the_adr_states() {
             assert_eq!(body.weight, 7, "{engine}: the edge conflict hook ran");
         }
 
-        // 0x0A — the cluster row: `[parent u64 BE][dynamic payload]`, and NOTHING
+        // 0x09 — the cluster row: `[parent u64 BE][dynamic payload]`, and NOTHING
         // longer lives under it (no member row shares this face).
         let row = store
-            .get(&key(kid(&store, COMMUNITY), 0x0C, id, &[]))
+            .get(&key(kid(&store, COMMUNITY), 0x0B, id, &[]))
             .expect("read")
             .unwrap_or_else(|| panic!("{engine}: cluster row"));
         assert_eq!(&row[..8], &0u64.to_be_bytes(), "{engine}: root head");
         assert_eq!(
             store
-                .get(&key(kid(&store, COMMUNITY), 0x0C, id, &[0x00]))
+                .get(&key(kid(&store, COMMUNITY), 0x0B, id, &[0x00]))
                 .expect("read"),
             None,
             "{engine}: the cluster row is the only row of its face"
@@ -248,7 +248,7 @@ fn every_row_kind_round_trips_at_the_layout_the_adr_states() {
         );
         assert_eq!(stored.edge_count(), 2, "{engine}: member count in the row");
 
-        // 0x0B — one empty-valued row per member edge, the edge's stored handle
+        // 0x0A — one empty-valued row per member edge, the edge's stored handle
         // row after the cluster prefix (ADR-0067): `[src_h 8][pred 2][dst_h 8]`,
         // eighteen bytes whatever width the member tables' keys are.
         assert_eq!(members(&store, engine, cluster), report.edges);
@@ -261,17 +261,17 @@ fn every_row_kind_round_trips_at_the_layout_the_adr_states() {
             );
             assert_eq!(
                 store
-                    .get(&key(kid(&store, COMMUNITY), 0x0D, id, &spelled.wire()))
+                    .get(&key(kid(&store, COMMUNITY), 0x0C, id, &spelled.wire()))
                     .expect("read"),
                 Some(Vec::new()),
                 "{engine}: a member row carries no value — the edge does"
             );
         }
 
-        // 0x0C is the child index — no parent, so no child row, and nothing of
+        // 0x0B is the child index — no parent, so no child row, and nothing of
         // the removed node-member face may reappear here.
         assert!(
-            face(&store, 0x0E).is_empty(),
+            face(&store, 0x0D).is_empty(),
             "{engine}: no parent, no child"
         );
     }
@@ -285,7 +285,7 @@ fn every_row_kind_round_trips_at_the_layout_the_adr_states() {
 fn derived_face_rebuilds_to_exactly_what_the_write_path_wrote() {
     for (engine, store) in TestStore::matrix() {
         let mut g = graph(&store);
-        // A parent cluster, then a child under it, so 0x0C has a row.
+        // A parent cluster, then a child under it, so 0x0B has a row.
         let mut fragment =
             Fragment::<Employment>::new([edge(person(1), org(1)), edge(person(2), org(2))]);
         fragment.cluster(Cluster::edges(COMMUNITY, attrs("parent")));
@@ -305,7 +305,7 @@ fn derived_face_rebuilds_to_exactly_what_the_write_path_wrote() {
 
         let cluster = EdgeSet::new(kid(&store, COMMUNITY), child);
         let members_before = members(&store, engine, cluster);
-        let children_before = face(&store, 0x0E);
+        let children_before = face(&store, 0x0D);
         assert_eq!(children_before.len(), 1, "{engine}: one child row");
 
         let report = clusters(&store)
@@ -314,9 +314,9 @@ fn derived_face_rebuilds_to_exactly_what_the_write_path_wrote() {
         assert_eq!(report.clusters, 2, "{engine}: two cluster rows were walked");
 
         assert_eq!(
-            face(&store, 0x0E),
+            face(&store, 0x0D),
             children_before,
-            "{engine}: 0x0C rebuilt to the same bytes the write path produced"
+            "{engine}: 0x0B rebuilt to the same bytes the write path produced"
         );
 
         // The derived rows are an INDEX, not a second truth: the authority is
@@ -344,7 +344,7 @@ fn membership_is_idempotent() {
             .incorporate(fragment)
             .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
         let cluster = report.edge_sets[0];
-        let before = face(&store, 0x0D);
+        let before = face(&store, 0x0C);
         let keys = report.edges.clone();
 
         // The same (kind, cluster, edge) triple twice: naming the two edges
@@ -366,7 +366,7 @@ fn membership_is_idempotent() {
             );
         }
         assert_eq!(
-            face(&store, 0x0D),
+            face(&store, 0x0C),
             before,
             "{engine}: member rows unchanged"
         );
@@ -434,7 +434,7 @@ fn a_refused_batch_leaves_nothing() {
             "{engine}: no edge landed"
         );
         assert!(
-            face(&store, 0x01).is_empty() && face(&store, 0x0D).is_empty(),
+            face(&store, 0x1D).is_empty() && face(&store, 0x0C).is_empty(),
             "{engine}: no face landed either"
         );
 
@@ -522,7 +522,7 @@ fn a_cluster_created_with_no_members_at_all_is_a_scope() {
             "{engine}: and the kind scan still lists it"
         );
         assert!(
-            face(&store, 0x0D).is_empty(),
+            face(&store, 0x0C).is_empty(),
             "{engine}: nothing was invented to join it to the graph"
         );
     }
@@ -757,7 +757,7 @@ fn the_declarations_alone_are_a_whole_write() {
             "{engine}: no cluster was declared, so no id was allocated"
         );
         assert!(
-            face(&store, 0x0C).is_empty() && face(&store, 0x0D).is_empty(),
+            face(&store, 0x0B).is_empty() && face(&store, 0x0C).is_empty(),
             "{engine}: no cluster row and no member row without a declaration"
         );
         assert!(
@@ -1023,18 +1023,18 @@ fn a_kinds_cluster_scan_returns_clusters_and_nothing_else() {
         assert_eq!(
             listed,
             vec![parent, child],
-            "{engine}: one scan of 0x0A, ids only — no member row is read as a cluster"
+            "{engine}: one scan of 0x09, ids only — no member row is read as a cluster"
         );
         // The member and child rows live in other faces, so the same scan is
         // blind to them by construction.
-        assert_eq!(face(&store, 0x0D).len(), 4, "{engine}: member rows exist");
-        assert_eq!(face(&store, 0x0E).len(), 1, "{engine}: child rows exist");
+        assert_eq!(face(&store, 0x0C).len(), 4, "{engine}: member rows exist");
+        assert_eq!(face(&store, 0x0D).len(), 1, "{engine}: child rows exist");
         assert_eq!(
             clusters(&store)
                 .children(COMMUNITY, parent)
                 .expect("children"),
             vec![child],
-            "{engine}: one scan of 0x0C"
+            "{engine}: one scan of 0x0B"
         );
         assert_eq!(
             clusters(&store)
@@ -1110,9 +1110,9 @@ fn deleting_a_node_takes_every_edge_incident_to_it() {
         let unrelated = report.edges[3].clone();
 
         // One entry per edge on each of the four traversal faces — and nowhere
-        // else: `0x06` IS the payload row (ADR-0067), so there is no `0x00` row
+        // else: `0x05` IS the payload row (ADR-0067), so there is no `0x00` row
         // for an edge at all.
-        let faces = [0x06u8, 0x07, 0x08, 0x09];
+        let faces = [0x06u8, 0x06, 0x07, 0x08];
         let before: Vec<usize> = faces.iter().map(|slot| face(&store, *slot).len()).collect();
         assert!(
             face(&store, 0x00).is_empty(),
@@ -1262,7 +1262,7 @@ fn deleting_a_node_that_no_edge_names_is_a_no_op() {
         ]))
         .expect("write");
         let primary_before = face(&store, 0x00);
-        let members_before = face(&store, 0x0D);
+        let members_before = face(&store, 0x0C);
 
         // A node exists only as an endpoint, so a node no edge names is not in
         // the graph: there is nothing to cascade from.
@@ -1281,7 +1281,7 @@ fn deleting_a_node_that_no_edge_names_is_a_no_op() {
             "{engine}: not one edge row moved"
         );
         assert_eq!(
-            face(&store, 0x0D),
+            face(&store, 0x0C),
             members_before,
             "{engine}: no membership row moved either"
         );
@@ -1299,8 +1299,8 @@ fn retracting_what_is_absent_reports_zero() {
         let cluster = report.edge_sets[0];
 
         let primary_before = face(&store, 0x00);
-        let clusters_before = face(&store, 0x0C);
-        let members_before = face(&store, 0x0D);
+        let clusters_before = face(&store, 0x0B);
+        let members_before = face(&store, 0x0C);
 
         // An edge no row holds, a node no edge names, a cluster that was never
         // created: three absences, three zeroes — and not a row written or
@@ -1320,12 +1320,12 @@ fn retracting_what_is_absent_reports_zero() {
         );
         assert_eq!(face(&store, 0x00), primary_before, "{engine}: edges intact");
         assert_eq!(
-            face(&store, 0x0C),
+            face(&store, 0x0B),
             clusters_before,
             "{engine}: clusters intact"
         );
         assert_eq!(
-            face(&store, 0x0D),
+            face(&store, 0x0C),
             members_before,
             "{engine}: memberships intact"
         );
@@ -1395,7 +1395,7 @@ fn an_update_is_a_reduce_folded_over_a_named_edge() {
         let report = g.incorporate(fragment).expect("write");
         let target = report.edges[0].clone();
         let other = report.edges[1].clone();
-        let members_before = face(&store, 0x0D);
+        let members_before = face(&store, 0x0C);
         let keys_before = g.edges().expect("edges");
 
         // The update: declare the SAME tuple again, with a conflict hook that
@@ -1427,7 +1427,7 @@ fn an_update_is_a_reduce_folded_over_a_named_edge() {
             "{engine}: the edge the fragment did not name is untouched"
         );
         assert_eq!(
-            face(&store, 0x0D),
+            face(&store, 0x0C),
             members_before,
             "{engine}: membership rows did not move"
         );
@@ -1462,13 +1462,13 @@ fn an_update_is_a_reduce_folded_over_a_named_edge() {
 }
 
 // ---------------------------------------------------------------------------
-// 9. The derived edge → cluster index (0x0D)
+// 9. The derived edge → cluster index (0x0C)
 // ---------------------------------------------------------------------------
 
 /// A cluster's members rendered in the derived face's own key space, ascending
 /// by the member ROW — the cursor that makes [`intersect_seek`] legal against
 /// `Graph::clusters_of`. Both faces are keyed by the edge's handle row, and
-/// 0x0B carries that same row after the cluster prefix, which is exactly the
+/// 0x0A carries that same row after the cluster prefix, which is exactly the
 /// order this face stores; the test spells the keys with the public helper
 /// rather than reaching into the module.
 ///
@@ -1515,7 +1515,7 @@ impl Seekable for MemberClusters {
     }
 }
 
-/// 0x0F is written with the member rows, answers membership as ONE point read,
+/// 0x0E is written with the member rows, answers membership as ONE point read,
 /// and leaves again when the membership does — retract included.
 #[test]
 fn the_edge_index_answers_membership_and_leaves_with_the_member_rows() {
@@ -1535,10 +1535,10 @@ fn the_edge_index_answers_membership_and_leaves_with_the_member_rows() {
         let keys = report.edges.clone();
 
         // The layout the ADR states, byte for byte:
-        // `[ns][0x0F][src_h][pred][dst_h][kind][hyper]`.
+        // `[ns][0x0E][src_h][pred][dst_h][kind][hyper]`.
         let mut spelled = Vec::new();
         spelled.extend_from_slice(&ns_bytes());
-        spelled.push(0x0F);
+        spelled.push(0x0E);
         row_of(&g, &keys[0]).write(&mut spelled);
         spelled.extend_from_slice(&kid(&store, COMMUNITY).0.to_be_bytes());
         spelled.extend_from_slice(&id.to_be_bytes());
@@ -1548,7 +1548,7 @@ fn the_edge_index_answers_membership_and_leaves_with_the_member_rows() {
             "{engine}: the edge → cluster row is one empty-valued entry"
         );
         assert_eq!(
-            face(&store, 0x0F).len(),
+            face(&store, 0x0E).len(),
             3,
             "{engine}: one derived row per member row"
         );
@@ -1599,14 +1599,14 @@ fn the_edge_index_answers_membership_and_leaves_with_the_member_rows() {
             "{engine}: the authority still holds the surviving members"
         );
         assert_eq!(
-            face(&store, 0x0F).len(),
+            face(&store, 0x0E).len(),
             2,
             "{engine}: and the derived face followed it exactly"
         );
     }
 }
 
-/// The derived face rebuilds from `0x0B` ALONE: wipe it, rebuild, and the bytes
+/// The derived face rebuilds from `0x0A` ALONE: wipe it, rebuild, and the bytes
 /// are the ones the write path produced.
 #[test]
 fn the_edge_index_rebuilds_from_the_member_rows_alone() {
@@ -1625,7 +1625,7 @@ fn the_edge_index_rebuilds_from_the_member_rows_alone() {
         g.incorporate(fragment)
             .unwrap_or_else(|e| panic!("{engine}: commit: {e}"));
 
-        let written = face(&store, 0x0F);
+        let written = face(&store, 0x0E);
         assert_eq!(written.len(), 6, "{engine}: three edges, two clusters");
 
         // Wipe the derived face by hand — the state an interrupted rebuild, a
@@ -1634,7 +1634,7 @@ fn the_edge_index_rebuilds_from_the_member_rows_alone() {
             store.del(key).expect("delete");
         }
         assert!(
-            face(&store, 0x0F).is_empty(),
+            face(&store, 0x0E).is_empty(),
             "{engine}: the face really is gone"
         );
 
@@ -1646,9 +1646,9 @@ fn the_edge_index_rebuilds_from_the_member_rows_alone() {
             "{engine}: the rebuild walked the member rows"
         );
         assert_eq!(
-            face(&store, 0x0F),
+            face(&store, 0x0E),
             written,
-            "{engine}: 0x0D rebuilt to the same bytes the write path produced"
+            "{engine}: 0x0C rebuilt to the same bytes the write path produced"
         );
     }
 }
@@ -1805,7 +1805,7 @@ fn one_edge_belongs_to_a_community_and_a_flow_at_once() {
                 (kid(&store, COMMUNITY).0, community.id),
                 (kid(&store, FLOW).0, flow.id)
             ],
-            "{engine}: one scan of 0x0F answers \"which clusters is this edge in\""
+            "{engine}: one scan of 0x0E answers \"which clusters is this edge in\""
         );
 
         assert!(
@@ -1875,9 +1875,9 @@ fn a_kind_is_interned_once_and_read_back_by_number() {
             "{engine}: the interned kind addresses a real cluster"
         );
         assert_eq!(
-            face(&store, 0x0B).len(),
+            face(&store, 0x0A).len(),
             2,
-            "{engine}: the label face (0x0B) holds exactly the two words; the cursor sits on 0x0A"
+            "{engine}: the label face (0x0A) holds exactly the two words; the cursor sits on 0x09"
         );
     }
 }
@@ -1916,9 +1916,9 @@ fn a_node_cluster_holds_an_entity_that_has_no_edge() {
 
         // One row per face: the authority carries the eight-byte handle, the
         // mirror is derived from it, and nothing was written as an edge.
-        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one member row");
-        assert_eq!(face(&store, 0x13).len(), 1, "{engine}: one mirror row");
-        assert_eq!(face(&store, 0x0D).len(), 0, "{engine}: no edge members");
+        assert_eq!(face(&store, 0x11).len(), 1, "{engine}: one member row");
+        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one mirror row");
+        assert_eq!(face(&store, 0x0C).len(), 0, "{engine}: no edge members");
     }
 }
 
@@ -1954,8 +1954,8 @@ fn retracting_a_node_takes_its_own_memberships() {
             0,
             "{engine}: the count is the honest zero"
         );
-        assert_eq!(face(&store, 0x12).len(), 0, "{engine}: member rows gone");
-        assert_eq!(face(&store, 0x13).len(), 0, "{engine}: mirror rows gone");
+        assert_eq!(face(&store, 0x11).len(), 0, "{engine}: member rows gone");
+        assert_eq!(face(&store, 0x12).len(), 0, "{engine}: mirror rows gone");
     }
 }
 
@@ -2003,7 +2003,7 @@ fn the_node_index_rebuilds_from_the_node_member_rows_alone() {
             [person(1), person(2), org(1)],
         ));
         graph(&store).incorporate(fragment).expect("commit");
-        let written = face(&store, 0x13);
+        let written = face(&store, 0x12);
         assert_eq!(written.len(), 3, "{engine}: one mirror row per entity");
 
         // Wipe the mirror and rebuild: the answer is the bytes the write path
@@ -2011,11 +2011,11 @@ fn the_node_index_rebuilds_from_the_node_member_rows_alone() {
         for (key, _) in &written {
             store.del(key).expect("wipe");
         }
-        assert_eq!(face(&store, 0x13).len(), 0, "{engine}: the mirror is gone");
+        assert_eq!(face(&store, 0x12).len(), 0, "{engine}: the mirror is gone");
         let report = clusters(&store).rebuild_derived(64).expect("rebuild");
         assert_eq!(report.node_members, 3, "{engine}: three member rows walked");
         assert_eq!(
-            face(&store, 0x13),
+            face(&store, 0x12),
             written,
             "{engine}: rebuild equals the write path, byte for byte"
         );
@@ -2056,8 +2056,8 @@ fn removing_a_declared_member_leaves_the_entity_alone() {
             1,
             "{engine}: the count follows the face"
         );
-        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one member row left");
-        assert_eq!(face(&store, 0x13).len(), 1, "{engine}: one mirror row left");
+        assert_eq!(face(&store, 0x11).len(), 1, "{engine}: one member row left");
+        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one mirror row left");
     }
 }
 
@@ -2180,7 +2180,7 @@ fn incorporating_entity_sets_carries_the_declared_members() {
         let into = report.node_sets[0];
 
         // The union is declared members -> declared members: the op reads the
-        // source's `0x12` run, so the entities carry over without an edge.
+        // source's `0x11` run, so the entities carry over without an edge.
         let mut merge = Fragment::<Employment>::new([]);
         merge.incorporate_nodes([source], into);
         g.incorporate(merge)

@@ -259,11 +259,8 @@ fn dynamic_unlink_removes_all_faces() {
     );
     assert!(g.get_edge(&first).unwrap().is_none());
     assert!(g.unlink(&first).is_err(), "double unlink errors");
-    // The dynamic segment entry goes with it: no attribute frame survives.
-    let mut dyn_key = NS.to_be_bytes().to_vec();
-    okm_core::write_slot(&mut dyn_key, okm_core::index::DYNAMIC_SLOT);
-    first.write(&mut dyn_key);
-    assert!(store.get(&dyn_key).unwrap().is_none());
+    // The edge's single value entry (attributes included) goes with the row.
+
 }
 
 #[test]

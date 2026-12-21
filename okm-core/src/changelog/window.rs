@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::model::index::{DYNAMIC_SLOT, FIXED_FACE_MAX};
+use crate::model::index::FIXED_FACE_MAX;
 use crate::schema::CollectionSchema;
 use crate::{OP_DELETE, OP_PUT, PRIMARY_SLOT};
 use okm_value::Dict;
@@ -180,7 +180,6 @@ pub fn read_window(dir: &Path, cfg: &WindowConfig) -> Result<Option<Window>> {
     // Dynamic bodies are decoded AFTER the window is scanned: their field ids need
     // the field-name vocabulary's labels, and nothing promises that entry was
     // written before the segment (frames are in write order, not dependency order).
-    let mut dynamic_raw: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
 
     for segment_frames in &frames {
         for frame in segment_frames {
@@ -203,12 +202,6 @@ pub fn read_window(dir: &Path, cfg: &WindowConfig) -> Result<Option<Window>> {
                     // and the payload holds ids. Already collected by the window
                     // scan above (`out.labels`), so nothing to do per frame.
                     (OP_PUT, slot) if is_id_face(&schema, slot) => {}
-                    // A document's open fields: truth (ADR-0045 §4), carried
-                    // beside the row, never re-derived from it.
-                    (OP_PUT, DYNAMIC_SLOT) if suffix.len() == schema.key_len => {
-                        out.ops.push(WindowOp::Dynamic(dynamic_raw.len()));
-                        dynamic_raw.push((suffix.to_vec(), value.to_vec()));
-                    }
                     (OP_PUT, _) => out.open_fields += 1,
                     // A removal is a fact this log carries and a column file cannot
                     // state on its own: recorded here, written by a sink as a change
@@ -222,10 +215,6 @@ pub fn read_window(dir: &Path, cfg: &WindowConfig) -> Result<Option<Window>> {
                 }
             }
         }
-    }
-    for (key, body) in dynamic_raw {
-        out.dynamic
-            .push((key, decode_dynamic_segment(&body, &out.labels)?));
     }
     Ok(Some(out))
 }

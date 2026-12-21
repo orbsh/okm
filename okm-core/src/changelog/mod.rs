@@ -99,7 +99,6 @@ pub enum Side {
 /// on the same numbers again.
 pub fn side_of(slots: &SlotMap, slot: u16) -> Side {
     if slot == slots.primary
-        || slot == slots.dynamic
         || slot == slots.field_vocab_id
         || slot == slots.field_vocab_name
         || slot == slots.predicate_vocab_id

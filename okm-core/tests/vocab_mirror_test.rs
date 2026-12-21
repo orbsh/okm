@@ -56,7 +56,7 @@ fn map(pairs: &[(&str, Value)]) -> Dict {
 /// so a duplicate allocation for one name shows up as a longer list.
 fn labels(store: &TestStore) -> Vec<String> {
     let mut prefix = <Doc as okm_core::Document>::NS_PREFIX.to_vec();
-    write_slot(&mut prefix, 0x02);
+    write_slot(&mut prefix, 0x01);
     okm_core::engine::storage::scan_suffix_kv(store, &prefix)
         .unwrap()
         .into_iter()

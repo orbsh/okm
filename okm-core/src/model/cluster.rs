@@ -3093,15 +3093,15 @@ mod tests {
     fn the_faces_are_the_fixed_band_the_adr_numbered() {
         // The vocabulary leads, then the clusters: 0x0A/0x0B are the dictionary
         // for the 0x0C–0x0F faces, the way 0x04/0x05 lead 0x06–0x09.
-        assert_eq!(CLUSTER_KIND_ID_SLOT, 0x0A);
-        assert_eq!(CLUSTER_KIND_NAME_SLOT, 0x0B);
-        assert_eq!(CLUSTER_SLOT, 0x0C);
-        assert_eq!(EDGE_MEMBER_SLOT, 0x0D);
-        assert_eq!(CHILD_INDEX_SLOT, 0x0E);
-        assert_eq!(EDGE_CLUSTER_SLOT, 0x0F);
+        assert_eq!(CLUSTER_KIND_ID_SLOT, 0x09);
+        assert_eq!(CLUSTER_KIND_NAME_SLOT, 0x0A);
+        assert_eq!(CLUSTER_SLOT, 0x0B);
+        assert_eq!(EDGE_MEMBER_SLOT, 0x0C);
+        assert_eq!(CHILD_INDEX_SLOT, 0x0D);
+        assert_eq!(EDGE_CLUSTER_SLOT, 0x0E);
         // The entity faces come after the registry that keys them (ADR-0068).
-        assert_eq!(NODE_MEMBER_SLOT, 0x12);
-        assert_eq!(NODE_CLUSTER_SLOT, 0x13);
+        assert_eq!(NODE_MEMBER_SLOT, 0x11);
+        assert_eq!(NODE_CLUSTER_SLOT, 0x12);
     }
 
     #[test]

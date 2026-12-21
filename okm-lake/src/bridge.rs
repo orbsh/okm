@@ -651,16 +651,9 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> ToRecordBatch for Co
         let labels = labels_for(self, &proj)?;
         let base = build_batch(&proj, &documents, &labels);
 
-        // One Parquet Variant per document from its dynamic segment, as the two halves the
-        // canonical storage type wants.
-        let mut per_row: Vec<Option<okm_value::Dict>> = Vec::with_capacity(documents.len());
-        for (kenc, _) in &documents {
-            let key = K::decode(kenc);
-            let map: Option<okm_value::Dict> = self
-                .slot1_map(&key)?
-                .map(|fields| fields.into_iter().collect());
-            per_row.push(map);
-        }
+        // v2 removes the per-document dynamic segment; the variant column is null for
+        // declared rows until the v2 merged document export lands.
+        let per_row: Vec<Option<okm_value::Dict>> = vec![None; documents.len()];
         let refs: Vec<Option<&okm_value::Dict>> = per_row.iter().map(|m| m.as_ref()).collect();
         let variant_col = Arc::new(variant_array(&refs)) as Arc<dyn arrow::array::Array>;
 

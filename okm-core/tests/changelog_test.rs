@@ -103,7 +103,8 @@ fn slot_of(header: &[u8], key: &[u8]) -> u16 {
 fn assert_truth_only(header: &[u8], ops: &[(u8, Vec<u8>, Vec<u8>)]) {
     for (_, key, _) in ops {
         let slot = slot_of(header, key);
-        let truth = matches!(slot, 0x00..=0x05) || matches!(slot >> 12, 0x2 | 0x3);
+        let truth = matches!(slot, 0x00..=0x05 | 0x09..=0x0C | 0x0F | 0x11 | 0x13)
+            || matches!(slot >> 12, 0x2 | 0x3);
         assert!(truth, "captured a derived entry at slot 0x{slot:04X}");
     }
 }
@@ -530,7 +531,7 @@ fn every_slot_is_classified_and_only_the_truth_half_is_carried() {
     // cluster index (0x13), the vector snapshot (0x1E) and the table meta row
     // (0x1F).
     let fixed_truth = [
-        0x00u16, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0A, 0x0B, 0x0C, 0x0D, 0x10, 0x12, 0x14,
+        0x00u16, 0x01, 0x02, 0x03, 0x04, 0x05, 0x09, 0x0A, 0x0B, 0x0C, 0x0F, 0x11, 0x13,
     ];
     for slot in 0u16..=0x1F {
         let want = if fixed_truth.contains(&slot) {
@@ -562,7 +563,6 @@ fn every_slot_is_classified_and_only_the_truth_half_is_carried() {
     // filter reads them from the map, so the two can never drift apart.
     for named in [
         slots.primary,
-        slots.dynamic,
         slots.field_vocab_id,
         slots.field_vocab_name,
         slots.predicate_vocab_id,

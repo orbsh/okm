@@ -45,7 +45,6 @@
 use super::{baseline_segments, read_sealed, sealed_segments};
 use crate::VirtualStorage;
 use crate::decode::{decode_key, decode_payload};
-use crate::model::index::DYNAMIC_SLOT;
 use crate::{OP_DELETE, OP_PUT, PRIMARY_SLOT};
 use okm_value::{Dict, Variant};
 use std::collections::HashMap;
@@ -235,21 +234,6 @@ fn apply_segments<T: ReplayTarget>(
                             .put(suffix, &row)
                             .map_err(|e| format!("{}: {e}", dir.display()))?;
                         report.puts += 1;
-                    }
-                    // The dynamic segment is truth too (ADR-0045 §4): names the
-                    // declaration does not have, in the same nTLV frames. It is NOT
-                    // re-derived from the row — a row write only rebuilds declared
-                    // fields — so replay has to carry it, or every document with a
-                    // dynamic field would arrive without one.
-                    (OP_PUT, DYNAMIC_SLOT) => {
-                        let dynamic = super::window::decode_dynamic_segment(&value, &labels)
-                            .map_err(|e| e.to_string())?;
-                        if !dynamic.is_empty() {
-                            target
-                                .put(suffix, &dynamic)
-                                .map_err(|e| format!("{}: {e}", dir.display()))?;
-                            report.dynamic += 1;
-                        }
                     }
                     (OP_PUT, slot) if super::window::is_id_face(&schema, slot) => {
                         if let Ok(name) = String::from_utf8(value) {
@@ -487,17 +471,8 @@ where
     crate::write_slot(&mut prefix, PRIMARY_SLOT);
     let face = scan_suffix_kv(old, &prefix).map_err(|e| e.to_string())?;
 
-    // A document can exist with NO primary row — a dynamic-only document is a
-    // segment beside a key (`merge` of nothing but non-declared names). The
-    // subtraction half below would purge it as a lost delete unless the dynamic
-    // face counts as presence too.
-    let mut dynamic_prefix = header.to_vec();
-    crate::write_slot(&mut dynamic_prefix, DYNAMIC_SLOT);
-    let dynamic_face = scan_suffix_kv(old, &dynamic_prefix).map_err(|e| e.to_string())?;
-
     let mut report = ReconcileReport::default();
-    let mut present: HashMap<Vec<u8>, ()> = HashMap::with_capacity(face.len() + dynamic_face.len());
-    present.extend(dynamic_face.into_iter().map(|(pkey, _)| (pkey, ())));
+    let mut present: HashMap<Vec<u8>, ()> = HashMap::with_capacity(face.len());
     for (pkey, payload) in face {
         present.insert(pkey.clone(), ());
         let mut row = decode_payload(schema, &payload).map_err(|e| e.to_string())?;

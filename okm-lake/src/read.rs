@@ -280,7 +280,7 @@ fn ops_of(batch: &RecordBatch) -> Result<Option<&StringArray>> {
         .ok_or_else(|| ReadError::new("`okm_op` carries values but is not a string column"))
 }
 
-/// The document's open half, as the engine numbers it (`okm_core::model::index::DYNAMIC_SLOT`).
+/// The retired dynamic segment's face; kept only as a classifier for old captures.
 /// Re-stated here for the same reason the op names are: a reader of an export must be able to
 /// name the face without depending on okm's types, and the number is the format's, not an
 /// implementation detail of one writer.

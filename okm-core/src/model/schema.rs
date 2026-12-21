@@ -209,7 +209,6 @@ fn lookup_default(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlotMap {
     pub primary: u16,
-    pub dynamic: u16,
     pub field_vocab_id: u16,
     pub field_vocab_name: u16,
     /// Predicate vocabulary (ADR-0017 §3): a graph's predicates, a node
@@ -231,7 +230,6 @@ impl SlotMap {
     pub const fn standard() -> Self {
         Self {
             primary: crate::model::index::PRIMARY_SLOT,
-            dynamic: crate::model::index::DYNAMIC_SLOT,
             field_vocab_id: crate::model::index::FIELD_VOCAB_ID_SLOT,
             field_vocab_name: crate::model::index::FIELD_VOCAB_NAME_SLOT,
             predicate_vocab_id: crate::model::index::PREDICATE_VOCAB_ID_SLOT,
@@ -430,9 +428,8 @@ mod serde_impls {
     impl Serialize for SlotMap {
         fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
             use serde::ser::SerializeStruct;
-            let mut st = s.serialize_struct("SlotMap", 10)?;
+            let mut st = s.serialize_struct("SlotMap", 9)?;
             st.serialize_field("primary", &self.primary)?;
-            st.serialize_field("dynamic", &self.dynamic)?;
             st.serialize_field("field_vocab_id", &self.field_vocab_id)?;
             st.serialize_field("field_vocab_name", &self.field_vocab_name)?;
             st.serialize_field("predicate_vocab_id", &self.predicate_vocab_id)?;
@@ -449,7 +446,6 @@ mod serde_impls {
             #[derive(Deserialize)]
             struct Repr {
                 primary: u16,
-                dynamic: u16,
                 #[serde(alias = "dict_id")]
                 field_vocab_id: u16,
                 #[serde(alias = "dict_name")]
@@ -482,7 +478,6 @@ mod serde_impls {
             let r = Repr::deserialize(d)?;
             Ok(Self {
                 primary: r.primary,
-                dynamic: r.dynamic,
                 field_vocab_id: r.field_vocab_id,
                 field_vocab_name: r.field_vocab_name,
                 predicate_vocab_id: r.predicate_vocab_id,
@@ -868,7 +863,7 @@ pub fn difference(stored: &CollectionSchema, build: &CollectionSchema) -> String
 /// compare the bytes" cannot replace it — and why the two failures a human actually cares
 /// about (another build's encoder vs. a declaration that disagrees with the store) stay
 /// distinguishable in the error.
-pub const SCHEMA_FORMAT: u8 = 1;
+pub const SCHEMA_FORMAT: u8 = 2;
 
 impl CollectionSchema {
     /// This declaration as bytes, in the crate's own codec family: `put_len` for every
@@ -1044,7 +1039,6 @@ mod bin {
         }
         for v in [
             s.slots.primary,
-            s.slots.dynamic,
             s.slots.field_vocab_id,
             s.slots.field_vocab_name,
             s.slots.predicate_vocab_id,
@@ -1264,7 +1258,6 @@ mod bin {
         let member_widths: Vec<(u16, usize)> = (0..n).map(|_| (c.u16(), c.len())).collect();
         let slots = SlotMap {
             primary: c.u16(),
-            dynamic: c.u16(),
             field_vocab_id: c.u16(),
             field_vocab_name: c.u16(),
             predicate_vocab_id: c.u16(),

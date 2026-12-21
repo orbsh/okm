@@ -58,27 +58,26 @@ builder asks it for the width it adds, so a renumbering is one edit and a compil
 
 ```text
 0x00  PRIMARY_SLOT            the primary row
-0x01  DYNAMIC_SLOT            the dynamic segment (open attributes)
-0x02  FIELD_VOCAB_ID_SLOT     field-name vocabulary, id → name (cursor at bare [ns][0x02])
-0x03  FIELD_VOCAB_NAME_SLOT   field-name vocabulary, name → id
-0x04  PREDICATE_VOCAB_ID_SLOT predicate vocabulary, id → name (cursor at [ns][0x04])
-0x05  PREDICATE_VOCAB_NAME_SLOT predicate vocabulary, name → id
-0x06  EDGE_OUT_SLOT           the edge ROW itself — value = payload (ADR-0067), not an index
-0x07  EDGE_IN_SLOT            reverse edge face, derived from 0x06
-0x08  EDGE_PREDICATE_OUT_SLOT edge set ordered by predicate first, derived
-0x09  EDGE_PREDICATE_IN_SLOT  reverse of 0x08, derived
-0x0A  CLUSTER_KIND_ID_SLOT    cluster-kind vocabulary, id → name (cursor at [ns][0x0A])
-0x0B  CLUSTER_KIND_NAME_SLOT  cluster-kind vocabulary, name → id
-0x0C  CLUSTER_SLOT            cluster row [kind][cluster_id] → [parent u64 BE][dynamic payload]
-0x0D  EDGE_MEMBER_SLOT        one row per member EDGE (authority for membership)
-0x0E  CHILD_INDEX_SLOT        derived child index [kind][parent][child]
-0x0F  EDGE_CLUSTER_SLOT       derived edge → cluster index
-0x10  HANDLE_NODE_SLOT        handle registry forward [handle] → [node_ns][pkey] (authority)
-0x11  NODE_HANDLE_SLOT        handle registry reverse, derived from 0x10
-0x12  NODE_MEMBER_SLOT        one row per member NODE (authority for a cluster of entities, ADR-0068)
-0x13  NODE_CLUSTER_SLOT       derived node → cluster index [handle][kind][cluster_id]
-0x14  CLUSTER_CURSOR_SLOT     a kind's cluster-id high water [kind] → next free id (u64 BE, authority)
-0x15–0x1D                     unassigned — one contiguous reserve (9 numbers)
+0x01  FIELD_VOCAB_ID_SLOT     field-name vocabulary, id → name (cursor at bare [ns][0x01])
+0x02  FIELD_VOCAB_NAME_SLOT   field-name vocabulary, name → id
+0x03  PREDICATE_VOCAB_ID_SLOT predicate vocabulary, id → name (cursor at [ns][0x03])
+0x04  PREDICATE_VOCAB_NAME_SLOT predicate vocabulary, name → id
+0x05  EDGE_OUT_SLOT           the edge ROW itself — value = payload (ADR-0067), not an index
+0x06  EDGE_IN_SLOT            reverse edge face, derived from 0x05
+0x07  EDGE_PREDICATE_OUT_SLOT edge set ordered by predicate first, derived
+0x08  EDGE_PREDICATE_IN_SLOT  reverse of 0x07, derived
+0x09  CLUSTER_KIND_ID_SLOT    cluster-kind vocabulary, id → name (cursor at [ns][0x09])
+0x0A  CLUSTER_KIND_NAME_SLOT  cluster-kind vocabulary, name → id
+0x0B  CLUSTER_SLOT            cluster row [kind][cluster_id] → [parent u64 BE][dynamic payload]
+0x0C  EDGE_MEMBER_SLOT        one row per member EDGE (authority for membership)
+0x0D  CHILD_INDEX_SLOT        derived child index [kind][parent][child]
+0x0E  EDGE_CLUSTER_SLOT       derived edge → cluster index
+0x0F  HANDLE_NODE_SLOT        handle registry forward [handle] → [node_ns][pkey] (authority)
+0x10  NODE_HANDLE_SLOT        handle registry reverse, derived from 0x0F
+0x11  NODE_MEMBER_SLOT        one row per member NODE (authority for a cluster of entities, ADR-0068)
+0x12  NODE_CLUSTER_SLOT       derived node → cluster index [handle][kind][cluster_id]
+0x13  CLUSTER_CURSOR_SLOT     a kind's cluster-id high water [kind] → next free id (u64 BE, authority)
+0x14–0x1D                     unassigned — one contiguous reserve (10 numbers)
 0x1E  EXTENSION_SLOT          extension face; each subkind owns its contract (0x01 = vector snapshot)
 0x1F  META_SLOT               table meta — name → bytes map (ADR-0043)
 ```

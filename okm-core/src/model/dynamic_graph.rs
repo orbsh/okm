@@ -233,15 +233,6 @@ impl<S: VirtualStorage> DynGraph<S> {
         self.members.check_address(node).map_err(|e| e.to_string())
     }
 
-    fn face_key(&self, slot: u16, segments: &[&[u8]]) -> Vec<u8> {
-        let mut k = self.ns.clone();
-        crate::write_slot(&mut k, slot);
-        for s in segments {
-            k.extend_from_slice(s);
-        }
-        k
-    }
-
     /// The handle registry of THIS graph's namespace — the one place a write
     /// issues an identity and a read resolves one (ADR-0067).
     fn handles(&self) -> Handles<'_, S> {
@@ -343,14 +334,6 @@ impl<S: VirtualStorage> DynGraph<S> {
     /// `[ns][0x09][pred][dst_h][src_h]`.
     fn predicate_in_key(&self, row: &HandleKey) -> Vec<u8> {
         predicate_in_face_key(&self.ns_pair(), row)
-    }
-
-    /// The dynamic segment's entry: `[ns][0x01][src_h][pred][dst_h]` → nTLV
-    /// frames, keyed by the same row identity as the edge itself.
-    fn fields_key(&self, row: &HandleKey) -> Vec<u8> {
-        let mut k = self.face_key(crate::index::DYNAMIC_SLOT, &[]);
-        row.write(&mut k);
-        k
     }
 
     /// Resolve (or allocate) the predicate id through the graph's KIND
@@ -528,6 +511,7 @@ impl<S: VirtualStorage> DynGraph<S> {
         let predicate = self.predicate_vocab_id(&edge.predicate)?;
         let attr_wire = self.attrs_wire(&edge.attrs)?;
         let payload = Self::empty_payload();
+        let edge_value = crate::model::graph::wrap_edge_value(&attr_wire, &payload);
         // Identity lives in the registry, and the issue rides THIS batch: the
         // probe reads through it, so the second endpoint of a repeated node is
         // the handle the first one already wrote.
@@ -540,21 +524,13 @@ impl<S: VirtualStorage> DynGraph<S> {
             .map_err(|e| e.to_string())?;
         let row = HandleKey::new(src, predicate, dst);
 
-        // 0x06 IS the edge: its value is the payload, so the traversal row and
-        // the row are one write (ADR-0067).
-        batch.put(self.out_key(&row), payload);
+        // 0x06 IS the edge: its value carries the open attributes and the payload,
+        // so the traversal row and the edge row are one write (ADR-0067). A
+        // re-assertion replaces the frame list instead of merging into it.
+        batch.put(self.out_key(&row), edge_value);
         batch.put(self.in_key(&row), Vec::new());
         batch.put(self.predicate_out_key(&row), Vec::new());
         batch.put(self.predicate_in_key(&row), Vec::new());
-        // Open attributes ride the dynamic segment, one entry per edge, keyed by
-        // the same row identity: the put is unconditional and therefore a
-        // REPLACE, so a re-assertion overwrites the previous frame list instead
-        // of merging into it.
-        if attr_wire.is_empty() {
-            batch.del(&self.fields_key(&row));
-        } else {
-            batch.put(self.fields_key(&row), attr_wire);
-        }
         // Vocabulary growth on THIS path commits immediately (`id_for` writes
         // through the real store, not the caller's batch), so every pending id
         // became durable the moment it returned Ok — promote, or the next write
@@ -597,7 +573,6 @@ impl<S: VirtualStorage> DynGraph<S> {
         batch.del(&self.in_key(row));
         batch.del(&self.predicate_out_key(row));
         batch.del(&self.predicate_in_key(row));
-        batch.del(&self.fields_key(row));
     }
 
     /// Fetch one edge, decoded: endpoints from the caller's tuple, predicate
@@ -608,26 +583,24 @@ impl<S: VirtualStorage> DynGraph<S> {
         let Some(row) = self.row_of(key)? else {
             return Ok(None);
         };
-        if self
+        let Some(value) = self
             .store
             .get(&self.out_key(&row))
             .map_err(|e| e.to_string())?
-            .is_none()
-        {
+        else {
             return Ok(None);
-        }
+        };
         let predicate_vocab_id = key.predicate;
         let Some(predicate) = self.predicate_label(predicate_vocab_id)? else {
             // An id whose label is gone: not this graph's edge to describe.
             return Ok(None);
         };
-        let attrs = match self
-            .store
-            .get(&self.fields_key(&row))
-            .map_err(|e| e.to_string())?
-        {
-            Some(wire) => self.attrs_from(&wire)?,
-            None => Dict::new(),
+        let (wire, _payload) = crate::model::graph::split_edge_value(&value)
+            .map_err(|e| e.to_string())?;
+        let attrs = if wire.is_empty() {
+            Dict::new()
+        } else {
+            self.attrs_from(wire)?
         };
         Ok(Some(DynEdge {
             src: key.src.clone(),

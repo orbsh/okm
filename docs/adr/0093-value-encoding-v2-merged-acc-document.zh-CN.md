@@ -8,7 +8,7 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 
 用户定下的方向：值用 acc，元数据面不动并承载 acc schema 词表，PLAN 仍从 `CollectionSchema` 生成，静态段和动态段合并成一份文档 API（不要求语义兼容；性能不能明显退化）。不要在 acc 里加扩展类型——透明 bytes 由 okm 解释即可覆盖 okm 专用类型，acc 核心交换保持自描述。
 
-原来的双槽拆分（槽 0 的 `[hot][cold TLV]` + 槽 1 的动态块表）是因为当时没有一个同时优化静态和动态数据的格式而走的歪路。acc 有了透明 bytes、schema 词表、保序 map 和原生值编解码之后，合并文档已经可行，所以拆分布局直接退役、不往前带。`v2` 分支是确定的版本线：tag 直接从 0.3 跳到 `0.5.x`，旧代码在合并到 `main` 的过程中清除。
+原来的双槽拆分（槽 0 的 `[hot][cold TLV]` + 槽 1 的动态块表）是因为当时没有一个同时优化静态和动态数据的格式而走的歪路。**把一份文档的数据拆到多个 slot 是坑，必须作为规则拒绝：需要分离数据时用副表，不要用第二个 slot。** acc 有了透明 bytes、schema 词表、保序 map 和原生值编解码之后，合并文档已经可行，所以拆分布局直接退役、不往前带。`v2` 分支是确定的版本线：tag 直接从 0.3 跳到 `0.5.x`，旧代码在合并到 `main` 的过程中清除。
 
 ## 决定
 
@@ -21,7 +21,7 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 5. **合并后的 API 语义。** `v2::encode_document` / `decode_document` 收发一个扁平 `Dict`：声明字段按 schema 顺序，随后动态字段按插入顺序。缺失的冷字段编码前取 okm 默认值。单门就是目的：两个门（`get_row` 对动态段）是给使用者的负担，真正混合的工作负载用副表解决。整值重写被接受；门槛是静态-only、动态-only、混合路径都保持高效。
 6. **动态-only 表用根级词表 map。** 没有声明 payload 字段的表，acc 根 schema 导出为 `Spec::Dynamic`（没有包装 struct、没有 presence bitmap）；整份文档就是一个 acc 动态 map，键直接用 okm 字段名词典（面 0x02/0x03 映射到 acc map 键作用域）。混合表保留 struct + 一个可选动态格，静态-only 行可以省略该格。okm 专用的精确宽度值用透明 `Bytes`（acc 是骨架，okm 解释自己的格）；动态无符号/有符号整数读时展宽为 `U64`/`I64`，和旧动态段 reader 完全一致。
 7. **部分字段操作作为扩展层。** acc 自己的编解码对序列化是整体操作；okm 的字段级/切片访问（hot 固定偏移、部分读写）放在 acc 之上的扩展 crate/层，用 acc 暴露的字段 span，不进入核心值语义；这是后续步骤，不是合并文档切换的前提。
-8. **槽 0x01 退役，不前移。** 动态段移除后固定面 `0x01` 空出来，但后面的固定面不整体前移一位。位置就是身份（ADR-0030 / MODELING）：前移会把字段名词典（`0x02`/`0x03` → `0x01`/`0x02`）、谓词词典、图/簇面和所有派生面全部重编号，换不来任何格式收益。`0x01` 保留为退役空洞；词典仍在 `0x02`/`0x03`，新固定面仍从保留区底部 `0x14` 分配，meta 仍在 `0x1F`。
+8. **槽 0x01 填上，固定面从 0x00 连续排满。** 动态段移除后 `0x01` 空出来，不保留退役空洞，整个带向前补一位：字段名词典 `0x01`/`0x02`，谓词词典 `0x03`/`0x04`，图面 `0x05`–`0x08`，簇类型词典 `0x09`/`0x0A`，簇面 `0x0B`–`0x0E`，句柄登记册 `0x0F`/`0x10`，节点-簇面 `0x11`/`0x12`，簇游标 `0x13`，保留区 `0x14`–`0x1D`，扩展 `0x1E`，meta `0x1F`。新代际内位置仍是身份；没有退役槽，带从 `0x00` 连续排满。
 9. **版本线、清理与合并。** v2 的 tag 从 0.3 线直接跳到 `0.5.x`。旧双槽代码（槽 0x01 动态块表、hot/cold 载荷编解码、双门读写路径及其测试）随消费方（索引面、path 索引、reduce、事件、簇/图、变更日志/重放、绑定）迁移到合并文档逐步删除；这包括删除 `okm-derive` 里的载荷生成部分（`emit_payload_encode`/`emit_payload_decode`、生成的 `Document::encode_payload`/`decode_payload`，以及 hot/cold 的 `HOT_WIDTH`/`PAYLOAD_FIELDS` 形态）；derive 保留 schema/键/索引元数据（`FIELDS`、`DEFAULTS`、`NS_PREFIX`、`LAYOUT_VERSION`、`FACES`、键 `FIELDS`、索引/词表钩子）；清完确认后 `v2` 直接合并到 `main`，不保留永久双布局分支。
 10. **okm 侧的类型扩展独立成模块。** `okm-core/src/v2/` 拆为 `types.rs`（okm `FieldType`/`CollectionSchema` ↔ acc `Spec::Bytes`、字段精确字节编解码、元数据面 `acc_schema` 词表）、`access.rs`（基于 acc 随机访问 API 的声明字段部分读写：`read_declared_field`、`write_declared_field`、`write_declared_field_in_place`）、`codec.rs`（通用 `Variant` ↔ `acc::Value`、文档编解码、字段名词表）和 `store.rs`（元数据条目、主键、`V2Collection`）。acc 核心只知道通用的 `Spec`/`Value`/`Bytes`，所以 acc 的更新落在 acc 内，okm 类型更新落在 `v2/types.rs`，两边独立演进。暂不单独拆 crate，因为类型模块需要 okm-core 的 `CollectionSchema`/`FieldSchema`；拆 crate 要么把这两个类型下移，要么复制一份。
 

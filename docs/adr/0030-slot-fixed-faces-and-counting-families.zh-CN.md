@@ -34,32 +34,31 @@ slot 的首字节自己说明后面还跟不跟计数字节：
 
 ```text
 0x00  PRIMARY_SLOT            主表行
-0x01  DYNAMIC_SLOT            动态段（开放属性）
-0x02  FIELD_VOCAB_ID_SLOT     字段名词汇表 id → 名字（游标在裸前缀 [ns][0x02]）
-0x03  FIELD_VOCAB_NAME_SLOT   字段名词汇表 名字 → id
-0x04  PREDICATE_VOCAB_ID_SLOT 谓词词汇表 id → 名字（游标在 [ns][0x04]）
-0x05  PREDICATE_VOCAB_NAME_SLOT 谓词词汇表 名字 → id
-0x06  EDGE_OUT_SLOT           边行本身——value = 载荷（ADR-0067），不是索引
-0x07  EDGE_IN_SLOT            反向边面，由 0x06 派生
-0x08  EDGE_PREDICATE_OUT_SLOT 谓词在前的边集合，派生
-0x09  EDGE_PREDICATE_IN_SLOT  0x08 的反向，派生
-0x0A  CLUSTER_KIND_ID_SLOT    簇种类词汇表 id → 名字（游标在 [ns][0x0A]）
-0x0B  CLUSTER_KIND_NAME_SLOT  簇种类词汇表 名字 → id
-0x0C  CLUSTER_SLOT            簇行 [kind][cluster_id] → [parent u64 BE][动态载荷]
-0x0D  EDGE_MEMBER_SLOT        每条成员边一行（成员关系的权威）
-0x0E  CHILD_INDEX_SLOT        派生子簇索引 [kind][parent][child]
-0x0F  EDGE_CLUSTER_SLOT       派生 边 → 簇 索引
-0x10  HANDLE_NODE_SLOT        句柄登记册正向 [handle] → [node_ns][pkey]（权威）
-0x11  NODE_HANDLE_SLOT        句柄登记册反向，由 0x10 派生
-0x12  NODE_MEMBER_SLOT        每个成员节点一行（实体簇的权威，ADR-0068）
-0x13  NODE_CLUSTER_SLOT       派生 节点 → 簇 索引 [handle][kind][cluster_id]
-0x14  CLUSTER_CURSOR_SLOT     某种类的簇号高水位 [kind] → 下一个空闲号（u64 BE，权威）
-0x15–0x1D                     未分配——一整块储备（9 个号）
+0x01  FIELD_VOCAB_ID_SLOT     字段名词汇表 id → 名字（游标在裸前缀 [ns][0x01]）
+0x02  FIELD_VOCAB_NAME_SLOT   字段名词汇表 名字 → id
+0x03  PREDICATE_VOCAB_ID_SLOT 谓词词汇表 id → 名字（游标在 [ns][0x03]）
+0x04  PREDICATE_VOCAB_NAME_SLOT 谓词词汇表 名字 → id
+0x05  EDGE_OUT_SLOT           边行本身——value = 载荷（ADR-0067），不是索引
+0x06  EDGE_IN_SLOT            反向边面，由 0x05 派生
+0x07  EDGE_PREDICATE_OUT_SLOT 谓词在前的边集合，派生
+0x08  EDGE_PREDICATE_IN_SLOT  0x07 的反向，派生
+0x09  CLUSTER_KIND_ID_SLOT    簇种类词汇表 id → 名字（游标在 [ns][0x09]）
+0x0A  CLUSTER_KIND_NAME_SLOT  簇种类词汇表 名字 → id
+0x0B  CLUSTER_SLOT            簇行 [kind][cluster_id] → [parent u64 BE][动态载荷]
+0x0C  EDGE_MEMBER_SLOT        每条成员边一行（成员关系的权威）
+0x0D  CHILD_INDEX_SLOT        派生子簇索引 [kind][parent][child]
+0x0E  EDGE_CLUSTER_SLOT       派生 边 → 簇 索引
+0x0F  HANDLE_NODE_SLOT        句柄登记册正向 [handle] → [node_ns][pkey]（权威）
+0x10  NODE_HANDLE_SLOT        句柄登记册反向，由 0x0F 派生
+0x11  NODE_MEMBER_SLOT        每个成员节点一行（实体簇的权威，ADR-0068）
+0x12  NODE_CLUSTER_SLOT       派生 节点 → 簇 索引 [handle][kind][cluster_id]
+0x13  CLUSTER_CURSOR_SLOT     某种类的簇号高水位 [kind] → 下一个空闲号（u64 BE，权威）
+0x14–0x1D                     未分配——一整块储备（10 个号）
 0x1E  EXTENSION_SLOT          Extension 面；每个子类自定契约（0x01 = 向量快照）
 0x1F  META_SLOT               表元信息——名字 → 字节的映射（ADR-0043）
 ```
 
-表按**角色**排——词汇在它所服务的面之前；**编号**才是机制。0x1F 刻意取最高位：`slot <= 0x1F` 就是一字节/两字节的定界位，元信息面正坐在边界上，后加的固定面挤不掉它。带子自 `0x00` 紧排：核心结构（`0x00`–`0x0F`）、句柄那一对（`0x10`/`0x11`）、节点-簇面（`0x12`/`0x13`）、唯一的一块储备（`0x14`–`0x1D`）、带尾两个助记符——E 是 Extension，F 是最后一张面。低端不预留任何增长位，所以新面直接拿 `0x14`，已有的号一个都不动。
+表按**角色**排——词汇在它所服务的面之前；**编号**才是机制。0x1F 刻意取最高位：`slot <= 0x1F` 就是一字节/两字节的定界位，元信息面正坐在边界上，后加的固定面挤不掉它。带子自 `0x00` 紧排：核心结构（`0x00`–`0x0F`）、句柄那一对（`0x0F`/`0x10`）、节点-簇面（`0x11`/`0x12`）、唯一的一块储备（`0x14`–`0x1D`）、带尾两个助记符——E 是 Extension，F 是最后一张面。低端不预留任何增长位，所以新面直接拿 `0x14`，已有的号一个都不动。
 
 **谓词词汇表有自己的一对固定面（0x04/0x05）。** 集合在字段名之外的 token 词汇——图的谓词、节点集合的 kind token——不等于载荷的字段名词汇表（0x02/0x03）：列出它就是扫一次 0x04 前缀，而两个分配用的 cache 再也不可能把同一个 id 发给两个名字（ADR-0017 §3）。图的声明属性面是普通声明索引，族 0x4，住在边集合自己的 ns 里。
 

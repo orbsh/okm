@@ -117,7 +117,7 @@ pub const fn slot_len(slot: Slot) -> usize {
 /// (`index::PRIMARY_SLOT`, `layout::CLUSTER_SLOT`, `layout::HANDLE_NODE_SLOT`)
 /// should keep resolving to the same constant rather than to a copy.
 pub use crate::model::layout::{
-    CLUSTER_KIND_ID_SLOT, CLUSTER_KIND_NAME_SLOT, DYNAMIC_SLOT, FIELD_VOCAB_ID_SLOT,
+    CLUSTER_KIND_ID_SLOT, CLUSTER_KIND_NAME_SLOT, FIELD_VOCAB_ID_SLOT,
     FIELD_VOCAB_NAME_SLOT, FIXED_FACE_MAX, META_SLOT, NS_WIDTH, PREDICATE_VOCAB_ID_SLOT,
     PREDICATE_VOCAB_NAME_SLOT, PRIMARY_SLOT, U64_WIDTH,
 };

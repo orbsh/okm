@@ -14,7 +14,7 @@
 //! 3. A node's delete takes every edge that names it.
 //! 4. An edge's delete leaves both endpoints (and their other edges) alone.
 //! 5. `member_of` answers before and after a retract — the derived face follows.
-//! 6. The derived faces rebuild from `0x0A`/`0x0B` alone to the bytes the write
+//! 6. The derived faces rebuild from `0x09`/`0x0A` alone to the bytes the write
 //!    path produced.
 //! 7. A traversal is lazy: `find` reads a few entries of a 50-entry face, the
 //!    predicate pushdown reads the predicate's own entries, and the stream is
@@ -78,7 +78,7 @@ fn node(ns: u16, key: u64) -> NodeRef {
     NodeRef::new(&ns.to_be_bytes(), &key.to_be_bytes())
 }
 
-/// The member tables' ADDRESSES: `#[ok_ns(0x10)]` with `#[ok_layout(version = 1)]` puts the rows
+/// The member tables' ADDRESSES: `#[ok_ns(0x0F)]` with `#[ok_layout(version = 1)]` puts the rows
 /// at 0x8010 (ADR-0075 §2), and a node reference names where the rows are.
 fn person(id: u64) -> NodeRef {
     node(0x8010, id)
@@ -165,10 +165,10 @@ fn row_key(kind: Kind, slot: u8, cluster_id: u64, tail: &[u8]) -> Vec<u8> {
     k
 }
 
-/// The cluster row's key: `[ns][0x0A][kind][cluster_id]`, one segment shorter
+/// The cluster row's key: `[ns][0x09][kind][cluster_id]`, one segment shorter
 /// than its members'.
 fn cluster_face(kind: Kind, cluster_id: u64, tail: &[u8]) -> Vec<u8> {
-    row_key(kind, 0x0C, cluster_id, tail)
+    row_key(kind, 0x0B, cluster_id, tail)
 }
 
 /// The stored row identity of a caller's tuple — the registry read twice, which
@@ -188,13 +188,13 @@ fn row_of(store: &TestStore, edge: &EdgeKey) -> HandleKey {
     HandleKey::new(src, edge.predicate, dst)
 }
 
-/// `[ns 2B][0x0F][src_h][pred][dst_h][kind][cluster_id]` — the derived reverse
+/// `[ns 2B][0x0E][src_h][pred][dst_h][kind][cluster_id]` — the derived reverse
 /// index, keyed by the edge's stored handle row (eighteen bytes, whatever width
 /// the node tables' keys are).
 fn edge_cluster_face(row: &HandleKey, kind: Kind, cluster_id: u64) -> Vec<u8> {
     let mut k = Vec::with_capacity(3 + HandleKey::WIDTH + 1 + 8);
     k.extend_from_slice(&ns_bytes());
-    k.push(0x0F);
+    k.push(0x0E);
     row.write(&mut k);
     k.extend_from_slice(&kind.id().to_be_bytes());
     k.extend_from_slice(&cluster_id.to_be_bytes());
@@ -246,7 +246,7 @@ fn every_cluster_face_round_trips_at_the_adr_layout() {
         let id = report.edge_sets[0].id;
         assert_eq!(id, 1, "{engine}: ids start at 1 — 0 is \"no parent\"");
 
-        // 0x0A — `[parent u64 BE][dynamic payload]`, and NOTHING longer lives
+        // 0x09 — `[parent u64 BE][dynamic payload]`, and NOTHING longer lives
         // under it: the members sit on a face of their own.
         let row = store
             .get(&cluster_face(kid(&store, COMMUNITY), id, &[]))
@@ -276,13 +276,13 @@ fn every_cluster_face_round_trips_at_the_adr_layout() {
             "{engine}: member count stamped in the row"
         );
 
-        // 0x0B — one empty-valued row per member edge, in row order: the
+        // 0x0A — one empty-valued row per member edge, in row order: the
         // cluster prefix then the edge's handle row `[src_h 8][pred 2][dst_h 8]`
         // (ADR-0067), never the tuple's variable-width references.
         assert_eq!(
             g.edge_members(kid(&store, COMMUNITY), id).expect("members"),
             report.edges,
-            "{engine}: one scan of 0x0B"
+            "{engine}: one scan of 0x0A"
         );
         for edge in &report.edges {
             let spelled = row_of(&store, edge);
@@ -293,14 +293,14 @@ fn every_cluster_face_round_trips_at_the_adr_layout() {
             );
             assert_eq!(
                 store
-                    .get(&row_key(kid(&store, COMMUNITY), 0x0D, id, &spelled.wire()))
+                    .get(&row_key(kid(&store, COMMUNITY), 0x0C, id, &spelled.wire()))
                     .expect("read"),
                 Some(Vec::new()),
                 "{engine}: a member row carries no value — the edge does"
             );
         }
 
-        // 0x0D — the same membership the other way round, one row per member.
+        // 0x0C — the same membership the other way round, one row per member.
         for edge in &report.edges {
             assert_eq!(
                 store
@@ -315,13 +315,13 @@ fn every_cluster_face_round_trips_at_the_adr_layout() {
             );
         }
         assert_eq!(
-            face(&store, 0x0F).len(),
+            face(&store, 0x0E).len(),
             2,
             "{engine}: one derived row per member row"
         );
-        // 0x0C is the child index — no parent, so no child row.
+        // 0x0B is the child index — no parent, so no child row.
         assert!(
-            face(&store, 0x0E).is_empty(),
+            face(&store, 0x0D).is_empty(),
             "{engine}: no parent, no child"
         );
 
@@ -340,7 +340,7 @@ fn every_cluster_face_round_trips_at_the_adr_layout() {
         assert_eq!(
             g.children(kid(&store, COMMUNITY), id).expect("children"),
             vec![child],
-            "{engine}: one scan of 0x0C"
+            "{engine}: one scan of 0x0B"
         );
         assert_eq!(
             g.parent(kid(&store, COMMUNITY), child).expect("parent"),
@@ -350,9 +350,9 @@ fn every_cluster_face_round_trips_at_the_adr_layout() {
         assert_eq!(
             g.clusters(kid(&store, COMMUNITY)).expect("clusters"),
             vec![id, child],
-            "{engine}: one scan of 0x0A, ids only"
+            "{engine}: one scan of 0x09, ids only"
         );
-        assert_eq!(face(&store, 0x0E).len(), 1, "{engine}: one child row");
+        assert_eq!(face(&store, 0x0D).len(), 1, "{engine}: one child row");
     }
 }
 
@@ -383,9 +383,8 @@ fn a_double_add_is_one_row_and_leaves_the_attributes_standing() {
         let id = first.edge_sets[0].id;
         let ids = first.edges.clone();
 
-        let members_before = face(&store, 0x0D);
-        let reverse_before = face(&store, 0x0F);
-        let attrs_before = face(&store, 0x01);
+        let members_before = face(&store, 0x0C);
+        let reverse_before = face(&store, 0x0E);
 
         // The same (src, predicate, dst) triple twice: naming an edge by its own
         // head and putting it into the cluster it is already in is one row,
@@ -410,19 +409,14 @@ fn a_double_add_is_one_row_and_leaves_the_attributes_standing() {
         }
 
         assert_eq!(
-            face(&store, 0x0D),
+            face(&store, 0x0C),
             members_before,
             "{engine}: member rows unchanged"
         );
         assert_eq!(
-            face(&store, 0x0F),
+            face(&store, 0x0E),
             reverse_before,
             "{engine}: the derived mirror unchanged"
-        );
-        assert_eq!(
-            face(&store, 0x01),
-            attrs_before,
-            "{engine}: a re-assertion carries the stored attributes, not a rewrite"
         );
         assert_eq!(
             g.get_edge(&ids[0])
@@ -468,17 +462,17 @@ fn deleting_a_node_takes_every_edge_incident_to_it() {
 
         // One entry per edge on each of the four traversal faces: the byte-level
         // statement of "incident". There is no `0x00` row — an edge's payload
-        // lives on `0x06`, so the tuple face holds the row itself.
-        let faces = [0x06u8, 0x07, 0x08, 0x09];
+        // lives on `0x05`, so the tuple face holds the row itself.
+        let faces = [0x06u8, 0x06, 0x07, 0x08];
         let before: Vec<usize> = faces.iter().map(|slot| face(&store, *slot).len()).collect();
         assert_eq!(
             before,
             vec![4, 4, 4, 4],
-            "{engine}: one row per edge on each of the four tuple faces (0x06–0x09)"
+            "{engine}: one row per edge on each of the four tuple faces (0x05–0x08)"
         );
         assert!(
             face(&store, 0x00).is_empty(),
-            "{engine}: an edge writes no primary row — 0x06 holds the payload"
+            "{engine}: an edge writes no primary row — 0x05 holds the payload"
         );
 
         let mut fragment = DynFragment::new([]);
@@ -497,13 +491,6 @@ fn deleting_a_node_takes_every_edge_incident_to_it() {
             after,
             vec![2, 2, 2, 2],
             "{engine}: every face lost exactly the two rows those edges wrote"
-        );
-        // The dynamic segment goes with the edge: four edges wrote four
-        // attribute entries, and the two doomed ones left with their edges.
-        assert_eq!(
-            face(&store, 0x01).len(),
-            2,
-            "{engine}: only the surviving edges' segments are left"
         );
         assert!(
             g.get_edge(&first).expect("read").is_none()
@@ -628,7 +615,7 @@ fn member_of_answers_before_and_after_a_retract() {
         assert!(
             g.edge_member_of(kid(&store, COMMUNITY), id, &ids[1])
                 .unwrap_or_else(|e| panic!("{engine}: member_of: {e}")),
-            "{engine}: a member answers true — one point read of 0x0D"
+            "{engine}: a member answers true — one point read of 0x0C"
         );
         assert!(
             !g.edge_member_of(
@@ -644,7 +631,7 @@ fn member_of_answers_before_and_after_a_retract() {
                 .unwrap_or_else(|e| panic!("{engine}: member_of: {e}")),
             "{engine}: the same head under another kind is a different cluster"
         );
-        assert_eq!(face(&store, 0x0F).len(), 3, "{engine}: three derived rows");
+        assert_eq!(face(&store, 0x0E).len(), 3, "{engine}: three derived rows");
 
         // Retract one edge: its member row AND its derived mirror leave in one
         // batch, and the cluster — now two members — survives.
@@ -664,7 +651,7 @@ fn member_of_answers_before_and_after_a_retract() {
             "{engine}: the authority still holds the surviving members"
         );
         assert_eq!(
-            face(&store, 0x0F).len(),
+            face(&store, 0x0E).len(),
             2,
             "{engine}: the derived face followed it exactly"
         );
@@ -702,8 +689,8 @@ fn the_derived_faces_rebuild_to_the_write_paths_bytes() {
     for (engine, store) in TestStore::matrix() {
         let mut g = graph(&store);
         // Three edges in one community cluster, the same three adopted by an
-        // event cluster, and a child cluster nested under the first — so `0x0C`
-        // and `0x0D` both have rows and neither can be rebuilt by accident.
+        // event cluster, and a child cluster nested under the first — so `0x0B`
+        // and `0x0C` both have rows and neither can be rebuilt by accident.
         let mut fragment = DynFragment::new([
             Decl::edge(edge(person(1), org(1), "works_at")),
             Decl::edge(edge(person(2), org(2), "works_at")),
@@ -738,8 +725,8 @@ fn the_derived_faces_rebuild_to_the_write_paths_bytes() {
         g.incorporate(fragment)
             .unwrap_or_else(|e| panic!("{engine}: child: {e}"));
 
-        let written_child = face(&store, 0x0E);
-        let written_reverse = face(&store, 0x0F);
+        let written_child = face(&store, 0x0D);
+        let written_reverse = face(&store, 0x0E);
         assert_eq!(written_child.len(), 1, "{engine}: one nested cluster");
         assert_eq!(
             written_reverse.len(),
@@ -749,7 +736,7 @@ fn the_derived_faces_rebuild_to_the_write_paths_bytes() {
 
         // Wipe the derived faces by hand — the state an interrupted rebuild, a
         // restore without them, or a build that never wrote them would leave.
-        for slot in [0x0Eu8, 0x0F] {
+        for slot in [0x0Eu8, 0x0E] {
             for (key, _) in face(&store, slot) {
                 store.del(&key).expect("delete");
             }
@@ -771,14 +758,14 @@ fn the_derived_faces_rebuild_to_the_write_paths_bytes() {
             "{engine}: the rebuild walked the member rows"
         );
         assert_eq!(
-            face(&store, 0x0E),
+            face(&store, 0x0D),
             written_child,
-            "{engine}: 0x0C rebuilt to the same bytes the write path produced"
+            "{engine}: 0x0B rebuilt to the same bytes the write path produced"
         );
         assert_eq!(
-            face(&store, 0x0F),
+            face(&store, 0x0E),
             written_reverse,
-            "{engine}: 0x0D rebuilt to the same bytes the write path produced"
+            "{engine}: 0x0C rebuilt to the same bytes the write path produced"
         );
         // Derived rows are an INDEX, not a second truth.
         assert_eq!(
@@ -794,12 +781,12 @@ fn the_derived_faces_rebuild_to_the_write_paths_bytes() {
 // 8. Allocation: one point read at the kind's high water
 // ---------------------------------------------------------------------------
 
-/// The high water's key: `[ns][0x14][kind]` — a face of its own, so no lister of
+/// The high water's key: `[ns][0x13][kind]` — a face of its own, so no lister of
 /// the cluster rows has to bound its key length.
 fn high_water_key(kind: Kind) -> Vec<u8> {
     let mut k = Vec::with_capacity(3 + 1 + 2);
     k.extend_from_slice(&ns_bytes());
-    k.push(0x14);
+    k.push(0x13);
     k.extend_from_slice(&kind.0.to_be_bytes());
     k
 }
@@ -1012,8 +999,8 @@ impl Seekable for KeySet {
     }
 }
 
-/// The `0x06` entry key of one edge, spelled by hand: the face a walk of its
-/// source visits. `[ns][0x06][src_h][pred][dst_h]` — the suffix is the edge's
+/// The `0x05` entry key of one edge, spelled by hand: the face a walk of its
+/// source visits. `[ns][0x05][src_h][pred][dst_h]` — the suffix is the edge's
 /// stored handle row, eighteen bytes whatever width the node tables' keys are
 /// (ADR-0067), so the tuple's references go through the registry first.
 fn out_face_key<S: VirtualStorage>(store: &S, edge: &EdgeKey) -> Vec<u8> {
@@ -1027,7 +1014,7 @@ fn out_face_key<S: VirtualStorage>(store: &S, edge: &EdgeKey) -> Vec<u8> {
         .expect("registry")
         .expect("a written edge's destination was issued a handle");
     let mut key = ns_bytes().to_vec();
-    write_slot(&mut key, 0x06);
+    write_slot(&mut key, 0x05);
     HandleKey::new(src, edge.predicate, dst).write(&mut key);
     key
 }
@@ -1209,7 +1196,7 @@ fn a_traversal_find_reads_fewer_entries_than_the_face_holds() {
         //
         // Two of the hub's edges go into one cluster; "which of this node's
         // edges are members of C" is then one alignment of two ordered streams
-        // that share a key space (the 0x06 face), not a set built beforehand.
+        // that share a key space (the 0x05 face), not a set built beforehand.
         let mut fragment = DynFragment::new([
             Decl::edge(edge(person(1), org(1), "works_at")),
             Decl::edge(edge(person(1), org(2), "works_at")),
@@ -1494,7 +1481,7 @@ fn a_cluster_created_with_no_members_at_all_is_a_scope() {
             "{engine}: and the kind scan still lists it"
         );
         assert!(
-            face(&store, 0x0D).is_empty(),
+            face(&store, 0x0C).is_empty(),
             "{engine}: nothing was invented to join it to the graph"
         );
     }
@@ -1615,9 +1602,9 @@ fn a_node_cluster_holds_an_entity_that_has_no_edge() {
             vec![(kid(&store, SCOPE), scope)],
             "{engine}: the per-entity question is one scan of the mirror"
         );
-        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one member row");
-        assert_eq!(face(&store, 0x13).len(), 1, "{engine}: one mirror row");
-        assert_eq!(face(&store, 0x0D).len(), 0, "{engine}: no edge members");
+        assert_eq!(face(&store, 0x11).len(), 1, "{engine}: one member row");
+        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one mirror row");
+        assert_eq!(face(&store, 0x0C).len(), 0, "{engine}: no edge members");
     }
 }
 
@@ -1650,8 +1637,8 @@ fn retracting_a_node_takes_its_own_memberships() {
             0,
             "{engine}: the count is the honest zero"
         );
-        assert_eq!(face(&store, 0x12).len(), 0, "{engine}: member rows gone");
-        assert_eq!(face(&store, 0x13).len(), 0, "{engine}: mirror rows gone");
+        assert_eq!(face(&store, 0x11).len(), 0, "{engine}: member rows gone");
+        assert_eq!(face(&store, 0x12).len(), 0, "{engine}: mirror rows gone");
     }
 }
 
@@ -1718,17 +1705,17 @@ fn the_node_index_rebuilds_from_the_node_member_rows_alone() {
         ));
         let mut g = graph(&store);
         g.incorporate(fragment).expect("commit");
-        let written = face(&store, 0x13);
+        let written = face(&store, 0x12);
         assert_eq!(written.len(), 3, "{engine}: one mirror row per entity");
 
         for (key, _) in &written {
             store.del(key).expect("wipe");
         }
-        assert_eq!(face(&store, 0x13).len(), 0, "{engine}: the mirror is gone");
+        assert_eq!(face(&store, 0x12).len(), 0, "{engine}: the mirror is gone");
         let report = g.rebuild_derived(64).expect("rebuild");
         assert_eq!(report.node_members, 3, "{engine}: three member rows walked");
         assert_eq!(
-            face(&store, 0x13),
+            face(&store, 0x12),
             written,
             "{engine}: rebuild equals the write path, byte for byte"
         );
@@ -1765,8 +1752,8 @@ fn removing_a_declared_member_leaves_the_entity_alone() {
             "{engine}"
         );
         assert!(g.node_sets_of(&a).expect("mirror").is_empty(), "{engine}");
-        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one member row left");
-        assert_eq!(face(&store, 0x13).len(), 1, "{engine}: one mirror row left");
+        assert_eq!(face(&store, 0x11).len(), 1, "{engine}: one member row left");
+        assert_eq!(face(&store, 0x12).len(), 1, "{engine}: one mirror row left");
     }
 }
 

@@ -121,7 +121,7 @@ fn head_of(g: &mut Graph<TestStore, Employment>, key: &okm_core::EdgeKey) -> Edg
 // ---- the registry's key space, spelled out ----
 
 /// A face prefix: `[ns 2B][slot]` — one byte for a fixed face, two for a
-/// counting family. Both registry faces are FIXED faces (`0x10`, `0x11`), and
+/// counting family. Both registry faces are FIXED faces (`0x0F`, `0x10`), and
 /// the prefix is built with the crate's own writer so the test cannot disagree
 /// with the layout it is pinning.
 fn face_prefix(slot: u16) -> Vec<u8> {
@@ -133,7 +133,7 @@ fn face_prefix(slot: u16) -> Vec<u8> {
 /// Every `(key, value)` row of one face, in key order.
 ///
 /// The forward face is the one face that also carries a FACE-LEVEL SINGLETON —
-/// the allocation cursor at the bare prefix `[ns][0x10]` — so it is not a
+/// the allocation cursor at the bare prefix `[ns][0x0F]` — so it is not a
 /// row and is skipped here; every real row sits exactly eight bytes past the
 /// prefix (ADR-0030's "a face-level singleton is not a band").
 fn face(store: &TestStore, slot: u16) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -154,14 +154,14 @@ fn cursor(store: &TestStore) -> Option<u64> {
     ))
 }
 
-/// `[ns][0x10][handle u64]` — the forward row.
+/// `[ns][0x0F][handle u64]` — the forward row.
 fn forward_key(handle: u64) -> Vec<u8> {
     let mut key = face_prefix(HANDLE_NODE_SLOT);
     key.extend_from_slice(&handle.to_be_bytes());
     key
 }
 
-/// `[ns][0x11][node_ns 2B][pkey]` — the reverse row.
+/// `[ns][0x10][node_ns 2B][pkey]` — the reverse row.
 fn reverse_key(node: &NodeRef) -> Vec<u8> {
     let mut key = face_prefix(NODE_HANDLE_SLOT);
     key.extend_from_slice(&node.wire());
@@ -253,11 +253,11 @@ impl<S: VirtualStorage> VirtualStorage for Counting<S> {
 fn verify_issue_once(store: &TestStore, engine: &str) {
     // Two FIXED faces, one byte each, adjacent in the core band — the direction
     // IS the face number, so no key carries a discriminator byte. They sit
-    // right after the core (0x00–0x0D); the band's reserve (0x10–0x1D) is above
+    // right after the core (0x00–0x0C); the band's reserve (0x0F–0x1D) is above
     // them, Extension and the meta at the tail (ADR-0030).
     assert_eq!(
         (HANDLE_NODE_SLOT, NODE_HANDLE_SLOT),
-        (0x10, 0x11),
+        (0x0F, 0x10),
         "{engine}: the registry took the two faces right after the core"
     );
     assert_eq!(

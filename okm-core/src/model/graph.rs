@@ -71,11 +71,35 @@ use crate::model::handles::Handles;
 pub use crate::model::handles::{
     FIRST_HANDLE, HANDLE_NODE_SLOT, Handle, NODE_HANDLE_SLOT, handle_key, node_handle_key,
 };
-use crate::model::index::{DYNAMIC_SLOT, Document, PRIMARY_SLOT, Slot, write_slot};
+use crate::model::index::{Document, PRIMARY_SLOT, Slot, write_slot};
 use crate::model::key::KeyEncode;
 use crate::model::layout::{FieldNameId, HANDLE_WIDTH, PREDICATE_VOCAB_WIDTH, PredicateId};
 use crate::model::obj_vocab::{Faces, PREDICATE_VOCAB, Vocabulary};
 use okm_value::{Dict, decode_named};
+
+/// Edge row value framing (v2): `[attrs_len u32 BE][attrs bytes][payload]`.
+/// Open attributes live inside the edge's own value instead of a second slot.
+pub(crate) fn wrap_edge_value(attrs: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + attrs.len() + payload.len());
+    out.extend_from_slice(&(attrs.len() as u32).to_be_bytes());
+    out.extend_from_slice(attrs);
+    out.extend_from_slice(payload);
+    out
+}
+
+pub(crate) fn split_edge_value(raw: &[u8]) -> crate::error::Result<(&[u8], &[u8])> {
+    let head = raw.get(..4).ok_or_else(|| crate::error::Error::Corrupt {
+        what: "edge value is shorter than its 4-byte attribute length".to_string(),
+    })?;
+    let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    let end = 4usize
+        .checked_add(len)
+        .filter(|end| *end <= raw.len())
+        .ok_or_else(|| crate::error::Error::Corrupt {
+            what: "edge value attribute length exceeds its value".to_string(),
+        })?;
+    Ok((&raw[4..end], &raw[end..]))
+}
 
 /// Fixed face 0x06: the edge itself — `[src][predicate][dst]` → payload.
 ///
@@ -1018,14 +1042,6 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         predicate_in_face_key(&self.ns, row)
     }
 
-    /// The edge's DYNAMIC segment (face 0x01) — its open attributes, one entry
-    /// per edge, keyed by the same row identity as the edge itself.
-    fn dynamic_key(&self, row: &HandleKey) -> Vec<u8> {
-        let mut k = self.face_key(DYNAMIC_SLOT, &[]);
-        row.write(&mut k);
-        k
-    }
-
     /// Endpoint membership and width, checked at write: the ns must be one of the
     /// declared member tables, and the pkey must be exactly as wide as that
     /// table's declaration — otherwise the key would not parse by width, and a
@@ -1159,14 +1175,15 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
             // An endpoint the graph has never seen: no row can name it.
             return Ok(None);
         };
-        let Some(payload) = self.store.get(&self.out_key(&row))? else {
+        let Some(raw) = self.store.get(&self.out_key(&row))? else {
             return Ok(None);
         };
+        let (_, payload) = split_edge_value(&raw)?;
         Ok(Some(EdgeBody {
             src: key.src.clone(),
             predicate_vocab_id: key.predicate,
             dst: key.dst.clone(),
-            payload,
+            payload: payload.to_vec(),
         }))
     }
 
@@ -1186,10 +1203,14 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         let Some(row) = self.row_of(key)? else {
             return Ok(None);
         };
-        let raw = match self.store.get(&self.dynamic_key(&row))? {
+        let raw = match self.store.get(&self.out_key(&row))? {
             Some(raw) => raw,
             None => return Ok(None),
         };
+        let (raw, _) = split_edge_value(&raw)?;
+        if raw.is_empty() {
+            return Ok(None);
+        }
         let mut dict = Vocabulary::<u16>::new();
         let mut door = Faces::<_, FieldNameId>::new(
             &self.store,
@@ -1272,12 +1293,17 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
             // No endpoint ever named: there is no row for attributes to live on.
             return Ok(());
         };
-        let key = self.dynamic_key(&row);
-        batch.del(&key);
-        if fields.is_empty() {
-            return Ok(());
-        }
-        let body = {
+        let out = self.out_key(&row);
+        let payload = {
+            let pending = BatchStore::new(&self.store, batch);
+            match pending.get(&out)? {
+                Some(raw) => split_edge_value(&raw)?.1.to_vec(),
+                None => Vec::new(),
+            }
+        };
+        let attrs = if fields.is_empty() {
+            Vec::new()
+        } else {
             let mut dict = Vocabulary::<u16>::new();
             let mut door = Faces::<_, FieldNameId>::new(
                 &self.store,
@@ -1287,7 +1313,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
             let mut resolver = |name: &str| dict.ensure(&mut door, name);
             okm_value::encode(fields, &mut resolver)?
         };
-        batch.put(key, body);
+        batch.put(out, wrap_edge_value(&attrs, &payload));
         Ok(())
     }
 
@@ -1304,8 +1330,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         payload: &E,
         cache: &mut HandleCache,
     ) -> crate::error::Result<(EdgeKey, HandleKey)> {
-        let (key, row) = self.write_rows(batch, head, payload, cache)?;
-        batch.del(&self.dynamic_key(&row));
+        let (key, row) = self.write_rows(batch, head, payload, cache, false)?;
         Ok((key, row))
     }
 
@@ -1319,7 +1344,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         payload: &E,
         cache: &mut HandleCache,
     ) -> crate::error::Result<EdgeKey> {
-        Ok(self.write_rows(batch, head, payload, cache)?.0)
+        Ok(self.write_rows(batch, head, payload, cache, true)?.0)
     }
 
     /// The rows of one assertion, without touching the dynamic segment. Answers
@@ -1330,6 +1355,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         head: &EdgeHead,
         payload: &E,
         cache: &mut HandleCache,
+        preserve_attrs: bool,
     ) -> crate::error::Result<(EdgeKey, HandleKey)> {
         self.check_endpoint("src", &head.src)?;
         self.check_endpoint("dst", &head.dst)?;
@@ -1348,9 +1374,22 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
             dst: self.issue(batch, &head.dst, cache)?,
         };
 
-        // 0x06 IS the edge: its value is the payload, so the traversal row and
-        // the payload row are one write (ADR-0067).
-        batch.put(self.out_key(&row), payload.encode_payload());
+        // 0x06 IS the edge: its value carries the open attributes and the payload,
+        // so the traversal row and the payload row are one write (ADR-0067).
+        let attrs = if preserve_attrs {
+            let pending = BatchStore::new(&self.store, batch);
+            match pending.get(&self.out_key(&row))? {
+                Some(raw) => split_edge_value(&raw)?.0.to_vec(),
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        let payload_bytes = payload.encode_payload();
+        batch.put(
+            self.out_key(&row),
+            wrap_edge_value(&attrs, &payload_bytes),
+        );
         // The three derived faces carry nothing: the key states everything.
         batch.put(self.in_key(&row), Vec::new());
         batch.put(self.predicate_out_key(&row), Vec::new());
@@ -1380,7 +1419,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         row: &HandleKey,
     ) -> crate::error::Result<()> {
         let out = self.out_key(row);
-        let payload = self
+        let raw = self
             .store
             .get(&out)?
             .ok_or(crate::error::Error::EdgeNotFound {
@@ -1388,7 +1427,8 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
                 predicate: row.predicate,
                 dst_ns: self.node(row.dst)?.ns_id(),
             })?;
-        let payload: E = E::decode_payload(&payload);
+        let (_, payload) = split_edge_value(&raw)?;
+        let payload: E = E::decode_payload(payload);
         let key = self.edge_row(row)?;
 
         batch.del(&out);
@@ -1413,7 +1453,6 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         batch: &mut Batch,
         row: &HandleKey,
     ) -> crate::error::Result<()> {
-        batch.del(&self.dynamic_key(row));
         self.unlink_into(batch, row)
     }
 
