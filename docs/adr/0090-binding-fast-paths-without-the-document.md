@@ -1,6 +1,6 @@
 # 090 — Binding fast paths: one declared field, a face-less replace
 
-**Status:** Accepted (2026-12-20) — landed
+**Status:** Accepted (2026-12-20) — landed. Decision 2 and the third Rejected bullet are superseded by ADR-0092 (2026-12-21): the face-less replace skip is revoked.
 
 ## Context
 
