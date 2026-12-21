@@ -140,9 +140,6 @@ fn row_key(org_id: u32, user_id: u64) -> Vec<u8> {
     k
 }
 
-fn segment_key(org_id: u32, user_id: u64) -> Vec<u8> {
-    okm_core::model::plan_fields::fields_key(&41u16.to_be_bytes(), &key_bytes(org_id, user_id))
-}
 
 #[test]
 #[ignore = "v1 cutover: typed Collection and the plan surface still use the old encoding"]
@@ -498,22 +495,17 @@ fn a_verb_reads_only_the_state_its_arm_consumes() {
     // `put` — `put` read the row it was about to rewrite, and so does the
     // declared arm.
     let t = dynamic_table(Reads::new(TestStore::default()));
-    let (row, seg) = (row_key(1, 2), segment_key(1, 2));
+    let row = row_key(1, 2);
 
     // v2 keeps declared and dynamic fields in ONE merged document, so every merge reads
     // that entry; the retired dynamic segment is never touched.
     t.put(&key_bytes(1, 2), &dfields(&[("note", "x")])).unwrap();
     assert!(t.store().took(&row), "dynamic-only merge reads the merged row");
-    assert!(!t.store().took(&seg), "the retired dynamic segment is never read");
 
     // Declared names only → the same single entry, never a segment.
     t.store().reset();
     t.put(&key_bytes(1, 2), &values(4, 77, "bob")).unwrap();
     assert!(t.store().took(&row), "declared-only merge reads the merged row");
-    assert!(
-        !t.store().took(&seg),
-        "declared-only merge reads no legacy segment"
-    );
 
     // Both kinds → both, which is the only case that pays two reads.
     t.store().reset();
@@ -521,25 +513,18 @@ fn a_verb_reads_only_the_state_its_arm_consumes() {
     both.insert("note".into(), Value::Str("y".into()));
     t.put(&key_bytes(1, 2), &both).unwrap();
     assert!(t.store().took(&row), "mixed merge reads the merged row");
-    assert!(!t.store().took(&seg), "mixed merge never reads a legacy segment");
 
     // `replace` reads the row only when a derived face needs the old document.
     t.store().reset();
     t.put(&key_bytes(1, 2), (&values(4, 77, "bob"),)).unwrap();
-    assert!(
-        !t.store().took(&seg),
-        "no path index → replace reads no legacy segment"
-    );
 
     // The read door touches the merged primary entry only.
     t.store().reset();
     t.fetch(&key_bytes(1, 2)).unwrap();
     assert!(t.store().took(&row), "fetch reads the merged row");
-    assert!(!t.store().took(&seg), "fetch never reads a legacy segment");
     t.store().reset();
     assert!(t.purge(&key_bytes(1, 2)).unwrap());
     assert!(t.store().took(&row), "purge reads the merged row");
-    assert!(!t.store().took(&seg), "purge never reads a legacy segment");
 }
 
 #[test]
@@ -1569,17 +1554,9 @@ fn a_whole_document_replace_reads_the_old_row_and_one_field_verbs_run_it() {
     let mut row = address.clone();
     okm_core::write_slot(&mut row, okm_core::model::index::PRIMARY_SLOT);
     row.extend_from_slice(&key);
-    let mut seg = address;
-    okm_core::write_slot(&mut seg, okm_core::model::index::LEGACY_DYNAMIC_SLOT);
-    seg.extend_from_slice(&key);
-
     t.put(&key, &bare_doc("a")).unwrap();
     t.store().reset();
     t.put(&key, (&bare_doc("b"),)).unwrap();
-    assert!(
-        !t.store().took(&seg),
-        "v2 never reads or writes the retired dynamic segment"
-    );
     assert_eq!(
         t.fetch(&key).unwrap().and_then(|d| d.get("value").cloned()),
         Some(Value::Str("b".into()))
@@ -1587,10 +1564,6 @@ fn a_whole_document_replace_reads_the_old_row_and_one_field_verbs_run_it() {
 
     t.store().reset();
     t.put_value(&key, &Value::Str("c".into())).unwrap();
-    assert!(
-        !t.store().took(&seg),
-        "put_value never reads the retired dynamic segment"
-    );
     assert_eq!(t.fetch_value(&key).unwrap(), Some(Value::Str("c".into())));
     assert_eq!(t.fetch_value(&BareKey { id: 2 }.encode()).unwrap(), None);
 
