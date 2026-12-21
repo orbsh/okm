@@ -345,7 +345,6 @@ pub fn drain_table_to(
     let table = window::file_name(dir);
     while let Some(win) = window::read_window(dir, &window_config(store, cfg, &table)?)? {
         if win.rows.is_empty()
-            && win.dynamic.is_empty()
             && !win
                 .deletes
                 .iter()
@@ -545,7 +544,6 @@ fn drain_one(
     report.rows += win.rows.len();
     report.deletes += whole.deletes;
     report.derived_deletes += whole.derived_deletes;
-    report.open_fields += win.dynamic.len();
     // Paths only where a path exists: a bucket's keys are not files this process can open.
     if let Some(root) = store.local_root() {
         report.files.extend(
@@ -608,39 +606,10 @@ pub fn project(win: &Window) -> Result<(arrow::array::RecordBatch, Projection)> 
     let key_len = win.schema.key_len;
     let mut keys: Vec<Vec<u8>> = Vec::with_capacity(win.ops.len());
     let mut rows: Vec<Option<okm_value::Dict>> = Vec::with_capacity(win.ops.len());
-    let mut variant_of: Vec<Option<&okm_value::Dict>> = Vec::with_capacity(win.ops.len());
     let mut op_names: Vec<&str> = Vec::with_capacity(win.ops.len());
     let mut slots: Vec<Option<u16>> = Vec::with_capacity(win.ops.len());
     let mut seqs: Vec<u32> = Vec::with_capacity(win.ops.len());
     let mut projection = Projection::default();
-
-    // Open fields written under a key in this window are part of the same change as the
-    // row, so a put carries them in its `variant` cell (ADR-0045 §4: truth, never
-    // re-derived from the columns).
-    // Two dynamic segments can name the same key (two writes in one window). Their open
-    // halves MERGE in log order — the later field wins, and fields the earlier one wrote
-    // that the later one did not stay — instead of the last map replacing the first.
-    let mut by_key: std::collections::HashMap<&[u8], okm_value::Dict> =
-        std::collections::HashMap::new();
-    for (key, map) in &win.dynamic {
-        match by_key.get_mut(key.as_slice()) {
-            Some(kept) => crate::read::merge_open(kept, map),
-            None => {
-                by_key.insert(key.as_slice(), map.clone());
-            }
-        }
-    }
-
-    // Keys this window put as a row: their open fields ride on the row's `variant` cell,
-    // so the same change is not written twice.
-    let put_keys: std::collections::HashSet<&[u8]> = win
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            WindowOp::Put(i) => Some(win.rows[*i].0.as_slice()),
-            _ => None,
-        })
-        .collect();
 
     for (seq, op) in win.ops.iter().enumerate() {
         let seq = u32::try_from(seq).map_err(|_| {
@@ -652,7 +621,6 @@ pub fn project(win: &Window) -> Result<(arrow::array::RecordBatch, Projection)> 
         match *op {
             WindowOp::Put(i) => {
                 let (key, doc) = &win.rows[i];
-                variant_of.push(by_key.get(key.as_slice()));
                 keys.push(key.clone());
                 rows.push(Some(doc.clone()));
                 op_names.push(OKM_PUT);
@@ -666,56 +634,22 @@ pub fn project(win: &Window) -> Result<(arrow::array::RecordBatch, Projection)> 
                     projection.derived_deletes += 1;
                     continue;
                 }
-                variant_of.push(None);
                 keys.push(key.clone());
                 rows.push(None);
                 op_names.push(OKM_DEL);
                 slots.push(Some(*slot));
             }
-            WindowOp::Dynamic(i) => {
-                let (key, map) = &win.dynamic[i];
-                if put_keys.contains(key.as_slice()) {
-                    // The row put in this same window already carries these open fields
-                    // in its `variant` cell; a second row would state one change twice.
-                    continue;
-                }
-                variant_of.push(Some(map));
-                keys.push(key.clone());
-                rows.push(None);
-                op_names.push(OKM_PUT_OPEN);
-                slots.push(None);
-            }
+
         }
         seqs.push(seq);
     }
 
-    let mut batch = record_batch(
+    let batch = record_batch(
         &win.schema,
         &keys,
         &rows,
         Some(&|slot, id| win.labels.get(&(slot, id.to_vec())).cloned()),
     )?;
-
-    // The open half: every document's dynamic segment as ONE `variant` column — the same
-    // name and the same encoding ADR-0034 gives the typed export, because it is the same
-    // column and a reader should not meet two names for it.
-    if !win.dynamic.is_empty() {
-        let (field, column) = crate::bridge::variant_column("variant", &variant_of);
-        let mut fields: Vec<arrow::datatypes::Field> = batch
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.as_ref().clone())
-            .collect();
-        fields.push(field);
-        let mut arrays: Vec<std::sync::Arc<dyn arrow::array::Array>> = batch.columns().to_vec();
-        arrays.push(column);
-        batch = arrow::array::RecordBatch::try_new(
-            std::sync::Arc::new(arrow::datatypes::Schema::new(fields)),
-            arrays,
-        )
-        .map_err(|e| DrainError::new(format!("{}: open column: {e}", win.table)))?;
-    }
 
     // The change columns, after every column the declaration has. The names carry a
     // prefix because they are not the document's: they are what the log said about it.

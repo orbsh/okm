@@ -106,7 +106,6 @@ pub struct ReplayReport {
     pub deletes: usize,
     /// Dynamic segments carried over (a document's non-declared fields). Counted
     /// apart from `puts` because a put is a row and this is a segment beside it.
-    pub dynamic: usize,
     /// Ops with no column and no segment of their own (a face the write path
     /// rebuilds from the row: an index entry, a reduce ledger line).
     pub rederived: usize,

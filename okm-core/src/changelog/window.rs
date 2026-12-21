@@ -13,8 +13,7 @@
 //! What a window IS: an append of changes. The same key may appear twice, because a
 //! window is history, not a table — collapsing it is a compaction the sink does.
 //! What it refuses to do is pretend: an op it cannot express as a change stops the
-//! window instead of being skipped, and a dynamic segment travels in
-//! [`Window::dynamic`] rather than being dropped in silence.
+//! window instead of being skipped.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,8 +39,6 @@ pub enum WindowOp {
     Put(usize),
     /// Index into `deletes`.
     Del(usize),
-    /// Index into `dynamic`.
-    Dynamic(usize),
 }
 
 /// One window of captured changes, decoded as far as a declaration can take it.
@@ -66,12 +63,6 @@ pub struct Window {
     /// The ops in log order, so a sink that writes both halves can keep the sequence
     /// (ADR-0058: the exported table is a change table, and `okm_seq` is this index).
     pub ops: Vec<WindowOp>,
-    /// `(key suffix, open fields)` per dynamic-segment put: the names the
-    /// declaration does NOT have, and their values. A window is a row view, so these
-    /// are not columns — they travel as one `variant` column beside them (the
-    /// analytics twin of a segment), and a key with no primary row carries no row
-    /// here at all (a document with no row is not a row).
-    pub dynamic: Vec<(Vec<u8>, Dict)>,
     /// Ops that carry no column and no segment of their own (an index entry, a
     /// reduce ledger line): the write path rebuilds them from the row.
     pub open_fields: usize,
@@ -173,7 +164,6 @@ pub fn read_window(dir: &Path, cfg: &WindowConfig) -> Result<Option<Window>> {
         rows: Vec::new(),
         deletes: Vec::new(),
         ops: Vec::new(),
-        dynamic: Vec::new(),
         open_fields: 0,
         labels,
     };
@@ -242,40 +232,6 @@ fn segment_labels(
         }
     }
     out
-}
-
-/// Decode a dynamic-segment body into `name → value`, taking the names from the
-/// window's own field-vocabulary labels (top-level frames carry ids; nested `Map`s
-/// are already name-keyed).
-///
-/// A frame whose id has no label is an error rather than a skipped field: an unnamed
-/// field cannot be written anywhere, and a reader that silently drops it produces a
-/// document that looks complete and is not.
-pub fn decode_dynamic_segment(
-    body: &[u8],
-    labels: &HashMap<(u16, Vec<u8>), String>,
-) -> Result<Dict> {
-    let faces = crate::obj_vocab::FIELD_VOCAB;
-    let mut row = Dict::new();
-    for field in okm_value::decode_named(body, &mut |id| {
-        labels
-            .get(&(faces.id_slot, id.to_be_bytes().to_vec()))
-            .cloned()
-    }) {
-        let Some(name) = labels
-            .get(&(faces.id_slot, field.id.to_be_bytes().to_vec()))
-            .cloned()
-        else {
-            return Err(crate::Error::Codec(okm_value::CodecError::UnknownField(
-                format!(
-                    "dynamic field id {} (no label in this window's field vocabulary)",
-                    field.id
-                ),
-            )));
-        };
-        row.insert(name, field.value);
-    }
-    Ok(row)
 }
 
 /// The position file for one `(consumer, table)` pair.

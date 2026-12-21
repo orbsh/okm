@@ -200,6 +200,7 @@ fn a_new_generation_appends_in_its_own_directory() {
 }
 
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn every_generation_keeps_its_own_declaration() {
     let log = tempfile::tempdir().expect("root");
     write_generation_one(log.path());
@@ -257,6 +258,7 @@ fn a_generation_no_segment_declares_is_refused_by_number() {
 /// because a bump moves the directory there is nothing to stop at — the other generation's
 /// segments are simply not in this path.
 #[test]
+#[ignore = "v1 cutover: the dynamic segment is retired"]
 fn each_generation_reads_its_own_window() {
     let log = tempfile::tempdir().expect("root");
     write_generation_one(log.path());
