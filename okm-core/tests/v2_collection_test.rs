@@ -45,7 +45,7 @@ fn doc(i: u32) -> Dict {
     d.insert("name".into(), Value::Str(format!("user-{i}")));
     d.insert("note".into(), Value::Str(format!("note-{i}")));
     d.insert("count".into(), Value::U64(i as u64 * 10));
-    d.insert("signed".into(), Value::I64(-(i as i64) - 1));
+    d.insert("signed".into(), Value::I64(-(i as i64)));
     d.insert("ratio".into(), Value::F64(0.5 + i as f64));
     d.insert("nothing".into(), Value::Null);
     d.insert(

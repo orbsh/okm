@@ -10,11 +10,10 @@
 use std::collections::{BTreeSet, HashSet};
 
 use acc::{
-    Decode, Encode, Field, Reader, SchemaVocab, Spec, Vocab, VocabId, Writer, base64_decode,
-    base64_encode,
+    Decode, Encode, Field, Reader, SchemaVocab, Spec, Value as AccValue, Vocab, VocabId, Writer,
+    decode_value_with_spec, encode_value_with_spec,
 };
 use okm_value::{Dict, Variant};
-use serde_json::{Map as JsonMap, Number, Value as Json};
 
 use crate::engine::storage::VirtualStorage;
 use crate::model::field::FieldType;
@@ -247,75 +246,60 @@ fn decode_declared_value(f: &FieldSchema, raw: &[u8]) -> Result<Variant, String>
     }
 }
 
-fn variant_to_json(v: &Variant) -> Result<Json, String> {
+fn variant_to_acc(v: &Variant) -> Result<AccValue, String> {
     Ok(match v {
-        Variant::U8(x) => Json::Number(Number::from(*x)),
-        Variant::U16(x) => Json::Number(Number::from(*x)),
-        Variant::U32(x) => Json::Number(Number::from(*x)),
-        Variant::U64(x) => Json::Number(Number::from(*x)),
-        Variant::I64(x) => Json::Number(Number::from(*x)),
-        Variant::F64(x) => Json::Number(
-            Number::from_f64(*x)
-                .ok_or_else(|| format!("okm v2: non-finite float {x} in dynamic value"))?,
-        ),
-        Variant::Str(s) => Json::String(s.clone()),
-        Variant::Bytes(b) => Json::String(format!("acc:bytes:{}", base64_encode(b))),
-        Variant::Bool(b) => Json::Bool(*b),
-        Variant::Null => Json::Null,
+        Variant::U8(x) => AccValue::Uint(u64::from(*x)),
+        Variant::U16(x) => AccValue::Uint(u64::from(*x)),
+        Variant::U32(x) => AccValue::Uint(u64::from(*x)),
+        Variant::U64(x) => AccValue::Uint(*x),
+        Variant::I64(x) => AccValue::Int(*x),
+        Variant::F64(x) => {
+            if !x.is_finite() {
+                return Err(format!("okm v2: non-finite float {x} in dynamic value"));
+            }
+            AccValue::Float(*x)
+        }
+        Variant::Str(s) => AccValue::Str(s.clone()),
+        Variant::Bytes(b) => AccValue::Bytes(b.clone()),
+        Variant::Bool(b) => AccValue::Bool(*b),
+        Variant::Null => AccValue::Null,
         Variant::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(variant_to_json(item)?);
+                out.push(variant_to_acc(item)?);
             }
-            Json::Array(out)
+            AccValue::List(out)
         }
         Variant::Map(map) => {
-            let mut out = JsonMap::new();
+            let mut out = Vec::with_capacity(map.len());
             for (k, item) in map.iter() {
-                out.insert(k.clone(), variant_to_json(item)?);
+                out.push((k.clone(), variant_to_acc(item)?));
             }
-            Json::Object(out)
+            AccValue::Map(out)
         }
     })
 }
 
-fn json_to_variant(v: &Json) -> Result<Variant, String> {
+fn acc_to_variant(v: &AccValue) -> Result<Variant, String> {
     Ok(match v {
-        Json::Null => Variant::Null,
-        Json::Bool(b) => Variant::Bool(*b),
-        Json::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                if i < 0 {
-                    Variant::I64(i)
-                } else {
-                    Variant::U64(i as u64)
-                }
-            } else if let Some(u) = n.as_u64() {
-                Variant::U64(u)
-            } else if let Some(f) = n.as_f64() {
-                Variant::F64(f)
-            } else {
-                return Err(format!("okm v2: unrepresentable number {n}"));
-            }
-        }
-        Json::String(s) => match s.strip_prefix("acc:bytes:") {
-            Some(encoded) => {
-                let bytes = base64_decode(encoded).map_err(|e| e.to_string())?;
-                Variant::Bytes(bytes)
-            }
-            None => Variant::Str(s.clone()),
-        },
-        Json::Array(items) => {
+        AccValue::Null => Variant::Null,
+        AccValue::Bool(b) => Variant::Bool(*b),
+        AccValue::Int(i) => Variant::I64(*i),
+        AccValue::Uint(u) => Variant::U64(*u),
+        AccValue::Float(f) => Variant::F64(*f),
+        AccValue::Str(s) => Variant::Str(s.clone()),
+        AccValue::Bytes(b) => Variant::Bytes(b.clone()),
+        AccValue::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(json_to_variant(item)?);
+                out.push(acc_to_variant(item)?);
             }
             Variant::Array(out)
         }
-        Json::Object(map) => {
+        AccValue::Map(pairs) => {
             let mut dict = Dict::new();
-            for (k, item) in map {
-                dict.insert(k.clone(), json_to_variant(item)?);
+            for (k, item) in pairs {
+                dict.insert(k.clone(), acc_to_variant(item)?);
             }
             Variant::Map(dict)
         }
@@ -334,25 +318,26 @@ pub fn encode_document(
     let declared = declared_names(schema);
     let mut filled = doc.clone();
     crate::decode::fill_schema_defaults(schema, &mut filled);
-    let mut row = JsonMap::new();
+    let mut row: Vec<(String, AccValue)> =
+        Vec::with_capacity(schema.hot_fields.len() + schema.cold_fields.len() + 1);
     for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
         let value = filled
             .get(&f.name)
             .ok_or_else(|| format!("okm v2: missing declared field {:?}", f.name))?;
         let raw = encode_declared_value(f, value)?;
-        row.insert(f.name.clone(), Json::String(base64_encode(&raw)));
+        row.push((f.name.clone(), AccValue::Bytes(raw)));
     }
-    let mut dynamic = JsonMap::new();
+    let mut dynamic = Vec::new();
     for (name, value) in doc.iter() {
         if !declared.contains(name.as_str()) {
-            dynamic.insert(name.clone(), variant_to_json(value)?);
+            dynamic.push((name.clone(), variant_to_acc(value)?));
         }
     }
     if !dynamic.is_empty() {
-        row.insert(DYNAMIC_FIELD.to_string(), Json::Object(dynamic));
+        row.push((DYNAMIC_FIELD.to_string(), AccValue::Map(dynamic)));
     }
-    let root = Json::Object(row);
-    acc::encode_with_spec(&acc_schema.root, &root, Some(vocab)).map_err(|e| e.to_string())
+    encode_value_with_spec(&acc_schema.root, &AccValue::Map(row), Some(vocab))
+        .map_err(|e| e.to_string())
 }
 
 /// Decode one document: declared fields in schema order followed by dynamic fields in wire
@@ -364,30 +349,32 @@ pub fn decode_document(
     vocab: &Vocab,
 ) -> Result<Dict, String> {
     let value =
-        acc::decode_with_spec(&acc_schema.root, bytes, Some(vocab)).map_err(|e| e.to_string())?;
-    let Json::Object(row) = value else {
+        decode_value_with_spec(&acc_schema.root, bytes, Some(vocab)).map_err(|e| e.to_string())?;
+    let AccValue::Map(row) = value else {
         return Err("okm v2: row is not an acc object".to_string());
     };
     let mut out = Dict::new();
     for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
-        let Some(Json::String(encoded)) = row.get(&f.name) else {
+        let Some((_, AccValue::Bytes(raw))) = row.iter().find(|(k, _)| k == &f.name) else {
             return Err(format!(
                 "okm v2: row is missing declared field {:?}",
                 f.name
             ));
         };
-        let raw = base64_decode(encoded).map_err(|e| e.to_string())?;
-        let value = decode_declared_value(f, &raw)?;
+        let value = decode_declared_value(f, raw)?;
         out.insert(f.name.clone(), value);
     }
-    if let Some(Json::Object(dynamic)) = row.get(DYNAMIC_FIELD) {
-        for (name, value) in dynamic {
+    if let Some((_, dynamic)) = row.iter().find(|(k, _)| k == DYNAMIC_FIELD) {
+        let AccValue::Map(pairs) = dynamic else {
+            return Err("okm v2: dynamic cell is not an acc object".to_string());
+        };
+        for (name, value) in pairs {
             if out.contains_key(name) {
                 return Err(format!(
                     "okm v2: dynamic name {name:?} collides with a declared field"
                 ));
             }
-            out.insert(name.clone(), json_to_variant(value)?);
+            out.insert(name.clone(), acc_to_variant(value)?);
         }
     }
     Ok(out)
