@@ -1,0 +1,326 @@
+//! Storage wiring for the v2 experiment: meta schema entry, primary key, and V2Collection.
+
+use std::collections::BTreeSet;
+
+use acc::{Spec, Vocab, VocabId};
+use okm_value::Dict;
+
+use crate::engine::storage::VirtualStorage;
+use crate::model::meta::TableMeta;
+use crate::model::schema::CollectionSchema;
+
+use super::codec::{
+    collect_dynamic_names, decode_document, decode_document_with_scope, encode_document,
+    load_name_vocab,
+};
+use super::types::{AccSchema, install_schema, load_schema, schema_for};
+use super::{ACC_SCHEMA_META, ACC_SCHEMA_SCOPE, DYNAMIC_FIELD};
+
+/// Initialize the v2 meta entry for a table in a real store: keep the existing okm meta face,
+/// add the canonical `schema` and `version` when absent, and install/load the `acc_schema`
+/// vocabulary. The header is `schema.ns_prefix`.
+pub fn init_store<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+) -> Result<AccSchema, String> {
+    let header = schema.ns_prefix.as_slice();
+    let mut meta = crate::model::meta::read(store, header)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    if meta.get(crate::model::meta::SCHEMA).is_none() {
+        meta.set(crate::model::meta::SCHEMA, schema.encode());
+    }
+    if meta.get(crate::model::meta::VERSION).is_none() {
+        meta.set(crate::model::meta::VERSION, vec![schema.layout_version]);
+    }
+    let acc_schema = if meta.get(ACC_SCHEMA_META).is_some() {
+        load_schema(&meta)?
+    } else {
+        install_schema(&mut meta, schema)?
+    };
+    crate::model::meta::write(store, header, &meta).map_err(|e| e.to_string())?;
+    Ok(acc_schema)
+}
+
+fn pkey_entry(schema: &CollectionSchema, pkey: &[u8]) -> Result<Vec<u8>, String> {
+    if pkey.len() != schema.key_len {
+        return Err(format!(
+            "okm v2: key width mismatch: got {}, schema declares {}",
+            pkey.len(),
+            schema.key_len
+        ));
+    }
+    let mut entry = schema.ns_prefix.clone();
+    crate::model::index::write_slot(&mut entry, crate::model::index::PRIMARY_SLOT);
+    entry.extend_from_slice(pkey);
+    Ok(entry)
+}
+
+fn encode_store_value<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    doc: &Dict,
+) -> Result<Vec<u8>, String> {
+    let mut names = BTreeSet::new();
+    collect_dynamic_names(schema, doc, &mut names);
+    for name in &names {
+        let id = crate::model::obj_vocab::vocab_id(
+            store,
+            &schema.ns_prefix,
+            crate::model::obj_vocab::FIELD_VOCAB,
+            crate::model::layout::FIELD_VOCAB_WIDTH,
+            name,
+        )
+        .map_err(|e| e.to_string())?;
+        if id.is_none() {
+            return Err(format!("okm v2: field-name vocabulary refused {name:?}"));
+        }
+    }
+    let mut vocab = load_name_vocab(store, &schema.ns_prefix)?;
+    encode_document(schema, acc_schema, doc, &mut vocab)
+}
+
+fn decode_store_value<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    value: &[u8],
+) -> Result<Dict, String> {
+    let vocab = load_name_vocab(store, &schema.ns_prefix)?;
+    decode_document(schema, acc_schema, value, &vocab)
+}
+
+/// A high-level v2 collection over a store: one merged acc document per primary entry, no
+/// dynamic slot. This is the wiring prototype for the v2 branch; indexes/reduces are not part
+/// of this facade yet.
+pub struct V2Collection<S: VirtualStorage> {
+    store: S,
+    schema: CollectionSchema,
+    acc_schema: AccSchema,
+    vocab_cache: std::cell::RefCell<Option<Vocab>>,
+}
+
+impl<S: VirtualStorage> V2Collection<S> {
+    pub fn new(store: S, schema: CollectionSchema) -> Result<Self, String> {
+        let acc_schema = schema_for(&schema)?;
+        Ok(Self {
+            store,
+            schema,
+            acc_schema,
+            vocab_cache: std::cell::RefCell::new(None),
+        })
+    }
+
+    pub fn schema(&self) -> &CollectionSchema {
+        &self.schema
+    }
+
+    pub fn acc_schema(&self) -> &AccSchema {
+        &self.acc_schema
+    }
+
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
+    /// Stamp the meta face with the canonical schema, layout version and the acc schema
+    /// vocabulary (leaving existing meta names intact).
+    pub fn ensure_layout(&self) -> Result<TableMeta, String> {
+        let _ = init_store(&self.store, &self.schema)?;
+        self.meta()?
+            .ok_or_else(|| "okm v2: meta row was not written".to_string())
+    }
+
+    pub fn meta(&self) -> Result<Option<TableMeta>, String> {
+        crate::model::meta::read(&self.store, &self.schema.ns_prefix).map_err(|e| e.to_string())
+    }
+
+    /// Encode with the collection's cached field-name vocabulary; new dynamic names are
+    /// interned into the okm dictionary faces first and appended to the cache in the same
+    /// allocation order.
+    fn encode_cached(&self, doc: &Dict) -> Result<Vec<u8>, String> {
+        let mut names = BTreeSet::new();
+        collect_dynamic_names(&self.schema, doc, &mut names);
+        if names.is_empty() {
+            // Static-only document: no name needs an id, so don't touch the dictionary faces.
+            let mut empty = Vocab::new(VocabId(ACC_SCHEMA_SCOPE + 1));
+            return encode_document(&self.schema, &self.acc_schema, doc, &mut empty);
+        }
+        let mut slot = self.vocab_cache.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(load_name_vocab(&self.store, &self.schema.ns_prefix)?);
+        }
+        let Some(vocab) = slot.as_mut() else {
+            return Err("okm v2: vocabulary cache did not initialize".to_string());
+        };
+        for name in &names {
+            if vocab.id_of(name).is_some() {
+                continue;
+            }
+            let id = crate::model::obj_vocab::vocab_id(
+                &self.store,
+                &self.schema.ns_prefix,
+                crate::model::obj_vocab::FIELD_VOCAB,
+                crate::model::layout::FIELD_VOCAB_WIDTH,
+                name,
+            )
+            .map_err(|e| e.to_string())?;
+            if id.is_none() {
+                return Err(format!("okm v2: field-name vocabulary refused {name:?}"));
+            }
+            vocab.intern(name);
+        }
+        encode_document(&self.schema, &self.acc_schema, doc, vocab)
+    }
+
+    /// Whole-document replacement: the map IS the document (declared omissions take defaults,
+    /// non-declared names are the dynamic half).
+    pub fn replace(&self, pkey: &[u8], doc: &Dict) -> Result<(), String> {
+        let entry = pkey_entry(&self.schema, pkey)?;
+        let value = self.encode_cached(doc)?;
+        self.store.put(entry, value).map_err(|e| e.to_string())
+    }
+
+    /// Whole-document write alias (single merged write path).
+    pub fn put(&self, pkey: &[u8], doc: &Dict) -> Result<(), String> {
+        self.replace(pkey, doc)
+    }
+
+    /// Partial update: merge the patch's names into the stored document (declared and dynamic
+    /// are one map now), then rewrite the single value.
+    pub fn merge(&self, pkey: &[u8], patch: &Dict) -> Result<(), String> {
+        let mut doc = self.fetch(pkey)?.unwrap_or_default();
+        for (name, value) in patch.iter() {
+            doc.insert(name.clone(), value.clone());
+        }
+        self.replace(pkey, &doc)
+    }
+
+    pub fn fetch(&self, pkey: &[u8]) -> Result<Option<Dict>, String> {
+        let entry = pkey_entry(&self.schema, pkey)?;
+        let Some(value) = self.store.get(&entry).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let needs_vocab = match &self.acc_schema.root {
+            Spec::Dynamic => true,
+            Spec::Struct(fields) => {
+                let optional = fields.iter().filter(|f| f.optional).count();
+                if optional == 0 {
+                    false
+                } else {
+                    let bits = u64::from(*value.first().unwrap_or(&0));
+                    let bit = fields
+                        .iter()
+                        .filter(|f| f.optional)
+                        .position(|f| f.name == DYNAMIC_FIELD)
+                        .unwrap_or(0);
+                    (bits & (1u64 << bit)) != 0
+                }
+            }
+            _ => true,
+        };
+        if !needs_vocab {
+            return decode_document_with_scope(&self.schema, &self.acc_schema, &value, None)
+                .map(Some);
+        }
+        let mut slot = self.vocab_cache.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(load_name_vocab(&self.store, &self.schema.ns_prefix)?);
+        }
+        let Some(vocab) = slot.as_ref() else {
+            return Err("okm v2: vocabulary cache did not initialize".to_string());
+        };
+        decode_document(&self.schema, &self.acc_schema, &value, vocab).map(Some)
+    }
+
+    pub fn purge(&self, pkey: &[u8]) -> Result<bool, String> {
+        let entry = pkey_entry(&self.schema, pkey)?;
+        if self.store.get(&entry).map_err(|e| e.to_string())?.is_none() {
+            return Ok(false);
+        }
+        self.store.del(&entry).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Every document's primary key (pkey bytes), in key order.
+    pub fn scan_keys(&self) -> Result<Vec<Vec<u8>>, String> {
+        let mut prefix = self.schema.ns_prefix.clone();
+        crate::model::index::write_slot(&mut prefix, crate::model::index::PRIMARY_SLOT);
+        self.store.scan_suffix(&prefix).map_err(|e| e.to_string())
+    }
+}
+
+/// Store one merged document in a real store: field names are interned in the existing okm
+/// field-name dictionary faces (0x02/0x03), loaded as the acc map-key vocabulary scope, and the
+/// whole document goes into the single primary entry.
+pub fn put_store<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    key: &Dict,
+    doc: &Dict,
+) -> Result<Vec<u8>, String> {
+    let entry = primary_key(schema, key)?;
+    let value = encode_store_value(store, schema, acc_schema, doc)?;
+    store.put(entry.clone(), value).map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
+/// Fetch one v2 document from a real store, resolving dynamic names through the field-name
+/// dictionary faces.
+pub fn get_store<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    key: &Dict,
+) -> Result<Option<Dict>, String> {
+    let entry = primary_key(schema, key)?;
+    let Some(value) = store.get(&entry).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    decode_store_value(store, schema, acc_schema, &value).map(Some)
+}
+
+/// The primary key bytes for one row in the v2 layout: unchanged okm ns header, primary slot
+/// 0x00 and the unchanged okm key encoding. There is no slot 0x01: the whole document is one
+/// value under this key.
+pub fn primary_key(schema: &CollectionSchema, key: &Dict) -> Result<Vec<u8>, String> {
+    let mut buf = schema.ns_prefix.clone();
+    crate::model::index::write_slot(&mut buf, crate::model::index::PRIMARY_SLOT);
+    let pkey = crate::model::encode::encode_key(schema, key).map_err(|e| e.to_string())?;
+    buf.extend_from_slice(&pkey);
+    Ok(buf)
+}
+
+/// Store one merged document as one entry (prototype storage path; faces/indexes/reduces still
+/// live on the old path). Returns the entry key.
+#[allow(clippy::too_many_arguments)]
+pub fn put_document<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    key: &Dict,
+    doc: &Dict,
+    vocab: &mut Vocab,
+) -> Result<Vec<u8>, String> {
+    let entry = primary_key(schema, key)?;
+    let value = encode_document(schema, acc_schema, doc, vocab)?;
+    store.put(entry.clone(), value).map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
+/// Fetch and decode one v2 document entry.
+pub fn get_document<S: VirtualStorage + ?Sized>(
+    store: &S,
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    key: &Dict,
+    vocab: &Vocab,
+) -> Result<Option<Dict>, String> {
+    let entry = primary_key(schema, key)?;
+    let Some(value) = store.get(&entry).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    decode_document(schema, acc_schema, &value, vocab).map(Some)
+}

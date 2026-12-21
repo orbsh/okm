@@ -19,6 +19,7 @@ okm 的键空间编码保持 okm 自己的：`[ns][slot]...`、固定面、前�
 5. **合并后的 API 语义。** `v2::encode_document` / `decode_document` 收发一个扁平 `Dict`：声明字段按 schema 顺序，随后动态字段按插入顺序。缺失的冷字段编码前取 okm 默认值。单门就是目的：两个门（`get_row` 对动态段）是给使用者的负担，真正混合的工作负载用副表解决。整值重写被接受；门槛是静态-only、动态-only、混合路径都保持高效。
 6. **动态-only 表用根级词表 map。** 没有声明 payload 字段的表，acc 根 schema 导出为 `Spec::Dynamic`（没有包装 struct、没有 presence bitmap）；整份文档就是一个 acc 动态 map，键直接用 okm 字段名词典（面 0x02/0x03 映射到 acc map 键作用域）。混合表保留 struct + 一个可选动态格，静态-only 行可以省略该格。okm 专用的精确宽度值用透明 `Bytes`（acc 是骨架，okm 解释自己的格）；动态无符号/有符号整数读时展宽为 `U64`/`I64`，和旧动态段 reader 完全一致。
 7. **部分字段操作作为扩展层。** acc 自己的编解码对序列化是整体操作；okm 的字段级/切片访问（hot 固定偏移、部分读写）放在 acc 之上的扩展 crate/层，用 acc 暴露的字段 span，不进入核心值语义；这是后续步骤，不是合并文档切换的前提。
+8. **okm 侧的类型扩展独立成模块。** `okm-core/src/v2/` 拆为 `types.rs`（okm `FieldType`/`CollectionSchema` ↔ acc `Spec::Bytes`、字段精确字节编解码、元数据面 `acc_schema` 词表）、`codec.rs`（通用 `Variant` ↔ `acc::Value`、文档编解码、字段名词表）和 `store.rs`（元数据条目、主键、`V2Collection`）。acc 核心只知道通用的 `Spec`/`Value`/`Bytes`，所以 acc 的更新落在 acc 内，okm 类型更新落在 `v2/types.rs`，两边独立演进。暂不单独拆 crate，因为类型模块需要 okm-core 的 `CollectionSchema`/`FieldSchema`；拆 crate 要么把这两个类型下移，要么复制一份。
 
 ## `v2` 分支已落地
 
