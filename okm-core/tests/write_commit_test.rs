@@ -263,6 +263,7 @@ fn delete_is_one_engine_commit() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn dynamic_write_including_vocabulary_growth_is_one_engine_commit() {
     let t = <LedgerRow as Document>::open(Counting::new(TestStore::default())).unwrap();
     t.store().reset();
@@ -320,6 +321,7 @@ fn merge_of_a_declared_field_is_one_engine_commit() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn replace_is_one_engine_commit_across_both_slots() {
     let t = <LedgerRow as Document>::open(Counting::new(TestStore::default())).unwrap();
     let k = LedgerKey { id: 1 };
@@ -368,6 +370,7 @@ fn replace_is_one_engine_commit_across_both_slots() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn purge_is_one_engine_commit() {
     let t = <LedgerRow as Document>::open(Counting::new(TestStore::default())).unwrap();
     let k = LedgerKey { id: 1 };

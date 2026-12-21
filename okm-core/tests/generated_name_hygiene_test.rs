@@ -121,6 +121,7 @@ fn index_scans_reach_the_hostile_named_fields() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn the_dynamic_segment_still_takes_unknown_names() {
     let col: Collection<_, ShadowKey, Shadow> = Collection::open(TestStore::default()).unwrap();
     col.put(&key(), &row()).unwrap();

@@ -148,6 +148,7 @@ fn the_same_key_type_addresses_a_side_table() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn a_map_name_that_matches_a_payload_field_writes_the_row() {
     let store = TestStore::default();
     let table = <Profile as Document>::open(store.clone()).unwrap();

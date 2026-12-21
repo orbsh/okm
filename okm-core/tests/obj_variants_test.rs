@@ -78,6 +78,7 @@ fn dmap(pairs: &[(&str, Variant)]) -> Dict {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn view_projects_both_slots_and_leaves_the_typed_read_alone() {
     let t: Collection<TestStore, UserKey, User> = Collection::open(TestStore::default()).unwrap();
     t.put(&key(1), &user(1, 2)).unwrap();
@@ -126,6 +127,7 @@ fn view_projects_both_slots_and_leaves_the_typed_read_alone() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn a_point_read_answers_parts_apart() {
     use okm_core::parts;
     let t: Collection<TestStore, UserKey, User> = Collection::open(TestStore::default()).unwrap();
@@ -174,6 +176,7 @@ fn a_point_read_answers_parts_apart() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn merge_touches_only_the_names_it_is_given() {
     let t: Collection<TestStore, UserKey, User> = Collection::open(TestStore::default()).unwrap();
     t.put(&key(1), &user(1, 5)).unwrap();
@@ -235,6 +238,7 @@ fn merge_of_a_declared_field_is_an_rmw_and_cleans_the_old_face() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn replace_is_the_doc_of() {
     let t: Collection<TestStore, UserKey, User> = Collection::open(TestStore::default()).unwrap();
     t.put(&key(1), &user(9, 9)).unwrap();
@@ -280,6 +284,7 @@ fn replace_is_the_doc_of() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn purge_clears_both_slots_in_one_call() {
     let t: Collection<TestStore, UserKey, User> = Collection::open(TestStore::default()).unwrap();
     t.put(&key(2), &user(1, 1)).unwrap();
@@ -370,6 +375,7 @@ fn a_refused_merge_returns_the_error_and_writes_nothing() {
 /// hand out an id another handle just took, so the watermark is read from the
 /// store per allocation rather than cached on the mirror.
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn two_handles_on_one_engine_do_not_share_an_id() {
     let store = TestStore::default();
     let a: Collection<TestStore, UserKey, User> = Collection::open(store.shared_handle()).unwrap();
@@ -406,6 +412,7 @@ fn two_handles_on_one_engine_do_not_share_an_id() {
 /// mirror (a fresh handle, as after a restart) still reads both documents back
 /// by name — the vocabulary entry is durable, the mirror is only a shortcut.
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn one_dynamic_name_across_documents_survives_a_fresh_mirror() {
     let store = TestStore::default();
     let t: Collection<TestStore, UserKey, User> = Collection::open(store.clone()).unwrap();

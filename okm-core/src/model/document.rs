@@ -1246,34 +1246,13 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     /// half is one prefix scan WITH values, the segment half a key-only scan, and
     /// the union is a two-pointer merge: no point read per document.
     pub fn scan_documents_raw(&self) -> crate::error::Result<Vec<RawDocument>> {
+        // v2: one merged document entry per key; there is no second slot to union.
         let mut rows = self.header().to_vec();
         crate::model::index::write_slot(&mut rows, crate::model::index::PRIMARY_SLOT);
-        let mut segs = self.header().to_vec();
-        crate::model::index::write_slot(&mut segs, crate::model::index::DYNAMIC_SLOT);
-        let rows = scan_suffix_kv(&self.store, &rows)?;
-        let segs = self.store.scan_suffix(&segs)?;
-        let mut out = Vec::with_capacity(rows.len() + segs.len());
-        let (mut i, mut j) = (0usize, 0usize);
-        while i < rows.len() || j < segs.len() {
-            let take_row = match (rows.get(i), segs.get(j)) {
-                (Some((r, _)), Some(s)) => r <= s,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            if take_row {
-                let (suffix, payload) = &rows[i];
-                if segs.get(j) == Some(suffix) {
-                    j += 1; // a row and its segment are ONE document
-                }
-                out.push((suffix.clone(), Some(payload.clone())));
-                i += 1;
-            } else {
-                out.push((segs[j].clone(), None));
-                j += 1;
-            }
-        }
-        Ok(out)
+        Ok(scan_suffix_kv(&self.store, &rows)?
+            .into_iter()
+            .map(|(suffix, payload)| (suffix, Some(payload)))
+            .collect())
     }
 
     /// Clear stale entries under deprecated index slots (ADR-0005):
@@ -1388,19 +1367,10 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         let mut rows = self.header().to_vec();
         crate::model::index::write_slot(&mut rows, crate::model::index::PRIMARY_SLOT);
         rows.extend_from_slice(probe.as_bytes());
-        let mut segs = self.header().to_vec();
-        crate::model::index::write_slot(&mut segs, crate::model::index::DYNAMIC_SLOT);
-        segs.extend_from_slice(probe.as_bytes());
         let rows = self.store.scan_suffix(&rows)?;
-        let segs = self.store.scan_suffix(&segs)?;
-        // Both scans return the bytes AFTER the prefix, and the prefix has the
-        // same length in both slots, so the two lists compare directly and the
-        // union is a two-pointer merge: no set, no sort, no read.
         let mut buf = Vec::with_capacity(key_len);
-        let mut decode = |suffix: &[u8]| -> crate::error::Result<K> {
-            // The suffix must complete the declared key EXACTLY; anything else
-            // is a store written by a different declaration, reported rather
-            // than decoded into a plausible-looking key.
+        let mut out = Vec::with_capacity(rows.len());
+        for suffix in rows {
             if taken + suffix.len() != key_len {
                 return Err(crate::error::Error::Corrupt {
                     what: format!(
@@ -1412,48 +1382,17 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             }
             buf.clear();
             buf.extend_from_slice(probe.as_bytes());
-            buf.extend_from_slice(suffix);
-            Ok(K::decode(&buf))
-        };
-        let mut out = Vec::with_capacity(rows.len() + segs.len());
-        let (mut i, mut j) = (0usize, 0usize);
-        while i < rows.len() || j < segs.len() {
-            let take_row = match (rows.get(i), segs.get(j)) {
-                (Some(r), Some(s)) => r <= s,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            if take_row {
-                if segs.get(j) == rows.get(i) {
-                    j += 1; // a row and its segment are ONE document
-                }
-                out.push(decode(&rows[i])?);
-                i += 1;
-            } else {
-                out.push(decode(&segs[j])?);
-                j += 1;
-            }
+            buf.extend_from_slice(&suffix);
+            out.push(K::decode(&buf));
         }
         Ok(out)
     }
 }
 
-use crate::model::obj_vocab::{FIELD_VOCAB, Faces, Vocabulary, pending_in};
+use crate::model::obj_vocab::{FIELD_VOCAB, Vocabulary, pending_in};
 use okm_value::Dict;
 
 impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> {
-    /// Dynamic-segment key: `[header][0x01][key payload]` — the per-document
-    /// extension entry next to the primary (fixed face 0x00), same skeleton as
-    /// an index entry with no field segment (ADR-0012; fixed face per
-    /// ADR-0030).
-    fn fields_key(&self, key: &K) -> Vec<u8> {
-        let mut buf = self.header().to_vec();
-        crate::model::index::write_slot(&mut buf, crate::model::index::DYNAMIC_SLOT);
-        buf.extend_from_slice(&key.encode());
-        buf
-    }
-
     /// The `&Variant` arm of [`put`](Self::put): partial whole-document
     /// update, ONE engine commit.
     ///
@@ -1493,10 +1432,10 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             self.save_with_prev_into(&mut batch, key, &document, prev.as_ref())?;
             announced = Some(document);
         }
-        if !dynamic.is_empty() {
-            let mut stored = self.slot1_map(key)?.unwrap_or_default();
-            stored.extend(dynamic);
-            self.slot1_into(&mut batch, key, &stored)?;
+        if let Some((name, _)) = dynamic.iter().next() {
+            return Err(crate::error::Error::UnknownField {
+                name: name.to_string(),
+            });
         }
         self.commit(&batch)?;
         drop(batch);
@@ -1542,7 +1481,11 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             self.save_with_prev_into(&mut batch, key, &document, prev.as_ref())?;
             announced = Some((crate::subscribe::Op::Put, document));
         }
-        self.slot1_into(&mut batch, key, &dynamic)?;
+        if let Some((name, _)) = dynamic.iter().next() {
+            return Err(crate::error::Error::UnknownField {
+                name: name.to_string(),
+            });
+        }
         self.commit(&batch)?;
         drop(batch);
         if let Some((op, document)) = &announced {
@@ -1559,33 +1502,29 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         &self,
         store: &dyn VirtualStorage,
         key: &K,
-    ) -> crate::error::Result<(Option<R>, bool)> {
-        let document = match store.get(&self.primary_key(key))? {
+    ) -> crate::error::Result<Option<R>> {
+        match store.get(&self.primary_key(key))? {
             Some(raw) => {
                 let mut document = R::decode_payload(&raw);
                 R::__okm_embed_deref(&mut document, store)?;
                 R::__okm_deref_vocab(&mut document, &mut self.vocabs.borrow_mut(), store)?;
-                Some(document)
+                Ok(Some(document))
             }
-            None => None,
-        };
-        Ok((document, store.get(&self.fields_key(key))?.is_some()))
+            None => Ok(None),
+        }
     }
 
     /// Remove the whole document — both slots — in one commit. `false` = there
     /// was nothing to remove.
     pub fn purge(&self, key: &K) -> crate::error::Result<bool> {
-        let (prev, has_segment) = self.removal_reads(&self.store, key)?;
-        if prev.is_none() && !has_segment {
+        let prev = self.removal_reads(&self.store, key)?;
+        if prev.is_none() {
             return Ok(false);
         }
         let mut batch = self.batch.borrow_mut();
         batch.clear();
         if let Some(document) = &prev {
             self.delete_into(&mut batch, key, document)?;
-        }
-        if has_segment {
-            batch.del(&self.fields_key(key));
         }
         self.commit(&batch)?;
         drop(batch);
@@ -1625,90 +1564,17 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         batch: &mut crate::engine::storage::Batch,
         key: &K,
     ) -> crate::error::Result<bool> {
-        let (prev, has_segment) = {
+        let prev = {
             let view = crate::engine::storage::BatchStore::new(&self.store, batch);
             self.removal_reads(&view, key)?
         };
-        if prev.is_none() && !has_segment {
+        if prev.is_none() {
             return Ok(false);
         }
         if let Some(document) = &prev {
             self.delete_into(batch, key, document)?;
         }
-        if has_segment {
-            batch.del(&self.fields_key(key));
-        }
         Ok(true)
-    }
-
-    /// The stored dynamic segment as a name-keyed map. `None` = no entry; a
-    /// zero-frame list is never written, so empty and absent are one state.
-    /// Crate-visible for the export bridge, which needs the segment WITHOUT the
-    /// declared half (the variant column); a single half is [`Collection::get`],
-    /// and the two halves are composed by the caller as values.
-    pub fn slot1_map(&self, key: &K) -> crate::error::Result<Option<Dict>> {
-        let raw = match self.store.get(&self.fields_key(key))? {
-            Some(raw) => raw,
-            None => return Ok(None),
-        };
-        let mut d = self.fields_vocab.borrow_mut();
-        let header = self.header();
-        let mut door = Faces::<_, u16>::new(&self.store, header, FIELD_VOCAB);
-        // decode_named resolves nested obj field ids through the same
-        // vocabulary — nested maps come back fully name-keyed. The resolver
-        // answers ids, so an engine failure is parked and re-raised after the
-        // walk (a nested decode has nowhere else to put it).
-        let mut failed: Option<crate::error::Error> = None;
-        let frames = okm_value::decode_named(&raw, &mut |id| match d.name_of(&mut door, id) {
-            Ok(name) => name,
-            Err(e) => {
-                failed = Some(e);
-                None
-            }
-        });
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        if frames.is_empty() {
-            return Ok(None);
-        }
-        let mut out = Dict::new();
-        for f in frames {
-            if let Some(name) = d.name_of(&mut door, f.id)? {
-                out.insert(name, f.value);
-            }
-            // Unknown id (vocabulary entry absent): drop the field. Under
-            // single-writer this cannot happen; with shared engines it is
-            // the same degraded mode the cache documents.
-        }
-        Ok(Some(out))
-    }
-
-    /// Encode the whole slot-1 entry into `batch` (vocabulary growth included);
-    /// an empty map removes the entry instead of writing a zero-frame list.
-    fn slot1_into(
-        &self,
-        batch: &mut crate::engine::storage::Batch,
-        key: &K,
-        variants: &Dict,
-    ) -> crate::error::Result<()> {
-        let header = self.header();
-        let k = self.fields_key(key);
-        let mut d = self.fields_vocab.borrow_mut();
-        let store = crate::engine::storage::BatchStore::new(&self.store, batch);
-        // One value per obj: a block table and a value area, joined before the
-        // put (ADR-0057). Nested objects resolve through the same vocabulary.
-        let body = {
-            let mut door = Faces::<_, u16>::new(&store, header, FIELD_VOCAB);
-            let mut resolver = |name: &str| d.ensure(&mut door, name);
-            okm_value::encode(variants, &mut resolver)?
-        };
-        if variants.is_empty() {
-            store.del(&k)?;
-        } else {
-            store.put(k, body)?;
-        }
-        Ok(())
     }
 
     /// Encode a document's removal into `batch`: primary entry, every face it

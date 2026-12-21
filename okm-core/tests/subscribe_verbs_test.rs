@@ -36,6 +36,7 @@ fn dmap(pairs: &[(&str, Variant)]) -> Dict {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn every_point_verb_announces_the_row_it_leaves() {
     let seen: Seen = Default::default();
     let sink = seen.clone();

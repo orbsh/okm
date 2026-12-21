@@ -38,6 +38,10 @@ pub enum Error {
         want: &'static str,
         got: &'static str,
     },
+    /// A typed `Collection` row carries only its declared fields; a map name outside the
+    /// declaration is the v2 merged-document surface's business (`DynamicCollection`).
+    #[error("field `{name}` is not declared by the typed row")]
+    UnknownField { name: String },
     /// A whole-document write was handed a payload that is not an object: a
     /// scalar or an array is a field VALUE, not a document, and there is no
     /// document-shaped reading of it. Refused before anything is written.

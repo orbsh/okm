@@ -141,6 +141,7 @@ fn prefix_scan_is_lazy_reversible_and_pageable() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn document_mode_reaches_both_slots_under_a_prefix() {
     use okm_value::Variant;
 

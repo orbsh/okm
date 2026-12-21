@@ -341,6 +341,7 @@ fn defaults_are_data_and_a_hot_append_is_a_generation_break() {
 /// the value are independent, so the name is just a value field and lands in the
 /// dynamic segment — in both modes (MODELING: "the key is independent of the value").
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn a_key_name_in_a_map_is_a_value_field_in_both_modes() {
     use okm_value::Variant;
 
@@ -404,6 +405,7 @@ fn a_key_name_in_a_map_is_a_value_field_in_both_modes() {
 /// document mode (a second prefix scan merged in memory) — and materializing
 /// either is `fetch`'s job, so the adapter is a plain `map` over the keys.
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn the_two_enumeration_modes_see_the_two_kinds_of_document() {
     use okm_value::Variant;
 

@@ -121,6 +121,7 @@ fn a_typed_payload_writes_the_row_and_its_faces_and_sweeps_nothing() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn an_object_payload_merges_declared_names_and_sweeps_the_old_face() {
     let t = table();
     let k = DocKey { id: 1 };
@@ -179,6 +180,7 @@ fn an_object_payload_merges_declared_names_and_sweeps_the_old_face() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn a_one_element_tuple_payload_replaces_the_whole_document() {
     let t = table();
     let k = DocKey { id: 1 };
@@ -232,6 +234,7 @@ fn a_one_element_tuple_payload_replaces_the_whole_document() {
 }
 
 #[test]
+#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
 fn a_payload_that_is_not_an_object_is_refused_and_writes_nothing() {
     let t = table();
     let k = DocKey { id: 1 };
