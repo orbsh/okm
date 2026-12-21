@@ -636,3 +636,31 @@ pub fn get_document<S: VirtualStorage + ?Sized>(
     };
     decode_document(schema, acc_schema, &value, vocab).map(Some)
 }
+
+impl<S: VirtualStorage> crate::changelog::replay::ReplayTarget for V2Collection<S> {
+    type Store = S;
+
+    fn store(&self) -> &S {
+        &self.store
+    }
+
+    fn name(&self) -> &str {
+        "okm v2 collection"
+    }
+
+    fn put(&self, pkey: &[u8], row: &Dict) -> Result<(), String> {
+        V2Collection::put(self, pkey, row)
+    }
+
+    fn purge(&self, pkey: &[u8]) -> Result<bool, String> {
+        V2Collection::purge(self, pkey)
+    }
+
+    fn fetch(&self, pkey: &[u8]) -> Result<Option<Dict>, String> {
+        V2Collection::fetch(self, pkey)
+    }
+
+    fn document_keys(&self) -> Result<Vec<Vec<u8>>, String> {
+        self.scan_keys()
+    }
+}
