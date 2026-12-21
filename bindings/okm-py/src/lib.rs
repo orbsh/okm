@@ -1130,7 +1130,8 @@ pub mod pyo3_impl {
         /// Encode the payload (hot segment + cold TLV) from `{field: value}`.
         fn encode_payload(&self, values: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
             let map = py_values_to_map(&self.inner, values)?;
-            okm_core::model::encode::encode_payload(&self.inner, &map).map_err(codec_err)
+            okm_core::v2::encode_typed_payload(&self.inner, &map)
+                .map_err(PyValueError::new_err)
         }
 
         /// Decode key bytes → `{field: value}`.
@@ -1145,8 +1146,8 @@ pub mod pyo3_impl {
         /// Decode payload bytes → `{field: value}`. Absent tail fields arrive
         /// as their schema defaults (version migration).
         fn decode_payload(&self, bytes: &[u8]) -> PyResult<Py<PyAny>> {
-            okm_core::decode::decode_payload(&self.inner, bytes)
-                .map_err(codec_err)
+            okm_core::v2::decode_typed_payload(&self.inner, bytes)
+                .map_err(PyValueError::new_err)
                 .and_then(|m| {
                     Python::attach(|py| map_to_dict(py, &m).map(|d| d.unbind().into_any()))
                 })

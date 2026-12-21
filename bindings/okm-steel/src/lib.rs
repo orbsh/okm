@@ -14,8 +14,8 @@
 //! choice: steel-core 0.7 hands a native fn only its declared arguments and
 //! gives it no way to apply a `SteelVal::Closure` or reach the VM, so those
 //! stay Python-only (ADR-0022's consequences record the wall).
-use okm_core::decode::{decode_key, decode_payload};
-use okm_core::model::encode::{encode_key, encode_payload};
+use okm_core::decode::decode_key;
+use okm_core::model::encode::encode_key;
 use okm_core::schema::CollectionSchema;
 use okm_value::{Dict, Variant as Value};
 use std::sync::Arc;
@@ -315,8 +315,7 @@ pub fn register(vm: &mut Engine) {
         |id: isize, vals: SteelVal| -> Result<SteelVal, String> {
             let vals = steel_hash_to_map_for(id, vals)?;
             let s = get_schema(id)?;
-            encode_payload(&s, &vals)
-                .map_err(|e| e.to_string())
+            okm_core::v2::encode_typed_payload(&s, &vals)
                 .map(|b| {
                     SteelVal::VectorV(steel::rvals::SteelVector::from(steel::gc::Gc::new(
                         b.into_iter()
@@ -352,8 +351,7 @@ pub fn register(vm: &mut Engine) {
         "okm-decode-payload!",
         |id: isize, b: SteelVal| -> Result<SteelVal, String> {
             let s = get_schema(id)?;
-            decode_payload(&s, &steel_bytes_to_vec(&b)?)
-                .map_err(|e| format!("{e}"))
+            okm_core::v2::decode_typed_payload(&s, &steel_bytes_to_vec(&b)?)
                 .and_then(|m| value_map_to_steel(&m))
         },
     );
