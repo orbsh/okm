@@ -226,7 +226,7 @@ for (pk, row) in users.scan::<ByOrg>(&ByOrg::prefix().org_id(7).finish()) {
 users.scan_range::<ByOrg>(&1u32.to_be_bytes(), Some(&100u32.to_be_bytes()));
 
 // Remove: primary + exactly the faces this document produced.
-users.purge(&key);   // primary + faces + dynamic segment, one commit; the deleted set derives from the stored row
+users.purge(&key);   // primary + faces + dynamic half, one commit; the deleted set derives from the stored row
 ```
 
 The three read doors are the modeling decision SQL hides: a predicate on a leading key segment is a prefix scan on the primary table (no index, no declaration), every other dimension is a declared face, and one row is a point read. An index here is not a second copy the optimiser may or may not choose — the ordering a prefix read needs is already the storage order, so the key that addresses a row also groups it.
@@ -244,67 +244,35 @@ A ledger is a declaration line, not a table you maintain (ADR-0023):
 
 The accumulator entry is `[ns 2B][reduce slot][group segment]`, read-modify-written by the same `put`/`purge` that writes the row — one store instance, so the ledger shares the row's atomicity boundary.
 
-### 3. Dynamic fields: the document API
+### 3. Dynamic fields and the merged document
 
-Three doors, and the distinction is about what a call may see, not about convenience:
+A row is one merged acc document under the primary key. Declared fields stay schema-driven typed cells inside that document; unknown names, when present, live in the same document as a dynamic map. There is no second slot and no separate dynamic-segment entry — the old two-slot split is retired (ADR-0093).
 
-| door | sees | pays |
-|---|---|---|
-| `get` / `put` (payload `&R`) | the declared row only (`R`), never the dynamic segment | no field-name vocabulary load, no segment read — the compiled-schema path |
-| `get::<(parts::Row, parts::Value)>` | exactly the slots it names | only the slots it names |
-| `put` (payload is a map) | the whole document: both halves | only the arms the names actually touch |
+The typed `Collection` has one read path: `fetch(&key) -> Result<Option<Dict>>` returns the merged field map (schema types, resolved references, vocabulary labels). `get_row` is the typed projection over the same decode path. Scans still expose `Fields`, `Key`, `Row`, and `Include` as projections; point reads no longer have a `parts::Value` second door.
 
-Writing is one verb on both sides, and the **payload** picks the route — the call site never translates its data into a verb name:
+Writing is one verb, and the payload picks the branch:
 
 | payload | path |
 |---|---|
-| `&R` (typed side only) | the row and its faces; the fresh-row fast path, so the previous values' entries are **not** swept |
-| `&Dict` / `&Variant::Map(map)` | partial document: a declared name is one row RMW (its superseded face swept, the ledger compensated), every other name overwrites that name in the dynamic segment, and names the map omits keep their stored values |
-| `(&Dict,)` / `(&Variant::Map(map),)` | whole document: the map IS the document — an omitted declared field takes its default, an unnamed dynamic name is removed |
-| `purge` | both slots — the only removal verb, on both sides |
+| `&R` | the declared row and its faces; fresh-row fast path, previous values' faces are not swept |
+| `&Dict` / `&Variant::Map(map)` | partial document: a declared name is one row RMW (superseded face swept, ledger compensated); names the map omits keep stored values |
+| `(&Dict,)` / `(&Variant::Map(map),)` | whole document: an omitted declared field takes its default |
+| `purge` | removes the row and its faces in one commit |
 
-The map those rows name is `okm_value::Dict`: an insertion-ordered name → value map, the only spelling of a document object (`Variant::Map` carries it, and insertion order is the contract — ADR-0063).
+The map is `okm_value::Dict` — the insertion-ordered name → value map and the only document-object spelling (`Variant::Map` carries it; ADR-0063).
 
-The payload is caller data, so a write is fallible (`okm_core::Error`): a declared name carrying the wrong kind is `Error::KindMismatch`, never a silent default, and nothing is written. The absent half costs nothing: the schema decides which arm the plan takes, so a map with no declared name never reads the row, and a map with no dynamic name never reads the segment or loads the vocabulary.
-
-Reading is parts, and composition belongs to the caller: a point read answers each slot on its own, a row converts to one value (`Document::to_value`), and two values merge (`Variant::merge` / `merged` — objects merge name by name, nested objects recursively, anything else replaces the left side). There is deliberately **no** assembly function: the two primitives are the whole story, and the composition is two lines at the call site.
-
-One encoding serves declared rows and external data. Unknown field names are normal input: they allocate a number in the per-table field-name vocabulary and land in the dynamic segment (`[id][type][len][value]` frames, nested objects recursive). Declared fields stay typed and indexable.
+Caller data is fallible: a declared name with the wrong kind is `Error::KindMismatch`, never a silent default, and nothing is written. Unknown names in the typed map path are refused; tables without a declaration use `DynamicCollection` / `v2::V2Collection` over the same merged codec.
 
 ```rust
-// Read: name the parts. Row is slot 0, Value is slot 1 as an object; each is
-// its own Option, so a dynamic-only document answers (None, Some(obj)).
-let (row, dyn_seg) = users.get::<(parts::Row, parts::Value)>(&key)?;
+let doc: Option<Dict> = users.fetch(&key)?;        // merged document map
+let row: Option<User> = users.get_row(&key)?;      // typed projection of the same read
 
-// Compose the document: the row as one value, the segment laid over it. `None`
-// only when BOTH slots are empty — a dynamic-only document still answers.
-let doc = match (row, dyn_seg) {
-    (None, None) => None,
-    (row, dyn_seg) => Some(
-        row.map(|r| r.to_value())
-            .unwrap_or_default()
-            .merged(dyn_seg.unwrap_or_default()),
-    ),
-};
-
-// Write: one verb, and the payload picks the path.
-// Merge — only the names given are touched; a declared name takes the typed
-// path (faces, reduces, events as one), unknown names join the dynamic segment.
-users.put(&key, &patch)?;                       // Dict
-
-// Replace — the map IS the document (absent declared fields default, unnamed
-// dynamic names are removed). The one-element tuple is the whole-document arm.
-users.put(&key, (&doc.unwrap_or_default(),))?;
-
-// A value already in hand writes as itself; a non-object payload is refused,
-// because a scalar is a field VALUE and not a document.
-users.put(&key, &Variant::Map(patch))?;
-
-// Purge: both slots together, one commit.
-users.purge(&key)?;
+users.put(&key, &patch)?;                          // partial document
+users.put(&key, (&whole,))?;                       // whole document
+users.purge(&key)?;                                // row + faces, one commit
 ```
 
-Embedded-language readers (Python / Steel booths) consume the dynamic codec through the schema export — `bindings/okm-py` (PyO3) and `bindings/okm-steel` are byte-identical with the Rust derive, and version-default migration applies on that path too.
+Embedded-language readers (Python / Steel booths) consume the schema export and the merged codec through `bindings/okm-py` and `bindings/okm-steel`.
 
 ### 4. Engine backends
 
@@ -378,7 +346,7 @@ x.on_edge_conflict(|_stored, _declared| new_payload.clone());
 graph.incorporate(x)?;                                              // row, faces and member rows stay put
 ```
 
-Different carriers are separate commits: an edge's payload lives on the graph, its open attributes live in the document's dynamic segment (`0x01`), and the two belong to two write paths; when both must land together, the caller puts them in one higher-level flow rather than asking the engine to guess.
+Different carriers are separate commits: an edge's payload lives on the graph, its open attributes live in the edge document's dynamic half, and the two belong to two write paths; when both must land together, the caller puts them in one higher-level flow rather than asking the engine to guess.
 
 ## Interface layers
 

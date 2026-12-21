@@ -6,7 +6,7 @@ OKM 是 KV 对标 ORM 的范式。本文解释它的中心机制：一个 Rust s
 
 OKM 的每个特性都跨两层，这个拆分是刻意的：
 
-**第一层——derive 展开（热路径）**。derive 宏（`KeyEncode`、`DocumentEncode`、`GraphEncode`）把 struct 声明展开成**直接的字节操作代码**——`extend_from_slice(&self.field.to_be_bytes())` 序列，没有中间表示、没有运行期 schema 遍历、没有反射。这是快路径：put/get 的编解码以纯指针算术的速度运行，与手写编解码器产出的代码相同。
+**第一层——derive 展开（热路径）**。derive 宏（`KeyEncode`、`DocumentEncode`、`GraphEncode`）把 struct 声明展开成**直接的字节操作代码**——key 编码、访问方法字段编解码、`to_map`/`try_from_map` 桥。行值本身走 schema 驱动的合并 v2 编解码（每条目一份 acc 文档；ADR-0093）。
 
 **第二层——常量表（其余一切）**。与编码代码一起，derive 向类型上发射**关联常量**——`PAYLOAD_FIELDS`（每字段的名字与宽度）、`FIELDS`（带类型的字段描述符）、`HOT_WIDTH`、`NS_PREFIX`、每个访问方法的 `SLOT`、`DEFAULTS`、`FIELD_CONTRACTS`。这些常量是**反射面**：一切非热路径的东西读它们，而不是重新推导声明。
 
@@ -18,7 +18,7 @@ struct User { x: u32, name: String }
         │ derive
         ▼
 第一层（代码）                      第二层（常量）
-encode_payload()                   PAYLOAD_FIELDS: [("x",4),("name",0)]
+payload map + v2 编码              PAYLOAD_FIELDS: [("x",4),("name",0)]
 decode_payload()                   FIELDS: [FieldDesc; 2]
 index_entries()                    HOT_WIDTH: 4
 __okm_encode_named()               NS_PREFIX: [0,9]
@@ -38,7 +38,7 @@ VirtualStorage (ephemeral / Fjall / redb / slatedb)
 ```text
 okm-core/src/
 ├── model/      面向声明的核心——key 编解码、Document trait 与 Collection、
-│               Graph、索引、前导面、reduce、schema 导出、动态段编解码、
+│               Graph、索引、前导面、reduce、schema 导出、合并 v2 文档编解码、
 │               包装类型（wrappers/）
 ├── engine/     KV 引擎边界——VirtualStorage 及其适配器：ephemeral（默认）、
 │               Fjall、redb、远程嵌套。引擎专属的东西全部在此模块之后；
@@ -64,14 +64,14 @@ okm-lake/src/   对外导出——Arrow/Parquet 列式桥（bridge.rs）与快�
 ```
 
 - **ns**（u16 BE）：集合的身份，在 document 上声明一次（`#[ok_ns]`），16 位全空间由所有条目种类共享。
-- **slot**：首字节决定它自己的宽度。高半字节为 0 → 一字节，一个固定面（主表 0x00、动态段 0x01、字段名词汇表两个方向 0x02/0x03、谓词词汇表 0x04/0x05、图边四面 0x06–0x09、簇的面 0x0A–0x0F、句柄登记册 0x10/0x11、点簇的面 0x12/0x13、Extension 0x1E（向量快照是它的 0x01 子类）、表元信息 0x1F）。否则 → 两字节：高半字节是族号，其余是 12 位计数（词表 0x2nnn/0x3nnn、声明索引 0x4nnn、reduce 0x5nnn、前导面 0x6nnn）。定界是关于字节自身的事实、不是查表——这正是按族拼前缀扫描仍然精确的原因（ADR-0030；取代 ADR-0016 的段表）。
+- **slot**：首字节决定它自己的宽度。高半字节为 0 → 一字节，一个固定面，动态槽退役后从 0x00 紧凑排列：主表 0x00、字段名词汇表 0x01/0x02、谓词词汇表 0x03/0x04、图面 0x05–0x08、簇类型词汇表 0x09/0x0A、簇面 0x0B–0x0E、句柄登记册 0x0F/0x10、点簇面 0x11/0x12、簇游标 0x13、保留 0x14–0x1D、Extension 0x1E、表元信息 0x1F。否则 → 两字节：高半字节是族号，其余是 12 位计数（词表 0x2nnn/0x3nnn、声明索引 0x4nnn、reduce 0x5nnn、前导面 0x6nnn）。定界是关于字节自身的事实、不是查表——这正是按族拼前缀扫描仍然精确的原因（ADR-0030；取代 ADR-0016 的段表）。
 - **身份尾段**：永远是主键编码（全长或声明的截断），所以每条派生条目都可逆回它的源文档。
 
 前导面是唯一条段不取自载荷的条目种类：`0x6nnn`，段从**键自己的编码**里切出（ADR-0054），所以身份顺序不可能与它所排序的键漂移，重建也不需要解码。多对多关系不需要独立载体——它就是以那对身份为键的行，每个读方向一张面（ADR-0051）。
 
 ## wire 纪律
 
-所有变长框架使用同一套编解码——前缀单调 varint（`wrappers/wire.rs`，P1/P2）：字节比较等于数值比较，所以 `VarInt<T>` 合法进入索引段，且每条 TLV 长度前缀（动态段帧、声明冷段帧、Vector 元素 LV）只花 1–2 字节而非 4。定宽的东西保持定宽：hot 段字段与索引 key 永不变长编码，因为静态偏移与排序序是让快路径快的契约。
+所有变长框架使用同一套编解码——前缀单调 varint（`wrappers/wire.rs`，P1/P2）：字节比较等于数值比较，所以 `VarInt<T>` 合法进入索引段。行值是每条目一份 acc 合并文档：声明字段是透明定长/变长字节 cell，动态名字以字段名词汇表作为 acc map-key scope。
 
 ## derive 不做什么
 

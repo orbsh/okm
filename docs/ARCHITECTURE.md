@@ -14,12 +14,10 @@ Every feature in OKM crosses two layers, and the split is deliberate:
 
 **Layer 1 — derive expansion (hot path).** The derive macros
 (`KeyEncode`, `DocumentEncode`, `GraphEncode`) expand a struct
-declaration into *direct byte-manipulation code* —
-`extend_from_slice(&self.field.to_be_bytes())` sequences with no
-intermediate representation, no runtime schema walk, no reflection.
-This is the fast path: put/get encode and decode at pure
-pointer-arithmetic speed, the same code a hand-written codec would
-produce.
+declaration into *direct byte-manipulation code* — key encoding,
+access-method field codecs, and `to_map`/`try_from_map` bridges. Row
+values themselves use the schema-driven merged v2 codec (one acc
+document per entry; ADR-0093).
 
 **Layer 2 — constant tables (everything else).** Alongside the encode
 code, the derive emits **associated constants on the type** —
@@ -37,7 +35,7 @@ struct User { x: u32, name: String }
         │ derive
         ▼
 Layer 1 (code)                    Layer 2 (constants)
-encode_payload()                  PAYLOAD_FIELDS: [("x",4),("name",0)]
+payload map + v2 encode           PAYLOAD_FIELDS: [("x",4),("name",0)]
 decode_payload()                  FIELDS: [FieldDesc; 2]
 index_entries()                   HOT_WIDTH: 4
 __okm_encode_named()              NS_PREFIX: [0,9]
@@ -68,7 +66,7 @@ it without any Rust type in sight.
 okm-core/src/
 ├── model/      declaration-facing core — key codecs, the Document trait
 │               and Collection, Graph, indexes, lead faces, reduces,
-│               schema export, dynamic-segment codec, wrappers
+│               schema export, merged v2 document codec, wrappers
 ├── engine/     the KV boundary — VirtualStorage and its adapters:
 │               ephemeral (the default), Fjall, redb, remote nesting.
 │               cfg-gated per engine; the model layer sees only the trait.
@@ -99,12 +97,12 @@ Every key shares one header discipline:
 - **ns** (u16 BE): the collection's identity, declared once on the
   document (`#[ok_ns]`), full 16-bit space shared by all entry kinds.
 - **slot**: the first byte decides its own width. High nibble 0 → one
-  byte, a fixed face (primary 0x00, dynamic segment 0x01, the two
-  vocabulary directions 0x02/0x03, the predicate vocabulary 0x04/0x05, the
-  graph's four faces 0x06–0x09, the cluster faces 0x0A–0x0F,
-  the handle registry 0x10/0x11, the node-cluster faces 0x12/0x13,
-  Extension 0x1E (the vector snapshot
-  is its 0x01 subkind), table meta 0x1F).
+  byte, a fixed face, packed from 0x00 after the dynamic slot retired:
+  primary 0x00, field-name vocabulary 0x01/0x02, predicate vocabulary
+  0x03/0x04, graph faces 0x05–0x08, cluster-kind vocabulary 0x09/0x0A,
+  cluster faces 0x0B–0x0E, handle registry 0x0F/0x10, node-cluster faces
+  0x11/0x12, cluster cursor 0x13, reserve 0x14–0x1D, Extension 0x1E,
+  table meta 0x1F.
   Anything else → two bytes: a family number in the high nibble plus a
   12-bit counter (declared vocabularies 0x2nnn/0x3nnn, indexes 0x4nnn,
   reduces 0x5nnn, lead faces 0x6nnn). Delimiting on the byte's own bit,
@@ -125,12 +123,11 @@ it is a row keyed by the pair, with one face per reading direction
 
 All variable-length framing uses one codec — the prefix-monotonic
 varint (`wrappers/wire.rs`, P1/P2): byte comparison equals numeric
-comparison, so `VarInt<T>` is index-segment legal, and every TLV
-length prefix (dynamic-segment frames, declared cold frames, Vector
-element LVs) costs 1–2 bytes instead of 4. Fixed-width things stay
-fixed-width: hot-segment fields and index keys never use variable
-encoding, because static offsets and sort order are the contracts that
-make the fast path fast.
+comparison, so `VarInt<T>` is index-segment legal, and key/index
+segments keep byte order equal to value order. Row values are one
+merged acc document per entry; declared fields are transparent fixed or
+variable byte cells, dynamic names use the field-name vocabulary as the
+acc map-key scope.
 
 ## What the derive does NOT do
 

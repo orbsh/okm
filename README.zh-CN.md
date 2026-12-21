@@ -227,7 +227,7 @@ for (pk, row) in users.scan::<ByOrg>(&ByOrg::prefix().org_id(7).finish()) {
 users.scan_range::<ByOrg>(&1u32.to_be_bytes(), Some(&100u32.to_be_bytes()));
 
 // 删：主表 + 恰是这份文档产出的那些面。
-users.purge(&key);   // 主条目 + 面 + 动态段，一次提交；删除集合派生自存储行
+users.purge(&key);   // 主条目 + 面 + 动态半，一次提交；删除集合派生自存储行
 ```
 
 三道读门就是 SQL 藏起来的那个建模决策：谓词落在前导键段上，就是对主表的一次前缀扫描（不建索引、不做声明）；其余维度都是声明出来的面；单行就是点查。这里的索引不是"优化器也许会用"的第二份副本——前缀读需要的顺序已经是存储顺序，所以标识一行的键同时也在给它分组。
@@ -248,70 +248,35 @@ users.purge(&key);   // 主条目 + 面 + 动态段，一次提交；删除集�
 累加器条目是 `[ns 2B][reduce slot][group 段]`，由写行的同一个 `put`/`purge`
 读-改-写——同一个 store 实例，所以账本与行共享同一个原子性边界。
 
-### 3. 动态字段：document API
+### 3. 动态字段与合并文档
 
-三道门，区别在「这次调用能看到什么」，不在方便与否：
+一行是主键下的一份 acc 合并文档。声明字段是文档内由 schema 驱动的 typed cell；未知名字出现时也在同一份文档里作为动态 map——没有第二个槽，也没有独立的动态段条目，旧的两槽拆分已退役（ADR-0093）。
 
-| 门 | 看到 | 付出 |
-|---|---|---|
-| `get` / `put`（载荷 `&R`） | 只有声明行（`R`），永远不碰动态段 | 不载入字段名词汇表，不读段——编译期 schema 这条路 |
-| `get::<(parts::Row, parts::Value)>` | 恰好是点名的那些槽 | 只付点到的槽 |
-| `put`（载荷是 map） | 整份文档：两半 | 只读这次点到的那些臂 |
+typed `Collection` 只有一条读路径：`fetch(&key) -> Result<Option<Dict>>` 返回合并字段 map（含 schema 类型、已解析引用与词表标签）；`get_row` 是同一解码路径上的 typed 投影。扫描仍以 `Fields`、`Key`、`Row`、`Include` 作为投影菜单；点读不再有 `parts::Value` 第二道门。
 
-写在两侧都只有一个动词，走哪条路由**载荷**决定——调用方不必先把自己的数据翻译成一个动词名：
+写仍是一个动词，由载荷选分支：
 
 | 载荷 | 路径 |
 |---|---|
-| `&R`（只有 typed 侧） | 行与它的面；新行快速路径，所以**不**清理旧值的条目 |
-| `&Dict` / `&Variant::Map(map)` | 局部文档：声明名是一次行 RMW（旧面被扫掉、账本被补偿），其余名字覆盖动态段里对应的那个名字，map 没点到的名字保持库里的值 |
-| `(&Dict,)` / `(&Variant::Map(map),)` | 整份文档：map 就是文档——缺席的声明字段取默认，未点名的动态名被移除 |
-| `purge` | 两槽——两侧唯一的删除动词 |
+| `&R` | 声明行及其面；新行快速路径，不清理旧值的条目 |
+| `&Dict` / `&Variant::Map(map)` | 局部文档：声明名是一次行 RMW（旧面被扫掉、账本被补偿）；map 没点到的名字保持库里的值 |
+| `(&Dict,)` / `(&Variant::Map(map),)` | 整份文档：缺席的声明字段取默认 |
+| `purge` | 一次提交删除行及其面 |
 
-这几行里的 map 就是 `okm_value::Dict`：一个按插入序的名字 → 值 map，也是「文档对象」的唯一写法（`Variant::Map` 携带的就是它；插入序即是契约——ADR-0063）。
+map 就是 `okm_value::Dict`：按插入序的名字 → 值 map，也是文档对象的唯一写法（`Variant::Map` 携带它；ADR-0063）。
 
-载荷是调用方的数据，所以写是可失败的（`okm_core::Error`）：声明名带着错误的 kind 是
-`Error::KindMismatch`，绝不静默取默认，并且什么都不写。缺席的那一半不花钱：
-schema 决定这次计划走哪个臂——没有声明名的 map 不读行，没有动态名的 map 不读段、也不载入词汇表。
-
-读是局部，拼装归调用方：点读把每个槽各答各的，行转成一个值（`Document::to_value`），
-两个值做合并（`Variant::merge` / `merged`——对象按名字逐个合并、嵌套对象递归，
-其余情况右侧替换左侧）。这里**刻意不提供**拼装函数：两个原语就是全部，组合是调用方的两行代码。
-
-一套编码服务声明行与外部数据。未知字段名是正常输入：在每表的字段名词汇表里分配编号，落进动态段（`[id][type][len][value]` 帧、嵌套对象递归）。声明字段保持 typed 且可索引。
+调用方数据可失败：声明名带错 kind 返回 `Error::KindMismatch`，绝不静默取默认，也不会写入任何东西。typed map 路径遇到未声明名字会拒绝；无声明表用 `DynamicCollection` / `v2::V2Collection` 走同一套合并编解码。
 
 ```rust
-// 读：按局部点名。Row 是槽 0，Value 是槽 1（对象形态）；各自是独立的 Option，
-// 所以只有动态段的文档答 (None, Some(obj))。
-let (row, dyn_seg) = users.get::<(parts::Row, parts::Value)>(&key)?;
+let doc: Option<Dict> = users.fetch(&key)?;        // 合并文档 map
+let row: Option<User> = users.get_row(&key)?;      // 同一读路径的 typed 投影
 
-// 拼装文档：行转成一个值，动态段叠在它上面。只有两个槽都空才是 None——
-// 只有动态段的文档照样答得出来。
-let doc = match (row, dyn_seg) {
-    (None, None) => None,
-    (row, dyn_seg) => Some(
-        row.map(|r| r.to_value())
-            .unwrap_or_default()
-            .merged(dyn_seg.unwrap_or_default()),
-    ),
-};
-
-// 写：一个动词，载荷选路。
-// merge——只动点名的名字；命中声明的名字走 typed 路径（面、reduce、事件一并生效），
-// 未知名字并入动态段。
-users.put(&key, &patch)?;                       // Dict
-
-// replace——map 就是文档（缺席的声明字段取默认，未点名的动态名被移除）。
-// 单元素元组就是「整份文档」那个臂。
-users.put(&key, (&doc.unwrap_or_default(),))?;
-
-// 已经拿在手上的值直接当载荷写；非对象载荷被拒绝——标量是字段的值，不是文档。
-users.put(&key, &Variant::Map(patch))?;
-
-// purge：两槽一起清，一次提交。
-users.purge(&key)?;
+users.put(&key, &patch)?;                          // 局部文档
+users.put(&key, (&whole,))?;                       // 整份文档
+users.purge(&key)?;                                // 行 + 面，一次提交
 ```
 
-嵌入式语言读取器（Python / Steel 摊位）经 schema 导出消费动态 codec——`bindings/okm-py`（PyO3）与 `bindings/okm-steel` 与 Rust derive 字节一致；版本默认值迁移在该路径同样生效。
+嵌入式语言读取器（Python / Steel 摊位）经 schema 导出消费合并 codec——`bindings/okm-py` 与 `bindings/okm-steel`。
 
 ### 4. 引擎后端
 
@@ -385,7 +350,7 @@ x.on_edge_conflict(|_stored, _declared| new_payload.clone());
 graph.incorporate(x)?;                                              // 行、面、成员行都不动
 ```
 
-不同载体是各自的一次提交：一条边的载荷在图上，它的开放属性在文档的动态段（`0x01`），两者属于两个写路径；需要两者同批时，由调用方把它们放进同一个上层流程，而不是让引擎去猜。
+不同载体是各自的一次提交：一条边的载荷在图上，它的开放属性在边文档的动态半，两者属于两个写路径；需要两者同批时，由调用方把它们放进同一个上层流程，而不是让引擎去猜。
 
 ## 接口层级
 
