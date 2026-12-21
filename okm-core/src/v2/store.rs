@@ -1,6 +1,6 @@
 //! Storage wiring for the v2 experiment: meta schema entry, primary key, and V2Collection.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acc::{Spec, Vocab, VocabId};
 use okm_value::{Dict, Variant};
@@ -10,6 +10,7 @@ use crate::model::access_method::{
     AccessMethod, index_entries, index_keys, path_index_entries, scan_access_method,
     scan_access_method_covered, scan_access_method_exact, scan_access_method_keys,
 };
+use crate::model::byte_reduce::{BoundReduce, ReduceSpec};
 
 use crate::engine::storage::VirtualStorage;
 use crate::model::meta::TableMeta;
@@ -107,6 +108,7 @@ pub struct V2Collection<S: VirtualStorage> {
     acc_schema: AccSchema,
     vocab_cache: std::cell::RefCell<Option<Vocab>>,
     indexes: Vec<AccessMethod>,
+    reduces: Vec<BoundReduce>,
 }
 
 impl<S: VirtualStorage> V2Collection<S> {
@@ -118,6 +120,7 @@ impl<S: VirtualStorage> V2Collection<S> {
             acc_schema,
             vocab_cache: std::cell::RefCell::new(None),
             indexes: Vec::new(),
+            reduces: Vec::new(),
         })
     }
 
@@ -134,8 +137,31 @@ impl<S: VirtualStorage> V2Collection<S> {
         Ok(col)
     }
 
+    /// Construct a collection with both index faces and byte-reduce groups.
+    pub fn with_reduces(
+        store: S,
+        schema: CollectionSchema,
+        indexes: Vec<AccessMethod>,
+        reduces: Vec<ReduceSpec>,
+    ) -> Result<Self, String> {
+        let slots: Vec<u16> = reduces.iter().map(|r| r.slot).collect();
+        let mut sorted = slots.clone();
+        sorted.sort_unstable();
+        if slots.iter().any(|s| *s == 0) || sorted.windows(2).any(|w| w[0] == w[1]) {
+            return Err("reduce slots must be unique and non-zero".to_string());
+        }
+        let mut col = Self::new(store, schema)?;
+        col.indexes = indexes;
+        col.reduces = reduces.into_iter().map(BoundReduce::new).collect();
+        Ok(col)
+    }
+
     pub fn indexes(&self) -> &[AccessMethod] {
         &self.indexes
+    }
+
+    pub fn reduces(&self) -> &[BoundReduce] {
+        &self.reduces
     }
 
     /// Open an already attached v2 table from the store's meta row (schema + `acc_schema`
@@ -167,6 +193,7 @@ impl<S: VirtualStorage> V2Collection<S> {
             acc_schema,
             vocab_cache: std::cell::RefCell::new(None),
             indexes: Vec::new(),
+            reduces: Vec::new(),
         })
     }
 
@@ -246,6 +273,50 @@ impl<S: VirtualStorage> V2Collection<S> {
         Ok(keys)
     }
 
+    fn step_reduces(
+        &self,
+        batch: &mut Batch,
+        pkey: &[u8],
+        old_doc: Option<&Dict>,
+        new_doc: Option<&Dict>,
+    ) -> Result<(), String> {
+        if self.reduces.is_empty() {
+            return Ok(());
+        }
+        let key = crate::decode::decode_key(&self.schema, pkey).map_err(|e| e.to_string())?;
+        let old_filled = old_doc.map(|d| self.indexed_document(d));
+        let new_filled = new_doc.map(|d| self.indexed_document(d));
+        let mut overlay: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        for reduce in &self.reduces {
+            for (doc, add) in [(old_filled.as_ref(), false), (new_filled.as_ref(), true)] {
+                let Some(doc) = doc else {
+                    continue;
+                };
+                let ek = reduce.entry_key(&self.schema, &self.schema.ns_prefix, &key, doc)?;
+                let existing = if let Some(acc) = overlay.get(&ek) {
+                    Some(acc.clone())
+                } else {
+                    self.store.get(&ek).map_err(|e| e.to_string())?
+                };
+                let mut acc = match existing {
+                    Some(acc) => acc,
+                    None if add => reduce.spec.logic.seed()?,
+                    None => continue,
+                };
+                if add {
+                    reduce.spec.logic.fold(&mut acc, &key, doc)?;
+                } else {
+                    reduce.spec.logic.unfold(&mut acc, &key, doc)?;
+                }
+                overlay.insert(ek, acc);
+            }
+        }
+        for (key, acc) in overlay {
+            batch.put(key, acc);
+        }
+        Ok(())
+    }
+
     fn commit_entries(
         &self,
         primary: Vec<u8>,
@@ -263,6 +334,7 @@ impl<S: VirtualStorage> V2Collection<S> {
         for (key, value) in self.entries_for(new_doc, pkey)? {
             batch.put(key, value);
         }
+        self.step_reduces(&mut batch, pkey, old_doc, Some(new_doc))?;
         batch.put(primary, primary_value);
         self.store.commit_batch(&batch).map_err(|e| e.to_string())
     }
@@ -310,7 +382,7 @@ impl<S: VirtualStorage> V2Collection<S> {
     pub fn replace(&self, pkey: &[u8], doc: &Dict) -> Result<(), String> {
         let entry = pkey_entry(&self.schema, pkey)?;
         let value = self.encode_cached(doc)?;
-        if self.indexes.is_empty() {
+        if self.indexes.is_empty() && self.reduces.is_empty() {
             return self.store.put(entry, value).map_err(|e| e.to_string());
         }
         let old = self.fetch(pkey)?;
@@ -381,7 +453,7 @@ impl<S: VirtualStorage> V2Collection<S> {
     /// Replace one declared field, re-encoding only that cell and splicing it into the row.
     pub fn patch_field(&self, pkey: &[u8], name: &str, value: &Variant) -> Result<(), String> {
         let entry = pkey_entry(&self.schema, pkey)?;
-        if !self.indexes.is_empty() {
+        if !self.indexes.is_empty() || !self.reduces.is_empty() {
             let mut doc = self
                 .fetch(pkey)?
                 .ok_or_else(|| "okm v2: patch_field on a missing row".to_string())?;
@@ -403,7 +475,7 @@ impl<S: VirtualStorage> V2Collection<S> {
         if self.store.get(&entry).map_err(|e| e.to_string())?.is_none() {
             return Ok(false);
         }
-        if self.indexes.is_empty() {
+        if self.indexes.is_empty() && self.reduces.is_empty() {
             self.store.del(&entry).map_err(|e| e.to_string())?;
             return Ok(true);
         }
@@ -414,6 +486,7 @@ impl<S: VirtualStorage> V2Collection<S> {
                 batch.del(&key);
             }
         }
+        self.step_reduces(&mut batch, pkey, old.as_ref(), None)?;
         batch.del(&entry);
         self.store.commit_batch(&batch).map_err(|e| e.to_string())?;
         Ok(true)

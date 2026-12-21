@@ -10,6 +10,7 @@
 use std::time::Instant;
 
 use okm_core::model::access_method::AccessMethod;
+use okm_core::model::byte_reduce::{PresetKind, PresetLogic, ReduceSpec};
 use okm_core::model::dynamic_collection::DynamicCollection;
 use okm_core::model::field::FieldType;
 use okm_core::model::path::Path;
@@ -480,4 +481,83 @@ fn v2_collection_maintains_plain_and_path_faces() {
     assert!(scan(&plain_prefix).is_empty());
     assert!(scan(&path_prefix).is_empty());
     assert!(col.fetch(&key).expect("fetch").is_none());
+}
+
+fn count_reduce(slot: u16) -> ReduceSpec {
+    ReduceSpec {
+        slot,
+        group_fields: vec!["level".into()],
+        logic: Box::new(PresetLogic {
+            kind: PresetKind::Count,
+        }),
+    }
+}
+
+fn reduce_counts(col: &v2::V2Collection<TestStore>, slot: u16) -> Vec<(Vec<u8>, u64)> {
+    let groups = okm_core::model::byte_reduce::scan_reduces(
+        col.store(),
+        col.schema().ns_prefix.as_slice(),
+        slot,
+    )
+    .expect("scan reduces");
+    let mut out: Vec<(Vec<u8>, u64)> = groups
+        .into_iter()
+        .map(|(group, acc)| {
+            let bytes: [u8; 8] = acc.as_slice().try_into().expect("u64 count");
+            (group, u64::from_be_bytes(bytes))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn v2_collection_maintains_byte_reduce_groups() {
+    let col = v2::V2Collection::with_reduces(
+        TestStore::default(),
+        schema(),
+        Vec::new(),
+        vec![count_reduce(0x5001)],
+    )
+    .expect("with reduces");
+    col.ensure_layout().expect("layout");
+
+    // Two rows in level=1, one in level=3.
+    col.put(&pkey(1), &doc(1)).expect("put 1");
+    col.put(&pkey(2), &doc(1)).expect("put 2");
+    col.put(&pkey(3), &doc(3)).expect("put 3");
+    let groups = reduce_counts(&col, 0x5001);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].1, 2);
+    assert_eq!(groups[1].1, 1);
+
+    // Moving key 2 from level 1 to level 2 unfolds the old group and folds the new one.
+    col.replace(&pkey(2), &doc(2)).expect("replace 2");
+    let groups = reduce_counts(&col, 0x5001);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].1, 1);
+    assert_eq!(groups[1].1, 1);
+    assert_eq!(groups[2].1, 1);
+
+    // patch_field routes through replace and updates the ledger.
+    col.patch_field(&pkey(1), "level", &Value::U32(2))
+        .expect("patch");
+    let groups = reduce_counts(&col, 0x5001);
+    assert_eq!(groups[0].1, 0);
+    assert_eq!(groups[1].1, 2);
+    assert_eq!(groups[2].1, 1);
+
+    // purge unfolds; an empty group stays as an entry.
+    assert!(col.purge(&pkey(3)).expect("purge"));
+    let groups = reduce_counts(&col, 0x5001);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[2].1, 0);
+
+    let bad = v2::V2Collection::with_reduces(
+        TestStore::default(),
+        schema(),
+        Vec::new(),
+        vec![count_reduce(0x5001), count_reduce(0x5001)],
+    );
+    assert!(bad.is_err());
 }
