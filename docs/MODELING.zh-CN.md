@@ -406,8 +406,6 @@ pub struct Account { pub username: String, pub nickname: String, pub password_ha
 
 一行是主键下的一份 acc 合并文档。声明字段是文档内由 schema 驱动的 typed cell；开放字段以字段名词汇表（`0x01`/`0x02`）作为 acc map-key scope，住在同一份文档里。旧的双槽布局（slot `0x01` 动态段、分离的 hot/cold payload）已退役；没有独立动态段条目，也没有 `parts::Value` 半门。
 
-字节层面的映射（schema 树及其定义形态、tag-free 单元格、`Dynamic` 下的通用值层、词表键 map，以及退役 nTLV 的对比）见 internals 的[acc 值编解码](internals/acc-value-codec.zh-CN.md)。
-
 `Collection` 的读只有一条路径：`fetch(&key) -> Result<Option<Dict>>` 返回合并文档 map（含 schema 类型、已解析引用与词表标签）；`get_row` 是同一解码路径上的 typed 投影。扫描投影仍是 `Fields`、`Key`、`Row`、`Include`。
 
 写是一个动词，由载荷选分支：

@@ -412,5 +412,4 @@ Decision records live in [docs/adr/](docs/adr/); implementation status is [docs/
 - [Architecture](docs/ARCHITECTURE.md) — the two-layer declaration machine (derive expansion + constant tables)
 - [Key Layout](docs/internals/key-layout.md) — key-space layout and fixed face allocation
 - [Plan and Generation](docs/internals/plan-and-generation.md) — what a declaration compiles to: the routing plan, the entry layout, the capture filter, and the generation bit of the address
-- [acc Value Codec](docs/internals/acc-value-codec.md) — the two byte spaces, schema tree and definition forms, tag-free cells, Dynamic and the comparison with the retired nTLV
 - [Query Recipes](docs/query-recipes.md) — how merge / intersect / difference / union compose into SQL shapes
