@@ -552,14 +552,14 @@ The generation lives one level out, in the **segment** header (`layout_version`)
 - **A segment is read under the declaration its own header carries** — `SegmentMeta::schema`, the same `CollectionSchema` bytes the store's meta row holds, written once per file instead of once per directory beside it (ADR-0074 §2). A generation whose header names bytes this build cannot decode is a stop that names the number; a neighbouring declaration is never borrowed, because borrowing is how a payload gets read as the wrong row. There is no second reader and no "read it as best you can".
 - **The directory is permanent, so it accumulates generations.** The changelog path never changes (ADR-0056 §5/§6): an upgrade appends its own segments beside the older ones, each carrying the declaration in its own header, so nothing refuses a directory because its newest segment was written by another build. A **window** is one generation, since it is decoded with a single declaration.
 - **The identity is per table.** One build, one store, one process; each table's log states its own shape, so a generation moves table by table.
-- **What survives without a new generation is the COLD half only.** An absent cold TLV frame is a field that was never written, and it takes its declared default:
+- **What survives without a new generation is an appended trailing field.** An absent trailing field was never written, and it takes its declared default:
 
   ```rust
   #[ok_default(100)]  pub reputation: u32,   // any expression; absent → T::default()
   pub bio_len: u16,                          // no attribute → T::default() (0)
   ```
 
-  A **hot** append moves the boundary and shifts every cold frame after it, so it is a shape change — a new generation, not an append a decoder may absorb. `#[ok_default]` is about a field being absent, not about a reader tolerating a shape it does not have.
+  A reordering or form change is a shape change — a new generation, not an append a decoder may absorb. `#[ok_default]` is about a field being absent, not about a reader tolerating a shape it does not have.
 - **A change of FORM is a shape change, and the bytes cannot tell you.** A categorical field is the case that bites: an `Enum` tag and a `Vocab` id are both a small integer, so old bytes read under a new declaration decode without error into a DIFFERENT category. Neither a default nor the boundary helps; the guard is the segment's number.
 - **No upgrade-on-read.** A payload that happens to decode is a lucky landing, not a migration: a row crosses only when something decodes it under the declaration that wrote it and writes it under the declaration that reads it. In one store that is `okm-log migrate` (ADR-0075); across stores it is export → import, which is also the only path that re-interns their labels into the destination's vocabulary (ADR-0032 §7).
 - **An in-place binary swap is free exactly when the layout did not change**: the numbers match, there is nothing to move, and the downtime is a restart. When it DID change, the generation is one bit of the table's address (ADR-0075), so the two generations coexist in one store with no second copy of anything: the old range serves every read while `okm-log migrate` copies it under the new declaration, the flip is one record, and `okm-log vacuum` retires the old range. The peak is that one table's rows twice — never the store's.
@@ -857,7 +857,7 @@ Nodes are ordinary document collections. When the type set is closed at compile 
 use okm_core::{Graph, GraphEncode, NodeRef, NodeKinds};
 
 /// The graph's edge collection — the declaration **IS** this graph (ADR-0017 §4):
-/// one ns, the edge's own payload (an ordinary document payload: hot/cold
+/// one ns, the edge's own payload (an ordinary merged document
 /// placement, codecs generated in both directions), the attribute faces it
 /// **declares explicitly**, and the node set it admits. Endpoints are not
 /// declared one by one: a reference is `[ns 2B][pkey]`, its width read from the
@@ -1163,7 +1163,7 @@ The text side stops at tokens too. `okm-ngram` supplies what is library work rat
 
 The plurality taxonomy (ADR-0015 §4) has a fourth member beside the two relation carriers and the heterogeneous `Variant::Array`: the **typed homogeneous list**. `Vector<f32>` declares a list of floats, `Vector<String>` a list of strings — the element type is schema, the length is data.
 
-Storage is a **variable-length cold TLV frame** (the same placement as `String`): payload = `[count u32 BE]` plus the elements. Homogeneity is the value — a fixed-width scalar element is **bare V** (zero per-element overhead; a 384-dimension f32 embedding is 1.5 KB, against roughly 10 bytes per element for a heterogeneous array), and a dynamic-width element (`String`) is **LV** per element.
+Storage is a **variable-length Bytes cell** in the merged document: payload = `[count u32 BE]` plus the elements. Homogeneity is the value — a fixed-width scalar element is **bare V** (zero per-element overhead; a 384-dimension f32 embedding is 1.5 KB, against roughly 10 bytes per element for a heterogeneous array), and a dynamic-width element (`String`) is **LV** per element.
 
 ```rust
 #[derive(DocumentEncode)]
@@ -1188,7 +1188,7 @@ k10r's fact row has to answer a question a count cannot: are these 50 reads pack
 
 ```rust
 pub struct Facts {
-    // … hot segment: three counters + two access clocks …
+    // … declared fields: three counters + two access clocks …
     #[ok_default(::okm_core::Vector::new(vec![0u32; RECENT_SLOTS]))]
     #[ok_len(8)]
     pub recent: Vector<u32>,   // cold frame: the last 8 accesses, oldest first
@@ -1410,9 +1410,9 @@ What that buys is the other half of the same ledger: read paths are predictable 
 
 The remaining raw door, `scan_documents_raw`, is the maintenance surface for the snapshot exporter and the arrow bridge, not an application query path.
 
-Enumeration has two modes, because a document is **two slots** (ADR-0035): `scan_keys` enumerates **rows** (one prefix scan — a document with only a segment is not there), while `scan_document_keys` enumerates **documents** (the declared fields and the open half merged in memory, which is also why a `put` carrying no declared name shows up). Materialization belongs to neither mode — a key becomes a document with a point read plus the caller's composition; and the merge cannot be an adapter, because an adapter cannot emit something that was never scanned.
+Each key has one merged document. `scan_keys` enumerates primary rows by key prefix; `scan_document_keys` exposes document keys over the same merged-document model. Materialization is a point read (`fetch` / `get_row`).
 
-Both doors take a prefix probe, and a full-table scan is the **empty probe** — there is no separate full-table door any more (ADR-0049). A composite primary key's leading segments are themselves a read path, not just an address: `scan_keys(&DeviceKey::prefix().org(7).user(11).finish())` answers "all devices of this user" with one prefix scan, declaring no access method. The probe is typed and ordered — the derive emits one builder method per depth, and fields can only be given in declaration order; inserting a field between two others fails to compile at the call site instead of quietly constraining other bytes. `finish()` at any depth is a legal probe, and `PrefixProbe::empty()` constrains nothing. `scan_keys` is lazy — `.take(n)` is a LIMIT and you pay only for reads that execute; `.skip(m).take(n)` is paging; `.rev()` walks the same window backwards — while `scan_document_keys` stays eager, because merging two slots needs both sides in hand. The index-side dual is `scan_prefix_iter::<I>(encoded)`, the streaming form of `scan`, with identical entries and fetch-back.
+Both doors take a prefix probe, and a full-table scan is the **empty probe** — there is no separate full-table door any more (ADR-0049). A composite primary key's leading segments are themselves a read path, not just an address: `scan_keys(&DeviceKey::prefix().org(7).user(11).finish())` answers "all devices of this user" with one prefix scan, declaring no access method. The probe is typed and ordered — the derive emits one builder method per depth, and fields can only be given in declaration order; inserting a field between two others fails to compile at the call site instead of quietly constraining other bytes. `finish()` at any depth is a legal probe, and `PrefixProbe::empty()` constrains nothing. `scan_keys` is lazy — `.take(n)` is a LIMIT and you pay only for reads that execute; `.skip(m).take(n)` is paging; `.rev()` walks the same window backwards — while `scan_document_keys` follows the same merged-document model. The index-side dual is `scan_prefix_iter::<I>(encoded)`, the streaming form of `scan`, with identical entries and fetch-back.
 
 This door answers one shape only: read by key **prefix**. A dimension that is not a leading segment of the primary key does not become queryable through it — that is a key-layout question (move the dimension forward) or an access-method question; if a segment must stay in the key and also be read in another shape, that is the mirror workaround, and its retirement condition is an `#[ok_index]` that can name a key segment.
 

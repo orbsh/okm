@@ -154,7 +154,7 @@ pub struct User {
 - `key(...)`——把 entry 尾部携带的主键截断到命名子集（默认取满）。截断改变的是行级唯一性，不是分组：`fields` 前缀驱动排序，key 尾段区分行；`key(user_id)` 仅在命名子集对每行唯一时才安全，否则行会互相覆盖 entry。
 - `func(path)`——函数索引：数据段由 `path(&row)` 的返回值编码，代替 fields 字段。函数是普通 Rust fn（业务代码里实现），查询端探针调用**同一条声明的同一路径**归一化——编码与扫描共享一条定义，归一化逻辑（lowercase、编码变换）不可能在两侧漂移。一条声明驱动两侧，声明即注册。返回值必须可迭代出段值——单值写 `[v]`，多值写 `Vec`/切片/迭代器（ADR-0055）。
 - `where(path)`——部分索引：`path(&row) -> bool` 为 false 的行在本索引里不存在（partial index）。谓词读整行，读哪些列不受限制（不必是索引字段）；常规字段索引与函数索引都可叠加。
-- 原始字节字段：`Bytes`（`okm_core::Bytes`）——变长冷段 TLV 帧，与 `String` 同一编码、去掉 UTF-8 约束（hash、密文、序列化 blob）。退役拼写 `Vec<u8>` 在编译期被拒绝并指向本条：列表形状的名字错描述了字节串语义。
+- 原始字节字段：`Bytes`（`okm_core::Bytes`）——变长 Bytes cell，与 `String` 同一编码、去掉 UTF-8 约束（hash、密文、序列化 blob）。退役拼写 `Vec<u8>` 在编译期被拒绝并指向本条：列表形状的名字错描述了字节串语义。
 - 秘密字段：`Secret`（`okm_core::Secret`）——与 `Bytes` **同一线格式**、同一个 `FieldType::Bytes`，所以磁盘上一个字节都不动（ADR-0069）。这个拼写只为一组拒绝而存在：`Debug` 打 `Secret(<redacted>, N bytes)`；derive 拒绝 `#[ok_index(fields(...))]` 指向它，因为索引条目的**键**装着字段的编码值，而排好序的秘密就是秘密；键字段需要键编码器，`Secret` 不实现。字节是**应用**的密文——引擎不持密钥，行的 AAD 应绑 `ns ‖ pkey ‖ 字段名`，这样把密文搬到另一行会解不开。导出默认带值（密文是有用的默认），字段上的 `#[ok_redact]` 改为写 NULL，列与其类型都留在原位。口令在这里以 Argon2id 摘要存储，绝不是可逆密文。「凭出示来验证」的凭据反过来：应用对出示的 token 算一次 SHA-256（不加 salt、不做拉伸——输入是随机串，不是可猜的字符串），把 32 字节摘要存成 `[u8; 32]`（`FixedBytes`：定宽，放在 `fields(…)` 的哪个位置都能索引），并对摘要建索引。token 本身不存、不索引、不打印；摘要是验证键，那一列正常导出。
 
 **基础用法一：单值函数索引（写侧预计算）。** 排序段 = 函数返回值的编码——一个元素一条 entry，entry 仍随行生灭。返回形态是 `IntoIterator`（ADR-0055），所以单值写成单元素数组，不是裸值：
@@ -463,7 +463,7 @@ let by_first_href = AccessMethod::path(0x4003, Path::parse("refs[0].href")?, Fie
 
 ### 嵌入文档（`Ref<D, K>` 与 `Refs<D, K>`）
 
-以 **key 引用**嵌入子文档：父文档的字段在 wire 上只携带子文档的 key（定宽、热段）；子文档是独立完整的 document，有自己的 ns/key 和自己的索引。内存形态是 `key` + `Option<value>`：
+以 **key 引用**嵌入子文档：父文档的字段在 wire 上只携带子文档的 key（合并文档内的定宽 cell）；子文档是独立完整的 document，有自己的 ns/key 和自己的索引。内存形态是 `key` + `Option<value>`：
 
 ```rust
 #[derive(KeyEncode)]
@@ -491,7 +491,7 @@ pub struct User {
 - **读取**：`get` 自动解引用——按存储的 key 取子文档并回填。子文档缺失（引用语义下被独立删除）读回 `value: None`——可见的缺失，不是 panic。查询直接返回嵌套结构体。
 - **覆盖**：换 key 会释放旧引用——旧文档指向而新文档不指向的 key 被删除。不 cascade：共享的子文档存活；拥有式级联（`#[ok_embed(own)]`）是可能的后续扩展。
 - 无需 attribute：derive 从字段类型识别 `Ref<D, K>` / `List<D, K>`，与 `Reverse<T>` / `Quant<P>` 同一纪律。
-- **列表**：`Refs<D, K>` 嵌入多个子文档——wire 是冷段 TLV 帧 `[count][key × n]`；内存是 `keys` + 下标对齐的 `values: Vec<Option<D>>`（悬空引用保持可见）。子 key 必须自带列表内身份（`owner_id + seq`）——OKM 从不往 key 上追加位置序号。旧引用释放覆盖列表缩短：旧列表持有而新列表没有的 key 会被删除。`Refs` 就是上文一对多关系的声明式载体：子文档在独立 ns 范式化存储，父字段持有外键集合。
+- **列表**：`Refs<D, K>` 嵌入多个子文档——wire 是合并文档内的变长 Bytes cell `[count][key × n]`；内存是 `keys` + 下标对齐的 `values: Vec<Option<D>>`（悬空引用保持可见）。子 key 必须自带列表内身份（`owner_id + seq`）——OKM 从不往 key 上追加位置序号。旧引用释放覆盖列表缩短：旧列表持有而新列表没有的 key 会被删除。`Refs` 就是上文一对多关系的声明式载体：子文档在独立 ns 范式化存储，父字段持有外键集合。
 - **身份分界线**：元素有身份（要独立索引、共享、独立更新）→ `Ref`/`Refs`；纯值元素（`Vec<String>` 字段、动态 `Array` 帧）→ 不适用——标量没有 key，对它做 key 引用是范畴错误。
 - map 视图（`to_map`）把嵌入字段 lift 为 `Bytes(子 key)`——wire 事实；子文档的值属于子 collection，不属于这个 map。
 
@@ -506,7 +506,7 @@ pub struct User {
 - **一个分段按它自己段头里带的声明来读**——`SegmentMeta::schema`，与 store 的 meta 行装的是同一段 `CollectionSchema` 字节，按文件写一次，而不是按目录写在旁边的 sidecar（ADR-0074 §2）。段头点名的字节本构建解不了就停下并点名那个号；绝不借旁边那份，因为借就是把一段载荷读成另一行。没有第二个读器，也没有「尽量读」。
 - **目录是永久的，所以它会积累几代**。changelog 路径永不更换（ADR-0056 §5/§6）：升级把自己的段追加在老段旁边，每段都把声明写在自己的段头里，也不因为最新段是别的构建写的就拒绝一个目录。**一个窗口只属于一代**，因为它只用一份声明解码。
 - **身份是按表的**：一个构建、一个库、一个进程；每张表的日志各自说明自己的形态，于是代次可以逐表迁移。
-- **不换代就能吸收的只有 cold 半边**：cold TLV 帧缺席即该字段从未写过，取它的声明默认值：
+- **不换代就能吸收的是尾部追加字段**：尾部字段缺席即该字段从未写过，取它的声明默认值：
 
   ```rust
   #[ok_default(100)]  pub reputation: u32,   // 任意表达式；缺席 → T::default()
@@ -583,7 +583,7 @@ k10r 的 channel 日志存 `role: u8`（0 user / 1 assistant / 2 tool / 3 system
 
 - **没有东西可 intern。** 词表存在的意义是把重复出现的**字符串**换成定宽 id。`role` 本来就是那个 id，而且线上宽度两种写法都是一字节（`Vocab::WIDTH` = `N::WIDTH`）——包一层，行里一个字节都不省。
 - **两条路径都变贵。** `Vocab` 字段编码前要 intern（`okm_value::Vocabulary::id_of` 一次查找、首次见到的标签还要 `ensure` 分配，且没 intern 过的文档不可编码），解码后要 deref（`name_of`），而这个缓存是**每行每字段现造**的。每次投影读都会为一个 schema 早已知道的值付一次查找。
-- **那个字节不再自解释。** 现在 `role == 3` 在任何库里都是 system，且在 hot 段的固定偏移上，所以任何在 Rust API 之外读行的人——iceberg 读方、可视化客户端、对导出文件 `grep`——不需要旁表就能解出来。词表 id 按首次写入顺序分配：同一个逻辑 role 在两个库里可能是不同字节。
+- **那个字节不再自解释。** 现在 `role == 3` 在任何库里都是 system，且在声明字段的固定位置上，所以任何在 Rust API 之外读行的人——iceberg 读方、可视化客户端、对导出文件 `grep`——不需要旁表就能解出来。词表 id 按首次写入顺序分配：同一个逻辑 role 在两个库里可能是不同字节。
 - **分配标签就是策略。** 现在未知编码按「调用方的 bug」暴露（k10r 的投影回 `null` 而不去猜）；换成词表，`role: "assistent"` 会被铸成一个新 id，把错字吸收进表的域里。
 
 所以判据不是「是不是分类」，而是**值从哪来**。标签来自**由数据生长**的集合（导入的状态列、标签、事件名）→ 需要 `Vocab<N>`：store 得学会这个标签、还得能说出它。编码由**契约**固定（协议枚举、0–5 的 level、kind 字节）→ 那是 schema 已经拥有的数字，包一层只会换回一次查找和第二个真相源。一句话判别：有没有任何写入方可能合法地送来一个 schema 不认识的标签？不会，就没有东西可 intern。
@@ -797,7 +797,7 @@ struct Membership {
 use okm_core::{Graph, GraphEncode, NodeRef, NodeKinds};
 
 /// 图的边 collection——声明**就是**这张图（ADR-0017 §4）：一个 ns、边自己的
-/// 载荷（就是一份普通文档载荷：热/冷段摆放、两个方向都生成的编解码）、它**显式
+/// 载荷（就是一份普通合并文档、两个方向都生成的编解码）、它**显式
 /// 声明**的属性面，以及它允许的节点集合。端点不逐个声明——引用是 `[ns 2B][pkey]`，
 /// 宽度从成员表自己的声明里读——但"可以有哪些集合当节点"要声明。
 #[derive(GraphEncode, Clone, Default)]
@@ -1104,14 +1104,14 @@ struct Facts { /* scope、since、confidence、weight、三个计数、两个时
 
 复数建模分类学（ADR-0015 §4）在两个关系载体与异质 `Variant::Array` 之外有第四个成员：**类型化同质列表**。`Vector<f32>` 声明浮点列表，`Vector<String>` 声明字符串列表——元素类型是 schema，长度是数据。
 
-存储是**冷段变长 TLV 帧**（与 String 同落位）：载荷 = `[count u32 BE]` + 元素。同质性是它的价值——定宽标量元素是**裸 V**（每元素零开销；384 维 f32 嵌入向量 1.5 KB，而异质 Array 每元素约 10 字节），动态宽度元素（`String`）逐元素 **LV**。
+存储是**合并文档内的变长 Bytes cell**：载荷 = `[count u32 BE]` + 元素。同质性是它的价值——定宽标量元素是**裸 V**（每元素零开销；384 维 f32 嵌入向量 1.5 KB，而异质 Array 每元素约 10 字节），动态宽度元素（`String`）逐元素 **LV**。
 
 ```rust
 #[derive(DocumentEncode)]
 #[ok_ref(DocKey)]
 pub struct Doc {
     pub id: u64,
-    pub embed: Vector<f32>,        // 冷段帧，任意长度
+    pub embed: Vector<f32>,        // 变长 Bytes cell，任意长度
     pub tags: Vector<String>,      // 逐元素 LV
     pub score: u32,
 }
@@ -1129,10 +1129,10 @@ k10r 的事实行要回答一个计数回答不了的问题：这 50 次读是�
 
 ```rust
 pub struct Facts {
-    // …热段：三个计数 + 两个访问时钟…
+    // …声明字段：三个计数 + 两个访问时钟…
     #[ok_default(::okm_core::Vector::new(vec![0u32; RECENT_SLOTS]))]
     #[ok_len(8)]
-    pub recent: Vector<u32>,   // 冷段帧：最近 8 次访问，最旧在前
+    pub recent: Vector<u32>,   // 变长 Bytes cell：最近 8 次访问，最旧在前
 }
 ```
 
@@ -1145,7 +1145,7 @@ pub struct Facts {
 - **不设游标。** 每次触碰 `weight` 都会变，整行本来就要重编码，8 个槽无论怎么摆都要写一遍——右移的成本是零；游标换来的只有读时必须旋转视图、`0` 哨兵位置不再固定。
 - **不做成 wrapper。** 环没有新的 wire 形态（就是 `[count][u32 × 8]`），K、起点、秒级全是应用参数——抬进 codec 等于让每个消费者继承一个它没要求的时钟语义，与 bloom filter 那条纪律同构。
 
-加这个字段本身不需要清库：旧行缺这个冷段帧就按 `#[ok_default]` 补 8 个 0，`#[ok_len(8)]` 只约束新写的行。清不清库由这张表有没有写下来的兼容主张决定（ADR-0042），不由 codec 的宽容度决定。唯一要记住的坑在应用侧：`Default` 必须手写，派生的 `Default` 会给一个空 `Vector`，第一次编码就在写边界 panic。
+加这个字段本身不需要清库：旧行缺这个尾部字段就按 `#[ok_default]` 补 8 个 0，`#[ok_len(8)]` 只约束新写的行。清不清库由这张表有没有写下来的兼容主张决定（ADR-0042），不由 codec 的宽容度决定。唯一要记住的坑在应用侧：`Default` 必须手写，派生的 `Default` 会给一个空 `Vector`，第一次编码就在写边界 panic。
 
 它也不是「让库替我数」的候选：reduce 是跨行 GROUP-BY（累加器的单位是「组里有几行」），subscribe 只把写当事件发出去、从不改字段。「每次访问 +1」只有调用方读-改-写，单写者纪律保证它不被交错。
 
@@ -1353,9 +1353,9 @@ SQL 的抽象是：谓词只命名结果，路径由优化器去找。很多引�
 
 剩下的裸门 `scan_documents_raw` 是 snapshot 导出器与 Arrow bridge 的维护面，不是应用查询路径。
 
-枚举有两种模式，因为文档是**两个槽**（ADR-0035）：`scan_keys` 枚举**行**（一次前缀扫——只有段的文档不在这里），`scan_document_keys` 枚举**文档**（行槽与段槽在内存里归并，一次不带声明名的 `put` 也因此在列）。物化不归任何一种模式管——key 变成文档是调用方点读一次再加自己的拼装；而归并不能做成适配器，适配器无法吐出一个从未被扫到的东西。
+每个 key 只有一份合并文档。`scan_keys` 按 key 前缀枚举主行；`scan_document_keys` 在同一合并文档模型下暴露文档键。物化是点读（`fetch` / `get_row`）。
 
-两个门都收前缀探针，全表扫描就是**空探针**——不再有单独的全表门（ADR-0049）。合成主键的前导段本身就是读路径，不只是地址：`scan_keys(&DeviceKey::prefix().org(7).user(11).finish())` 用一次前缀扫描回答"这个用户的全部设备"，不需要声明任何访问方法。探针有类型、有顺序——derive 按深度各发射一个 builder 方法，字段只能按声明序给出；在两者之间插入字段会让调用点编译失败，而不是悄悄改成约束另一段字节。任意深度调 `finish()` 都是合法探针，`PrefixProbe::empty()` 不约束任何字段。`scan_keys` 是惰性的——`.take(n)` 是 LIMIT，只为真正执行的读取付费；`.skip(m).take(n)` 是翻页；`.rev()` 对同一窗口反向走——而 `scan_document_keys` 曝光同一合并文档模型下的文档键。索引侧的对偶是 `scan_prefix_iter::<I>(encoded)`，即 `scan` 的流式形态，条目与回表完全相同。
+两个门都收前缀探针，全表扫描就是**空探针**——不再有单独的全表门（ADR-0049）。合成主键的前导段本身就是读路径，不只是地址：`scan_keys(&DeviceKey::prefix().org(7).user(11).finish())` 用一次前缀扫描回答"这个用户的全部设备"，不需要声明任何访问方法。探针有类型、有顺序——derive 按深度各发射一个 builder 方法，字段只能按声明序给出；在两者之间插入字段会让调用点编译失败，而不是悄悄改成约束另一段字节。任意深度调 `finish()` 都是合法探针，`PrefixProbe::empty()` 不约束任何字段。`scan_keys` 是惰性的——`.take(n)` 是 LIMIT，只为真正执行的读取付费；`.skip(m).take(n)` 是翻页；`.rev()` 对同一窗口反向走——而 `scan_document_keys` 遵循同一合并文档模型。索引侧的对偶是 `scan_prefix_iter::<I>(encoded)`，即 `scan` 的流式形态，条目与回表完全相同。
 
 这道门只回答一种形状：按 key **前缀**读。不是主键前导段的维度不会因此可查——那是 key 布局问题（把维度挪到前面）或访问方法问题；如果一个段必须留在 key 里、又要按另一种形状读，那就是镜像 workaround，它的退休条件是 `#[ok_index]` 能命名 key 段。
 
