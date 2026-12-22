@@ -19,7 +19,6 @@
 
 pub mod time;
 pub mod value;
-pub mod varint;
 pub mod vocab;
 
 
