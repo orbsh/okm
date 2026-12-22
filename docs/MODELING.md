@@ -9,7 +9,7 @@ How to map a domain onto OKM keyspaces. The order is the argument: the stance fi
 Every discipline in this document comes from one position: structural decisions are settled once, at declaration time, and the runtime only executes the declaration. That position is why this document keeps coming back to "declare it, then leave it alone".
 
 - **There is no interpreter at runtime.** okm has no query planner: one read is one prefix scan, and whether a question can be answered is decided by the declaration-time order of the data segments (the leftmost-prefix constraint above), not by choosing a path at query time. A dimension you cannot name an access method for is a full scan.
-- **One declaration expands into two synchronized products.** The derive layer produces code that touches bytes directly — that is what runs — and, in a second layer, constant tables (`PAYLOAD_FIELDS`, `FIELDS`, `HOT_WIDTH`, `NS_PREFIX`, each access method's `SLOT`). Every non-hot-path consumer (schema export, dynamic readers, the arrow/Parquet bridge, snapshot tooling) reads those tables instead of re-deriving the declaration: declaration is registration, with no runtime registry (see the [architecture overview](ARCHITECTURE.md)).
+- **One declaration expands into two synchronized products.** The derive layer produces code that touches bytes directly — that is what runs — and, in a second layer, constant tables (`FIELDS`, `NS_PREFIX`, each access method's `SLOT`). Every non-hot-path consumer (schema export, dynamic readers, the arrow/Parquet bridge, snapshot tooling) reads those tables instead of re-deriving the declaration: declaration is registration, with no runtime registry (see the [architecture overview](ARCHITECTURE.md)).
 - **Position is identity.** An access method's slot is its position in the declaration, and a field's vocabulary number is the order of its first appearance. Both only increase and are never reused (above): nothing in a layout is "just a number" that can be rearranged at will.
 - **Illegal shapes are unrepresentable at compile time.** Two variable-length fields in an index segment have no boundary byte between them, so the derive rejects the declaration outright; a variable-length field that is not last breaks prefix semantics. Both are compile-time refusals, not runtime checks: an illegal model does not compile, rather than failing at some later moment.
 - **The address space is a budget.** ns is a 2-byte identity — one ns per entity class, never reused; the slot space is one byte for a fixed face and two for a counting family (a 4-bit family plus a 12-bit counter), with retired numbers never reissued (ADR-0030); vocabulary numbers only grow. Allocating them is declaration-time work — when several instances share one engine, ns allocation is a deployment decision.
@@ -436,7 +436,7 @@ The far end of the same spectrum is aura's `MqData`, whose row type is empty (`p
 
 ### Dynamic fields and the merged document (ADR-0093)
 
-A row is one merged acc document under the primary key. Declared fields are schema-driven typed cells in that document; open fields use the field-name vocabulary (`0x01`/`0x02`) as the acc map-key scope and live in the same document. The old two-slot layout (slot `0x01` dynamic segment, separate hot/cold payload halves) is retired; there is no separate dynamic-segment entry and no `parts::Value` half-door.
+A row is one acc v10 struct document under the primary key. Declared fields project onto acc's native schema kinds (integers, fixed/variable bytes, str, vocab, quant, offset, uuid, vint; `Vector` stays an opaque okm Bytes cell for now), and the open half is the struct's root variant segment using the field-name vocabulary (`0x01`/`0x02`) as the acc map-key scope. The old two-slot layout (slot `0x01` dynamic segment, separate hot/cold payload halves) is retired; there is no separate dynamic-segment entry and no `parts::Value` half-door. acc owns the wire encoding ([acc wire-format](https://github.com/orbsh/acc/blob/main/docs/internals/wire-format.md)).
 
 On `Collection`, read is one path: `fetch(&key) -> Result<Option<Dict>>` returns the merged document map (declared schema types, resolved references and vocabulary labels). `get_row` is a typed projection over the same decode path. Scan projections remain `Fields`, `Key`, `Row`, and `Include`.
 
@@ -590,7 +590,7 @@ Every declared field is one of these wire shapes. This is the map from the Rust 
 | `u8` `u16` `u32` `u64`, `i8` … `i64` | BE fixed-width | 1/2/4/8 | numbers, ids, counters |
 | `[u8; N]` | raw N bytes | N | digests, fixed blobs |
 | `String` | UTF-8, TLV frame | 0 (cold) | text, free-form labels |
-| `Bytes` | raw bytes, TLV frame | 0 (cold) | opaque payloads |
+| `Bytes` | raw bytes, variable acc Bytes cell | 0 (variable) | opaque payloads |
 | `Vocab<N>` | an N-byte id into that field's data vocabulary (`N` = `u8`…`u128`, default `u8`) | 1/2/4/8/16 | categorical values whose LABELS the data grows (an imported status column, a tag, an event name) |
 | `VarInt<T>` | prefix-monotonic variable-length integer | 0 (cold), byte order = value order | integers that must sort in an index but often stay small |
 | `Quant<P>` (bare `Quant` = P3) | fixed-point `i64` | 8 | decimals stored exactly |

@@ -774,7 +774,7 @@ fn hex_lock_one_link() {
     assert_eq!(
         (okm_core::HANDLE_NODE_SLOT, okm_core::NODE_HANDLE_SLOT),
         (0x0F, 0x10),
-        "the two registry faces are 0x10 and 0x11 (0x0E/0x0F are the child index and the edge → cluster index)"
+        "the two registry faces are 0x0F and 0x10 (0x0D/0x0E are the child index and the edge → cluster index)"
     );
     assert_eq!(
         (
@@ -786,8 +786,8 @@ fn hex_lock_one_link() {
     );
 
     // The out value is `[attrs_len u32 BE][attrs][merged v2 payload]`.
-    let payload = vec![0, 0, 0, 0, 0, 7, 228, 0, 0, 0, 0];
-    // 0x06 = [ns][0x06][src_h][pred][dst_h] → the payload. One row, no id.
+    let payload = vec![0, 0, 0, 0, 7, 228, 0, 0, 0, 0, 0];
+    // 0x05 = [ns][0x05][src_h][pred][dst_h] → the payload. One row, no id.
     assert_eq!(
         store
             .get(

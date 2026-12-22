@@ -1,15 +1,15 @@
 //! v2 value encoding experiment (branch `v2` only).
 //!
-//! One document is one acc value: declared fields are transparent fixed/variable byte cells
-//! (`Spec::Bytes`), the dynamic half is an acc `Dynamic` cell whose names use the okm field-name
-//! vocabulary as the acc map-key scope. The acc schema lives in the untouched meta face 0x1F as
+//! One document is one acc v10 struct value: declared fields use acc's native schema kinds and
+//! the dynamic half is the struct's open root variant segment, whose names use the okm
+//! field-name vocabulary as the acc map-key scope. The acc schema lives in the untouched meta face 0x1F as
 //! a separate entry (`acc_schema`), serialized as `SchemaVocab` entries; the existing `schema`
 //! entry stays the source for `CollectionSchema` and PLAN generation. Rows carry no schema bytes;
 //! keys and slot/face layout are unchanged. The two document APIs are merged into one flat `Dict`.
 //!
-//! Module split: `types` is the okm-owned type extension (okm `FieldType`/`Variant` ↔ acc
-//! `Spec::Bytes` cells and the acc schema projection); `codec` is the generic acc value/document
-//! codec over okm's field-name vocabulary; `store` is the primary-entry storage wiring.
+//! Module split: `types` maps okm `FieldType` to native acc `Spec` kinds and converts values;
+//! `codec` drives acc's document codec over okm's field-name vocabulary; `store` is the
+//! primary-entry storage wiring.
 //! acc knows only its generic schema/value vocabulary, so acc and okm evolve independently.
 
 pub mod access;
@@ -21,9 +21,6 @@ pub mod types;
 pub const ACC_SCHEMA_META: &str = "acc_schema";
 /// The schema-vocabulary scope and root id used by the row codec.
 pub const ACC_SCHEMA_SCOPE: u64 = 1;
-/// The reserved struct field that carries the dynamic half. A declared field with this name is
-/// refused rather than silently colliding.
-pub const DYNAMIC_FIELD: &str = "__okm_dynamic__";
 
 pub use access::{read_declared_field, write_declared_field, write_declared_field_in_place};
 pub use codec::{

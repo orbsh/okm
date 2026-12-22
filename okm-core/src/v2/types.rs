@@ -1,20 +1,21 @@
-//! okm-owned acc type extension and schema projection.
+//! okm-owned acc type extension and schema projection for acc v10.
 //!
-//! This is the boundary between okm field types and acc: okm maps every declared type to
-//! acc's transparent `Spec::Bytes(Some(width))` / `Spec::Bytes(None)` and owns the exact byte
-//! payload semantics; acc core knows none of okm's types. Adding or changing an okm field type
-//! stops here; changing acc's generic schema/value format stops in acc only.
+//! This is the boundary between okm field types and acc. Declared field types map onto acc's
+//! native schema kinds (fixed-width integers, wrappers, strings, bytes, lists/maps, variant);
+//! acc owns the wire encoding. okm keeps its semantic `Variant` tree and the `CollectionSchema`
+//! source of truth: types, defaults, indexes and PLAN. Only `Vector` stays an opaque okm frame
+//! (`Spec::Bytes`) because acc has no fixed-count vector cell yet.
 
 use std::collections::HashSet;
 
-use acc::{Decode, Encode, Field, Reader, SchemaVocab, Spec, VocabId, Writer};
+use acc::{Decode, Encode, Field, Reader, SchemaVocab, Spec, Value as AccValue, VocabId, Writer};
 use okm_value::Variant;
 
 use crate::model::field::FieldType;
 use crate::model::meta::TableMeta;
 use crate::model::schema::{CollectionSchema, FieldSchema};
 
-use super::{ACC_SCHEMA_META, ACC_SCHEMA_SCOPE, DYNAMIC_FIELD};
+use super::{ACC_SCHEMA_META, ACC_SCHEMA_SCOPE};
 
 /// The acc schema derived from one okm `CollectionSchema` and its scope.
 #[derive(Clone, Debug)]
@@ -23,42 +24,69 @@ pub struct AccSchema {
     pub scope: VocabId,
 }
 
-fn acc_field(name: &str, ty: Spec, optional: bool) -> Field {
+fn acc_field(name: &str, ty: Spec) -> Field {
     Field {
         name: name.to_string(),
         ty,
-        optional,
+        optional: false,
     }
 }
 
-/// Derive the acc value schema from the canonical okm schema: hot fields are fixed-width byte
-/// cells, cold fields are variable-length byte cells, and one optional dynamic cell closes the
-/// struct. okm's `CollectionSchema` stays the semantic source (types, defaults, PLAN).
+fn spec_for_field(f: &FieldSchema) -> Result<Spec, String> {
+    Ok(match f.ty {
+        FieldType::U8 => Spec::U8,
+        FieldType::U16 => Spec::U16,
+        FieldType::U32 => Spec::U32,
+        FieldType::U64 => Spec::U64,
+        FieldType::FixedBytes => {
+            if f.width == 0 {
+                return Err(format!("okm v2: FixedBytes field {:?} has width 0", f.name));
+            }
+            Spec::FixedBytes(f.width)
+        }
+        FieldType::Str => Spec::Str,
+        FieldType::Bytes => Spec::Bytes,
+        FieldType::VarInt => Spec::Vint(8),
+        FieldType::Quant(p) => Spec::Quant(
+            u8::try_from(p)
+                .map_err(|_| format!("okm v2: Quant precision {p} for {:?} exceeds u8", f.name))?,
+        ),
+        FieldType::Vocab(_) => Spec::Vocab(
+            u8::try_from(f.width).map_err(|_| {
+                format!(
+                    "okm v2: Vocab width {} for {:?} exceeds u8",
+                    f.width, f.name
+                )
+            })?,
+        ),
+        FieldType::Offset(base) => Spec::Offset(base),
+        FieldType::Uuid4 => Spec::Uuid4,
+        FieldType::Uuid7 => Spec::Uuid7,
+        FieldType::Vector(_) => Spec::Bytes,
+    })
+}
+
+/// Derive the acc value schema from the canonical okm schema. A table with declared fields is
+/// an open struct: declared fields use native acc kinds and the dynamic half is the root variant
+/// segment. A table with no declared payload field is a bare variant root.
 pub fn schema_for(schema: &CollectionSchema) -> Result<AccSchema, String> {
-    // A table with no declared payload field is a dynamic-only table: its root value is a
-    // dynamic acc map whose keys are the okm field-name vocabulary directly (no wrapper
-    // struct, no presence bitmap).
-    if schema.hot_fields.is_empty() && schema.cold_fields.is_empty() {
+    let declared: Vec<&FieldSchema> = schema
+        .hot_fields
+        .iter()
+        .chain(schema.cold_fields.iter())
+        .collect();
+    if declared.is_empty() {
         return Ok(AccSchema {
-            root: Spec::Dynamic,
+            root: Spec::Variant,
             scope: VocabId(ACC_SCHEMA_SCOPE),
         });
     }
-    let mut fields = Vec::with_capacity(schema.hot_fields.len() + schema.cold_fields.len() + 1);
-    for f in &schema.hot_fields {
-        fields.push(acc_field(&f.name, Spec::Bytes(Some(f.width)), false));
+    let mut fields = Vec::with_capacity(declared.len());
+    for f in declared {
+        fields.push(acc_field(&f.name, spec_for_field(f)?));
     }
-    for f in &schema.cold_fields {
-        fields.push(acc_field(&f.name, Spec::Bytes(None), false));
-    }
-    if fields.iter().any(|f| f.name == DYNAMIC_FIELD) {
-        return Err(format!(
-            "okm v2: declared field {DYNAMIC_FIELD:?} collides with the reserved dynamic field"
-        ));
-    }
-    fields.push(acc_field(DYNAMIC_FIELD, Spec::Dynamic, true));
     Ok(AccSchema {
-        root: Spec::Struct(fields),
+        root: Spec::Struct { fields, open: true },
         scope: VocabId(ACC_SCHEMA_SCOPE),
     })
 }
@@ -114,93 +142,120 @@ pub(super) fn declared_names(schema: &CollectionSchema) -> HashSet<&str> {
         .collect()
 }
 
-pub(super) fn encode_declared_value(f: &FieldSchema, v: &Variant) -> Result<Vec<u8>, String> {
-    let ty = f.ty;
-    let bad = |what: &str| format!("okm v2: field {:?} expected {what}, got {v:?}", f.name);
-    match ty {
-        FieldType::U8 => match v {
-            Variant::U8(x) => Ok(vec![*x]),
-            Variant::U16(x) => u8::try_from(*x).map(|x| vec![x]).map_err(|_| bad("U8")),
-            Variant::U32(x) => u8::try_from(*x).map(|x| vec![x]).map_err(|_| bad("U8")),
-            Variant::U64(x) => u8::try_from(*x).map(|x| vec![x]).map_err(|_| bad("U8")),
-            Variant::I64(x) => i8::try_from(*x)
-                .map(|x| vec![x as u8])
-                .map_err(|_| bad("U8")),
-            _ => Err(bad("U8")),
-        },
-        FieldType::U16 => match v {
-            Variant::U16(x) => Ok(x.to_be_bytes().to_vec()),
-            Variant::U8(x) => Ok((*x as u16).to_be_bytes().to_vec()),
-            Variant::U32(x) => u16::try_from(*x).map(|x| x.to_be_bytes().to_vec()).map_err(|_| bad("U16")),
-            Variant::U64(x) => u16::try_from(*x).map(|x| x.to_be_bytes().to_vec()).map_err(|_| bad("U16")),
-            Variant::I64(x) => i16::try_from(*x).map(|x| (x as u16).to_be_bytes().to_vec()).map_err(|_| bad("U16")),
-            _ => Err(bad("U16")),
-        },
-        FieldType::U32 => match v {
-            Variant::U32(x) => Ok(x.to_be_bytes().to_vec()),
-            Variant::U8(x) => Ok((*x as u32).to_be_bytes().to_vec()),
-            Variant::U16(x) => Ok((*x as u32).to_be_bytes().to_vec()),
-            Variant::U64(x) => u32::try_from(*x).map(|x| x.to_be_bytes().to_vec()).map_err(|_| bad("U32")),
-            Variant::I64(x) => i32::try_from(*x).map(|x| (x as u32).to_be_bytes().to_vec()).map_err(|_| bad("U32")),
-            _ => Err(bad("U32")),
-        },
-        FieldType::U64 => match v {
-            Variant::U64(x) => Ok(x.to_be_bytes().to_vec()),
-            Variant::U8(x) => Ok((*x as u64).to_be_bytes().to_vec()),
-            Variant::U16(x) => Ok((*x as u64).to_be_bytes().to_vec()),
-            Variant::U32(x) => Ok((*x as u64).to_be_bytes().to_vec()),
-            Variant::I64(x) => Ok((*x as u64).to_be_bytes().to_vec()),
-            _ => Err(bad("U64")),
-        },
+fn bad(f: &FieldSchema, expected: &str, got: &Variant) -> String {
+    format!("okm v2: field {:?} expected {expected}, got {got:?}", f.name)
+}
+
+fn as_u8(v: &Variant) -> Option<u64> {
+    match v {
+        Variant::U8(x) => Some(u64::from(*x)),
+        Variant::U16(x) => u8::try_from(*x).ok().map(u64::from),
+        Variant::U32(x) => u8::try_from(*x).ok().map(u64::from),
+        Variant::U64(x) => u8::try_from(*x).ok().map(u64::from),
+        Variant::I64(x) => u8::try_from(*x).ok().map(u64::from),
+        _ => None,
+    }
+}
+
+fn as_u16(v: &Variant) -> Option<u64> {
+    match v {
+        Variant::U8(x) => Some(u64::from(*x)),
+        Variant::U16(x) => Some(u64::from(*x)),
+        Variant::U32(x) => u16::try_from(*x).ok().map(u64::from),
+        Variant::U64(x) => u16::try_from(*x).ok().map(u64::from),
+        Variant::I64(x) => u16::try_from(*x).ok().map(u64::from),
+        _ => None,
+    }
+}
+
+fn as_u32(v: &Variant) -> Option<u64> {
+    match v {
+        Variant::U8(x) => Some(u64::from(*x)),
+        Variant::U16(x) => Some(u64::from(*x)),
+        Variant::U32(x) => Some(u64::from(*x)),
+        Variant::U64(x) => u32::try_from(*x).ok().map(u64::from),
+        Variant::I64(x) => u32::try_from(*x).ok().map(u64::from),
+        _ => None,
+    }
+}
+
+fn as_u64(v: &Variant) -> Option<u64> {
+    match v {
+        Variant::U8(x) => Some(u64::from(*x)),
+        Variant::U16(x) => Some(u64::from(*x)),
+        Variant::U32(x) => Some(u64::from(*x)),
+        Variant::U64(x) => Some(*x),
+        // A signed declaration (i64 / Reverse<i64>) lowers through the same 8-byte slot as its
+        // two's-complement bit pattern; the logical I64 is restored by the derive bridge.
+        Variant::I64(x) => Some(*x as u64),
+        _ => None,
+    }
+}
+
+fn vocab_id(v: &Variant, width: usize) -> Option<AccValue> {
+    if width == 0 {
+        return None;
+    }
+    let bytes = match v {
+        Variant::U8(x) => vec![*x],
+        Variant::U16(x) => x.to_be_bytes().to_vec(),
+        Variant::U32(x) => x.to_be_bytes().to_vec(),
+        Variant::U64(x) => x.to_be_bytes().to_vec(),
+        Variant::Bytes(b) if b.len() == width => return Some(AccValue::Bytes(b.clone())),
+        _ => return None,
+    };
+    if width > 8 || bytes.len() < width {
+        return None;
+    }
+    let mut id = 0u64;
+    for b in &bytes[bytes.len() - width..] {
+        id = (id << 8) | u64::from(*b);
+    }
+    Some(AccValue::Uint(id))
+}
+
+/// Convert an okm logical field value into the native acc value its projected spec expects.
+pub(super) fn declared_to_acc(f: &FieldSchema, v: &Variant) -> Result<AccValue, String> {
+    match f.ty {
+        FieldType::U8 => as_u8(v).map(AccValue::Uint).ok_or_else(|| bad(f, "U8", v)),
+        FieldType::U16 => as_u16(v)
+            .map(AccValue::Uint)
+            .ok_or_else(|| bad(f, "U16", v)),
+        FieldType::U32 => as_u32(v)
+            .map(AccValue::Uint)
+            .ok_or_else(|| bad(f, "U32", v)),
+        FieldType::U64 => as_u64(v)
+            .map(AccValue::Uint)
+            .ok_or_else(|| bad(f, "U64", v)),
         FieldType::FixedBytes => match v {
-            Variant::Bytes(b) if b.len() == f.width => Ok(b.clone()),
-            _ => Err(bad("FixedBytes")),
+            Variant::Bytes(b) if b.len() == f.width => Ok(AccValue::Bytes(b.clone())),
+            _ => Err(bad(f, "FixedBytes", v)),
         },
         FieldType::Str => match v {
-            Variant::Str(s) => Ok(s.as_bytes().to_vec()),
-            _ => Err(bad("Str")),
+            Variant::Str(s) => Ok(AccValue::Str(s.clone())),
+            _ => Err(bad(f, "Str", v)),
         },
         FieldType::Bytes => match v {
-            Variant::Bytes(b) => Ok(b.clone()),
-            Variant::Str(s) => Ok(s.as_bytes().to_vec()),
-            _ => Err(bad("Bytes")),
+            Variant::Bytes(b) => Ok(AccValue::Bytes(b.clone())),
+            Variant::Str(s) => Ok(AccValue::Bytes(s.as_bytes().to_vec())),
+            _ => Err(bad(f, "Bytes", v)),
         },
         FieldType::VarInt => match v {
-            Variant::U64(x) => Ok(crate::VarInt::<u64>(*x).encode()),
-            _ => Err(bad("VarInt as U64")),
+            Variant::U64(x) => Ok(AccValue::Uint(*x)),
+            _ => Err(bad(f, "VarInt as U64", v)),
         },
         FieldType::Quant(p) => match v {
-            Variant::F64(x) => Ok(crate::wire_to_be_bytes(crate::quantize(*x, p))),
-            _ => Err(bad("F64 (Quant)")),
+            Variant::F64(x) => Ok(AccValue::Int(crate::quantize(*x, p))),
+            _ => Err(bad(f, "F64 (Quant)", v)),
         },
-        FieldType::Vocab(_) => match v {
-            Variant::U8(x) => Ok(vec![*x]),
-            Variant::U16(x) => {
-                let b = x.to_be_bytes();
-                if f.width <= 2 { Ok(b[2 - f.width..].to_vec()) } else { Err(bad("Vocab id width")) }
-            }
-            Variant::U32(x) => {
-                let b = x.to_be_bytes();
-                if f.width <= 4 { Ok(b[4 - f.width..].to_vec()) } else { Err(bad("Vocab id width")) }
-            }
-            Variant::U64(x) => {
-                let b = x.to_be_bytes();
-                if f.width <= 8 { Ok(b[8 - f.width..].to_vec()) } else { Err(bad("Vocab id width")) }
-            }
-            Variant::Bytes(b) if b.len() == f.width => Ok(b.clone()),
-            _ => Err(bad("Vocab id")),
-        },
-        FieldType::Offset(base) => match v {
-            Variant::I64(x) => {
-                let diff = x.checked_sub(base).ok_or_else(|| bad("Offset in range"))?;
-                let diff = u32::try_from(diff).map_err(|_| bad("Offset in range"))?;
-                Ok(diff.to_be_bytes().to_vec())
-            }
-            _ => Err(bad("I64 (Offset)")),
+        FieldType::Vocab(_) => vocab_id(v, f.width).ok_or_else(|| bad(f, "Vocab id", v)),
+        FieldType::Offset(_) => match v {
+            Variant::I64(x) => Ok(AccValue::Int(*x)),
+            _ => Err(bad(f, "I64 (Offset)", v)),
         },
         FieldType::Uuid4 | FieldType::Uuid7 => match v {
-            Variant::Bytes(b) if b.len() == 16 => Ok(b.clone()),
-            _ => Err(bad("16-byte uuid")),
+            Variant::Bytes(b) if b.len() == 16 => Ok(AccValue::Bytes(b.clone())),
+            _ => Err(bad(f, "16-byte uuid", v)),
         },
         FieldType::Vector(_) => match v {
             Variant::Bytes(b) => {
@@ -211,78 +266,83 @@ pub(super) fn encode_declared_value(f: &FieldSchema, v: &Variant) -> Result<Vec<
                         usize::MAX
                     };
                     if got != n {
-                        return Err(format!(
-                            "count {got} violates the #[ok_len({n})] contract"
-                        ));
+                        return Err(format!("count {got} violates the #[ok_len({n})] contract"));
                     }
                 }
-                Ok(b.clone())
+                Ok(AccValue::Bytes(b.clone()))
             }
-            _ => Err(bad("Vector frame bytes")),
+            _ => Err(bad(f, "Vector frame bytes", v)),
         },
     }
 }
 
-pub(super) fn decode_declared_value(f: &FieldSchema, raw: &[u8]) -> Result<Variant, String> {
-    let trunc = |need: usize| {
-        format!(
-            "okm v2: field {:?} needs {need} byte(s), got {}",
-            f.name,
-            raw.len()
-        )
-    };
+/// Convert a native acc field value back into the okm logical `Variant`.
+pub(super) fn acc_to_declared(f: &FieldSchema, v: &AccValue) -> Result<Variant, String> {
+    let wrong = |expected: &str| format!("okm v2: field {:?} expected {expected} from acc", f.name);
     match f.ty {
-        FieldType::U8 => {
-            let x = *raw.first().ok_or_else(|| trunc(1))?;
-            Ok(Variant::U8(x))
-        }
-        FieldType::U16 => {
-            let arr: [u8; 2] = raw.try_into().map_err(|_| trunc(2))?;
-            Ok(Variant::U16(u16::from_be_bytes(arr)))
-        }
-        FieldType::U32 => {
-            let arr: [u8; 4] = raw.try_into().map_err(|_| trunc(4))?;
-            Ok(Variant::U32(u32::from_be_bytes(arr)))
-        }
-        FieldType::U64 => {
-            let arr: [u8; 8] = raw.try_into().map_err(|_| trunc(8))?;
-            Ok(Variant::U64(u64::from_be_bytes(arr)))
-        }
-        FieldType::FixedBytes => {
-            if f.width > 0 && raw.len() != f.width {
-                return Err(trunc(f.width));
+        FieldType::U8 => match v {
+            AccValue::Uint(u) => u8::try_from(*u).map(Variant::U8).map_err(|_| wrong("u8")),
+            _ => Err(wrong("U8")),
+        },
+        FieldType::U16 => match v {
+            AccValue::Uint(u) => u16::try_from(*u)
+                .map(Variant::U16)
+                .map_err(|_| wrong("u16")),
+            _ => Err(wrong("U16")),
+        },
+        FieldType::U32 => match v {
+            AccValue::Uint(u) => u32::try_from(*u)
+                .map(Variant::U32)
+                .map_err(|_| wrong("u32")),
+            _ => Err(wrong("U32")),
+        },
+        FieldType::U64 => match v {
+            AccValue::Uint(u) => Ok(Variant::U64(*u)),
+            _ => Err(wrong("U64")),
+        },
+        FieldType::FixedBytes => match v {
+            AccValue::Bytes(b) if b.len() == f.width => Ok(Variant::Bytes(b.clone())),
+            _ => Err(wrong("FixedBytes")),
+        },
+        FieldType::Str => match v {
+            AccValue::Str(s) => Ok(Variant::Str(s.clone())),
+            _ => Err(wrong("Str")),
+        },
+        FieldType::Bytes => match v {
+            AccValue::Bytes(b) => Ok(Variant::Bytes(b.clone())),
+            _ => Err(wrong("Bytes")),
+        },
+        FieldType::VarInt => match v {
+            AccValue::Uint(u) => Ok(Variant::U64(*u)),
+            _ => Err(wrong("VarInt")),
+        },
+        FieldType::Quant(p) => match v {
+            AccValue::Int(scaled) => Ok(Variant::F64(crate::dequantize(*scaled, p))),
+            _ => Err(wrong("Quant")),
+        },
+        FieldType::Vocab(_) => match v {
+            AccValue::Uint(u) => {
+                let full = u.to_be_bytes();
+                let width = f.width;
+                if width == 0 || width > full.len() {
+                    return Err(wrong("Vocab width"));
+                }
+                Ok(Variant::Bytes(full[full.len() - width..].to_vec()))
             }
-            Ok(Variant::Bytes(raw.to_vec()))
-        }
-        FieldType::Str => std::str::from_utf8(raw)
-            .map(|s| Variant::Str(s.to_string()))
-            .map_err(|e| format!("okm v2: field {:?} invalid UTF-8: {e}", f.name)),
-        FieldType::Bytes => Ok(Variant::Bytes(raw.to_vec())),
-        FieldType::VarInt => {
-            let Some(&first) = raw.first() else {
-                return Err(trunc(1));
-            };
-            let w = crate::prefix_width(first);
-            if raw.len() != w {
-                return Err(trunc(w));
-            }
-            Ok(Variant::U64(crate::VarInt::<u64>::decode(raw).0))
-        }
-        FieldType::Quant(p) => {
-            let arr: [u8; 8] = raw.try_into().map_err(|_| trunc(8))?;
-            Ok(Variant::F64(crate::dequantize(i64::from_be_bytes(arr), p)))
-        }
-        FieldType::Vocab(_) => Ok(Variant::Bytes(raw.to_vec())),
-        FieldType::Offset(base) => {
-            let arr: [u8; 4] = raw.try_into().map_err(|_| trunc(4))?;
-            Ok(Variant::I64(base + u32::from_be_bytes(arr) as i64))
-        }
-        FieldType::Uuid4 | FieldType::Uuid7 => {
-            if raw.len() != 16 {
-                return Err(trunc(16));
-            }
-            Ok(Variant::Bytes(raw.to_vec()))
-        }
-        FieldType::Vector(_) => Ok(Variant::Bytes(raw.to_vec())),
+            AccValue::Bytes(b) if b.len() == f.width => Ok(Variant::Bytes(b.clone())),
+            _ => Err(wrong("Vocab id")),
+        },
+        FieldType::Offset(_) => match v {
+            AccValue::Int(x) => Ok(Variant::I64(*x)),
+            _ => Err(wrong("Offset")),
+        },
+        FieldType::Uuid4 | FieldType::Uuid7 => match v {
+            AccValue::Bytes(b) if b.len() == 16 => Ok(Variant::Bytes(b.clone())),
+            _ => Err(wrong("16-byte uuid")),
+        },
+        FieldType::Vector(_) => match v {
+            AccValue::Bytes(b) => Ok(Variant::Bytes(b.clone())),
+            _ => Err(wrong("Vector frame bytes")),
+        },
     }
 }

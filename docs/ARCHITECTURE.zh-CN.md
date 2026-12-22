@@ -6,7 +6,7 @@ OKM 是 KV 对标 ORM 的范式。本文解释它的中心机制：一个 Rust s
 
 OKM 的每个特性都跨两层，这个拆分是刻意的：
 
-**第一层——derive 展开（热路径）**。derive 宏（`KeyEncode`、`DocumentEncode`、`GraphEncode`）把 struct 声明展开成**直接的字节操作代码**——key 编码、访问方法字段编解码、`to_map`/`try_from_map` 桥。行值本身走 schema 驱动的合并 v2 编解码（每条目一份 acc 文档；ADR-0093）。
+**第一层——derive 展开（热路径）**。derive 宏（`KeyEncode`、`DocumentEncode`、`GraphEncode`）把 struct 声明展开成**直接的字节操作代码**——key 编码、访问方法字段编解码、`to_map`/`try_from_map` 桥。行值本身是每条目一份 acc v10 文档：声明字段投影到 acc 原生 schema kind，动态半是 struct 的开放根 variant segment，wire 编码由 acc 自己拥有（ADR-0093；acc `docs/internals/wire-format.md`）。
 
 **第二层——常量表（其余一切）**。与编码代码一起，derive 向类型上发射**关联常量**——`PAYLOAD_FIELDS`（每字段的名字与宽度）、`FIELDS`（带类型的字段描述符）、`HOT_WIDTH`、`NS_PREFIX`、每个访问方法的 `SLOT`、`DEFAULTS`、`FIELD_CONTRACTS`。这些常量是**反射面**：一切非热路径的东西读它们，而不是重新推导声明。
 
@@ -18,7 +18,7 @@ struct User { x: u32, name: String }
         │ derive
         ▼
 第一层（代码）                      第二层（常量）
-payload map + v2 编码              PAYLOAD_FIELDS: [("x",4),("name",0)]
+payload map + acc v10 编码         FIELDS: [FieldDesc(..), ..]
 decode_payload()                   FIELDS: [FieldDesc; 2]
 index_entries()                    HOT_WIDTH: 4
 __okm_encode_named()               NS_PREFIX: [0,9]
@@ -38,7 +38,7 @@ VirtualStorage (ephemeral / Fjall / redb / slatedb)
 ```text
 okm-core/src/
 ├── model/      面向声明的核心——key 编解码、Document trait 与 Collection、
-│               Graph、索引、前导面、reduce、schema 导出、合并 v2 文档编解码、
+│               Graph、索引、前导面、reduce、schema 导出、acc schema 投影、
 │               包装类型（wrappers/）
 ├── engine/     KV 引擎边界——VirtualStorage 及其适配器：ephemeral（默认）、
 │               Fjall、redb、远程嵌套。引擎专属的东西全部在此模块之后；
@@ -71,7 +71,7 @@ okm-lake/src/   对外导出——Arrow/Parquet 列式桥（bridge.rs）与快�
 
 ## wire 纪律
 
-所有变长框架使用同一套编解码——前缀单调 varint（`wrappers/wire.rs`，P1/P2）：字节比较等于数值比较，所以 `VarInt<T>` 合法进入索引段。行值是每条目一份 acc 合并文档：声明字段是透明定长/变长字节 cell，动态名字以字段名词汇表作为 acc map-key scope。
+所有变长框架使用同一套编解码——前缀单调 varint（`wrappers/wire.rs`，P1/P2）：字节比较等于数值比较，所以 `VarInt<T>` 合法进入索引段。行值是每条目一份 acc v10 文档：声明字段使用 acc 原生 schema kind（整数、字符串、字节、wrapper），动态名字在开放根 variant segment 上以字段名词汇表作为 acc map-key scope。
 
 ## derive 不做什么
 

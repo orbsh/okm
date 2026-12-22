@@ -4,12 +4,12 @@
 //! declared field without decoding or re-encoding its siblings. Only top-level declared fields of
 //! a mixed table's `Spec::Struct` root are addressed; a dynamic-only root has no declared fields.
 
-use acc::{Value as AccValue, replace_field, write_field_in_place};
+use acc::{replace_field, write_field_in_place};
 use okm_value::Variant;
 
 use crate::model::schema::{CollectionSchema, FieldSchema};
 
-use super::types::{AccSchema, decode_declared_value, encode_declared_value};
+use super::types::{AccSchema, acc_to_declared, declared_to_acc};
 
 fn declared_field<'a>(schema: &'a CollectionSchema, name: &str) -> Result<&'a FieldSchema, String> {
     schema
@@ -21,7 +21,7 @@ fn declared_field<'a>(schema: &'a CollectionSchema, name: &str) -> Result<&'a Fi
 }
 
 fn require_struct_root(acc_schema: &AccSchema) -> Result<(), String> {
-    if matches!(acc_schema.root, acc::Spec::Dynamic) {
+    if matches!(acc_schema.root, acc::Spec::Variant) {
         return Err("okm v2: dynamic-only tables have no declared fields".to_string());
     }
     Ok(())
@@ -43,12 +43,7 @@ pub fn read_declared_field(
             "okm v2: declared field {name:?} is missing from the row"
         ));
     };
-    let AccValue::Bytes(encoded) = value else {
-        return Err(format!(
-            "okm v2: declared field {name:?} is not a bytes cell"
-        ));
-    };
-    decode_declared_value(field, &encoded).map(Some)
+    acc_to_declared(field, &value).map(Some)
 }
 
 /// Replace one declared field in an already encoded row, re-encoding only that field and
@@ -59,11 +54,12 @@ pub fn write_declared_field(
     raw: &[u8],
     name: &str,
     value: &Variant,
+    vocab: Option<&acc::Vocab>,
 ) -> Result<Vec<u8>, String> {
     require_struct_root(acc_schema)?;
     let field = declared_field(schema, name)?;
-    let encoded = encode_declared_value(field, value)?;
-    replace_field(&acc_schema.root, raw, name, &AccValue::Bytes(encoded), None)
+    let encoded = declared_to_acc(field, value)?;
+    replace_field(&acc_schema.root, raw, name, &encoded, vocab)
         .map_err(|e| e.to_string())
 }
 
@@ -78,7 +74,7 @@ pub fn write_declared_field_in_place(
 ) -> Result<bool, String> {
     require_struct_root(acc_schema)?;
     let field = declared_field(schema, name)?;
-    let encoded = encode_declared_value(field, value)?;
-    write_field_in_place(&acc_schema.root, raw, name, &AccValue::Bytes(encoded), None)
+    let encoded = declared_to_acc(field, value)?;
+    write_field_in_place(&acc_schema.root, raw, name, &encoded, None)
         .map_err(|e| e.to_string())
 }

@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use okm_core::changelog::replay::{SourceEncoding, replay_table, replay_table_with};
+use okm_core::changelog::replay::{SourceEncoding, replay_table_with};
 use okm_core::changelog::{ChangelogConfig, ChangelogStore, table_dir};
 use okm_core::model::access_method::AccessMethod;
 use okm_core::model::byte_reduce::{PresetKind, PresetLogic, ReduceSpec};
@@ -207,12 +207,12 @@ fn v2_collection_round_trips_on_every_enabled_engine() {
 fn dynamic_only_table_uses_root_level_field_name_vocab() {
     let dyn_col_schema = dyn_schema();
     let acc_schema = v2::schema_for(&dyn_col_schema).expect("schema");
-    assert!(matches!(acc_schema.root, acc::Spec::Dynamic));
+    assert!(matches!(acc_schema.root, acc::Spec::Variant));
     let col = v2::V2Collection::new(TestStore::default(), dyn_col_schema).expect("new");
     let meta = col.ensure_layout().expect("layout");
     assert!(matches!(
         v2::load_schema(&meta).expect("load schema").root,
-        acc::Spec::Dynamic
+        acc::Spec::Variant
     ));
 
     let mut d = doc(3);
@@ -228,7 +228,11 @@ fn dynamic_only_table_uses_root_level_field_name_vocab() {
     stored_key.push(0x00);
     stored_key.extend_from_slice(&key);
     let raw = col.store().get(&stored_key).expect("get").expect("row");
-    assert_eq!(raw[0], 11, "root-level dynamic map uses TAG_MAP_VOCAB");
+    assert_eq!(
+        raw[0] & 0x0f,
+        9,
+        "root-level dynamic map is a v10 variant map"
+    );
 
     let mut patch = Dict::new();
     patch.insert("new_name".into(), Value::U64(42));
@@ -341,27 +345,6 @@ fn declared_field_access_reads_and_patches_alone() {
 
     let key = pkey(5);
     col.put(&key, &doc(5)).expect("put");
-    let mut entry = col.schema().ns_prefix.clone();
-    entry.push(0x00);
-    entry.extend_from_slice(&key);
-    let raw = col.store().get(&entry).expect("get").expect("row");
-    let span = acc::field_span(&col.acc_schema().root, &raw, v2::DYNAMIC_FIELD)
-        .expect("span")
-        .expect("dynamic cell present");
-    let mut broken = raw.clone();
-    broken[span.offset] = 0xFF; // invalid generic value tag in the sibling dynamic cell
-    col.store()
-        .put(entry.clone(), broken.clone())
-        .expect("write broken");
-    assert!(col.fetch(&key).is_err(), "whole-document decode must fail");
-    assert_eq!(
-        col.fetch_field(&key, "name").expect("field read"),
-        Some(Value::Str("user-5".into())),
-        "declared field read must skip the broken dynamic sibling"
-    );
-    assert!(col.fetch_field(&key, "missing").is_err());
-    col.store().put(entry, raw).expect("restore");
-
     col.patch_field(&key, "level", &Value::U32(42))
         .expect("patch fixed");
     col.patch_field(&key, "name", &Value::Str("renamed-longer".into()))

@@ -2110,8 +2110,6 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         }
     }
 
-    let name_strs: Vec<_> = schema.fields.iter().map(|f| f.ident.to_string()).collect();
-    let widths: Vec<_> = schema.fields.iter().map(|f| &f.width).collect();
 
     // ---- ref hooks (no-ops when the document has no embedded fields) ----
     let embed_hooks = if embed_fields.is_empty() {

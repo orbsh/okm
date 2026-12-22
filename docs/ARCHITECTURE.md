@@ -16,13 +16,15 @@ Every feature in OKM crosses two layers, and the split is deliberate:
 (`KeyEncode`, `DocumentEncode`, `GraphEncode`) expand a struct
 declaration into *direct byte-manipulation code* — key encoding,
 access-method field codecs, and `to_map`/`try_from_map` bridges. Row
-values themselves use the schema-driven merged v2 codec (one acc
-document per entry; ADR-0093).
+values themselves are one acc v10 struct document per entry: declared
+fields project onto acc's native schema kinds, the dynamic half is the
+struct's open root variant segment, and acc owns the wire encoding
+(ADR-0093; acc `docs/internals/wire-format.md`).
 
 **Layer 2 — constant tables (everything else).** Alongside the encode
 code, the derive emits **associated constants on the type** —
 `PAYLOAD_FIELDS` (name, width per field), `FIELDS` (typed field
-descriptors), `HOT_WIDTH`, `NS_PREFIX`, `SLOT` per access method,
+descriptors), `NS_PREFIX`, `SLOT` per access method,
 `DEFAULTS`, `FIELD_CONTRACTS`. These constants are the *reflection
 surface*: everything that is NOT the hot path reads them instead of
 re-deriving the declaration.
@@ -35,7 +37,7 @@ struct User { x: u32, name: String }
         │ derive
         ▼
 Layer 1 (code)                    Layer 2 (constants)
-payload map + v2 encode           PAYLOAD_FIELDS: [("x",4),("name",0)]
+payload map + acc v10 encode       FIELDS: [FieldDesc(..), ..]
 decode_payload()                  FIELDS: [FieldDesc; 2]
 index_entries()                   HOT_WIDTH: 4
 __okm_encode_named()              NS_PREFIX: [0,9]
@@ -66,7 +68,7 @@ it without any Rust type in sight.
 okm-core/src/
 ├── model/      declaration-facing core — key codecs, the Document trait
 │               and Collection, Graph, indexes, lead faces, reduces,
-│               schema export, merged v2 document codec, wrappers
+│               schema export, acc schema projection, wrappers
 ├── engine/     the KV boundary — VirtualStorage and its adapters:
 │               ephemeral (the default), Fjall, redb, remote nesting.
 │               cfg-gated per engine; the model layer sees only the trait.
@@ -125,9 +127,10 @@ All variable-length framing uses one codec — the prefix-monotonic
 varint (`wrappers/wire.rs`, P1/P2): byte comparison equals numeric
 comparison, so `VarInt<T>` is index-segment legal, and key/index
 segments keep byte order equal to value order. Row values are one
-merged acc document per entry; declared fields are transparent fixed or
-variable byte cells, dynamic names use the field-name vocabulary as the
-acc map-key scope.
+merged acc v10 document per entry; declared fields use acc's native schema
+kinds (integers, strings, bytes, wrappers), and dynamic names use the
+field-name vocabulary as the acc map-key scope on the open root variant
+segment.
 
 ## What the derive does NOT do
 

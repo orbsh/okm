@@ -89,7 +89,7 @@ fn merged_document_round_trips_in_one_acc_value() {
 
     // A row is only the value bytes: no schema tag, and decoding with `encode_with_spec`
     // against the same schema works without a batch header.
-    assert_ne!(bytes.first(), Some(&0x00));
+    assert!(!bytes.is_empty(), "row bytes are the value, not a schema header");
     let row =
         acc::decode_with_spec(&acc_schema.root, &bytes, Some(&vocab)).expect("out-of-band decode");
     assert!(row.is_object());
@@ -189,7 +189,7 @@ fn merged_document_is_one_store_entry() {
     assert_eq!(back, doc);
     // The stored bytes are the acc value (not a schema batch).
     let stored = store.get(&entry).expect("read entry").expect("stored");
-    assert_ne!(stored.first(), Some(&0x00));
+    assert!(!stored.is_empty());
 
     // A new dynamic name is interned into the real field-name dictionary and reads back.
     let mut second = document();

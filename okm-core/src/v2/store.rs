@@ -17,12 +17,9 @@ use crate::model::meta::TableMeta;
 use crate::model::schema::CollectionSchema;
 
 use super::access::{read_declared_field, write_declared_field, write_declared_field_in_place};
-use super::codec::{
-    collect_dynamic_names, decode_document, decode_document_with_scope, encode_document,
-    load_name_vocab,
-};
+use super::codec::{collect_dynamic_names, decode_document, encode_document, load_name_vocab};
 use super::types::{AccSchema, install_schema, load_schema, schema_for};
-use super::{ACC_SCHEMA_META, ACC_SCHEMA_SCOPE, DYNAMIC_FIELD};
+use super::{ACC_SCHEMA_META, ACC_SCHEMA_SCOPE};
 
 /// Initialize the v2 meta entry for a table in a real store: keep the existing okm meta face,
 /// add the canonical `schema` and `version` when absent, and install/load the `acc_schema`
@@ -154,7 +151,7 @@ impl<S: VirtualStorage> V2Collection<S> {
         let acc_schema = match schema_for(&schema) {
             Ok(schema) => schema,
             Err(_) => AccSchema {
-                root: Spec::Struct(Vec::new()),
+                root: Spec::Variant,
                 scope: VocabId(ACC_SCHEMA_SCOPE),
             },
         };
@@ -478,28 +475,6 @@ impl<S: VirtualStorage> V2Collection<S> {
         let Some(value) = self.store.get(&entry).map_err(|e| e.to_string())? else {
             return Ok(None);
         };
-        let needs_vocab = match &self.acc_schema.root {
-            Spec::Dynamic => true,
-            Spec::Struct(fields) => {
-                let optional = fields.iter().filter(|f| f.optional).count();
-                if optional == 0 {
-                    false
-                } else {
-                    let bits = u64::from(*value.first().unwrap_or(&0));
-                    let bit = fields
-                        .iter()
-                        .filter(|f| f.optional)
-                        .position(|f| f.name == DYNAMIC_FIELD)
-                        .unwrap_or(0);
-                    (bits & (1u64 << bit)) != 0
-                }
-            }
-            _ => true,
-        };
-        if !needs_vocab {
-            return decode_document_with_scope(&self.schema, &self.acc_schema, &value, None)
-                .map(Some);
-        }
         // Reads reload the field-name map: another handle may have interned a name since this
         // handle's last decode, and a stale map would drop that field as an unknown id.
         let vocab = load_name_vocab(&self.store, &self.schema.ns_prefix)?;
@@ -531,7 +506,15 @@ impl<S: VirtualStorage> V2Collection<S> {
         if write_declared_field_in_place(&self.schema, &self.acc_schema, &mut raw, name, value)? {
             return self.store.put(entry, raw).map_err(|e| e.to_string());
         }
-        let next = write_declared_field(&self.schema, &self.acc_schema, &raw, name, value)?;
+        let vocab = load_name_vocab(&self.store, &self.schema.ns_prefix)?;
+        let next = write_declared_field(
+            &self.schema,
+            &self.acc_schema,
+            &raw,
+            name,
+            value,
+            Some(&vocab),
+        )?;
         self.store.put(entry, next).map_err(|e| e.to_string())
     }
 

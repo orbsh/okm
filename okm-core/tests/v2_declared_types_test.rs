@@ -83,7 +83,7 @@ fn every_declared_field_type_round_trips_through_the_merged_value() {
         }
     }
     let acc_schema = v2::schema_for(&schema).expect("projection");
-    assert!(matches!(acc_schema.root, acc::Spec::Struct(_)));
+    assert!(matches!(acc_schema.root, acc::Spec::Struct { .. }));
 
     let mut doc = Dict::new();
     doc.insert("small".into(), Value::U8(7));

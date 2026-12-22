@@ -246,7 +246,7 @@ The accumulator entry is `[ns 2B][reduce slot][group segment]`, read-modify-writ
 
 ### 3. Dynamic fields and the merged document
 
-A row is one merged acc document under the primary key. Declared fields stay schema-driven typed cells inside that document; unknown names, when present, live in the same document as a dynamic map. There is no second slot and no separate dynamic-segment entry — the old two-slot split is retired (ADR-0093).
+A row is one acc v10 struct document under the primary key. Declared fields project onto acc's native schema kinds; unknown names, when present, live in the same document as the open root variant segment. There is no second slot and no separate dynamic-segment entry — the old two-slot split is retired (ADR-0093). Encoding lives in acc; its wire reference is [acc wire-format](https://github.com/orbsh/acc/blob/main/docs/internals/wire-format.md).
 
 The typed `Collection` has one read path: `fetch(&key) -> Result<Option<Dict>>` returns the merged field map (schema types, resolved references, vocabulary labels). `get_row` is the typed projection over the same decode path. Scans still expose `Fields`, `Key`, `Row`, and `Include` as projections; point reads no longer have a `parts::Value` second door.
 

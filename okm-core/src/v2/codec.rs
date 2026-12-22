@@ -10,8 +10,8 @@ use okm_value::{Dict, Variant};
 use crate::engine::storage::VirtualStorage;
 use crate::model::schema::CollectionSchema;
 
-use super::types::{AccSchema, declared_names, decode_declared_value, encode_declared_value};
-use super::{ACC_SCHEMA_SCOPE, DYNAMIC_FIELD};
+use super::types::{AccSchema, acc_to_declared, declared_names, declared_to_acc};
+use super::ACC_SCHEMA_SCOPE;
 
 fn variant_to_acc(v: &Variant) -> Result<AccValue, String> {
     Ok(match v {
@@ -82,36 +82,31 @@ pub fn encode_document(
     doc: &Dict,
     vocab: &mut Vocab,
 ) -> Result<Vec<u8>, String> {
-    if matches!(acc_schema.root, Spec::Dynamic) {
+    if matches!(acc_schema.root, Spec::Variant) {
         let mut pairs = Vec::with_capacity(doc.len());
         for (name, value) in doc.iter() {
             pairs.push((name.clone(), variant_to_acc(value)?));
         }
-        return encode_value_with_spec(&acc_schema.root, &AccValue::Map(pairs), Some(vocab))
+        return encode_value_with_spec(&acc_schema.root, &AccValue::Map(pairs), Some(&*vocab))
             .map_err(|e| e.to_string());
     }
     let declared = declared_names(schema);
     let mut filled = doc.clone();
     crate::decode::fill_schema_defaults(schema, &mut filled);
     let mut row: Vec<(String, AccValue)> =
-        Vec::with_capacity(schema.hot_fields.len() + schema.cold_fields.len() + 1);
+        Vec::with_capacity(schema.hot_fields.len() + schema.cold_fields.len() + doc.len());
     for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
         let value = filled
             .get(&f.name)
             .ok_or_else(|| format!("okm v2: missing declared field {:?}", f.name))?;
-        let raw = encode_declared_value(f, value)?;
-        row.push((f.name.clone(), AccValue::Bytes(raw)));
+        row.push((f.name.clone(), declared_to_acc(f, value)?));
     }
-    let mut dynamic = Vec::new();
     for (name, value) in doc.iter() {
         if !declared.contains(name.as_str()) {
-            dynamic.push((name.clone(), variant_to_acc(value)?));
+            row.push((name.clone(), variant_to_acc(value)?));
         }
     }
-    if !dynamic.is_empty() {
-        row.push((DYNAMIC_FIELD.to_string(), AccValue::Map(dynamic)));
-    }
-    encode_value_with_spec(&acc_schema.root, &AccValue::Map(row), Some(vocab))
+    encode_value_with_spec(&acc_schema.root, &AccValue::Map(row), Some(&*vocab))
         .map_err(|e| e.to_string())
 }
 
@@ -137,36 +132,34 @@ pub(super) fn decode_document_with_scope(
     let AccValue::Map(row) = value else {
         return Err("okm v2: row is not an acc object".to_string());
     };
-    if matches!(acc_schema.root, Spec::Dynamic) {
+    if matches!(acc_schema.root, Spec::Variant) {
         let mut out = Dict::new();
         for (name, value) in row {
             out.insert(name, acc_to_variant(&value)?);
         }
         return Ok(out);
     }
+    let declared = declared_names(schema);
     let mut out = Dict::new();
     for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
-        let Some((_, AccValue::Bytes(raw))) = row.iter().find(|(k, _)| k == &f.name) else {
+        let Some((_, value)) = row.iter().find(|(k, _)| k == &f.name) else {
             return Err(format!(
                 "okm v2: row is missing declared field {:?}",
                 f.name
             ));
         };
-        let value = decode_declared_value(f, raw)?;
-        out.insert(f.name.clone(), value);
+        out.insert(f.name.clone(), acc_to_declared(f, value)?);
     }
-    if let Some((_, dynamic)) = row.iter().find(|(k, _)| k == DYNAMIC_FIELD) {
-        let AccValue::Map(pairs) = dynamic else {
-            return Err("okm v2: dynamic cell is not an acc object".to_string());
-        };
-        for (name, value) in pairs {
-            if out.contains_key(name) {
-                return Err(format!(
-                    "okm v2: dynamic name {name:?} collides with a declared field"
-                ));
-            }
-            out.insert(name.clone(), acc_to_variant(value)?);
+    for (name, value) in &row {
+        if declared.contains(name.as_str()) {
+            continue;
         }
+        if out.contains_key(name) {
+            return Err(format!(
+                "okm v2: dynamic name {name:?} collides with a declared field"
+            ));
+        }
+        out.insert(name.clone(), acc_to_variant(value)?);
     }
     Ok(out)
 }

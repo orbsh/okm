@@ -250,7 +250,7 @@ users.purge(&key);   // 主条目 + 面 + 动态半，一次提交；删除集�
 
 ### 3. 动态字段与合并文档
 
-一行是主键下的一份 acc 合并文档。声明字段是文档内由 schema 驱动的 typed cell；未知名字出现时也在同一份文档里作为动态 map——没有第二个槽，也没有独立的动态段条目，旧的两槽拆分已退役（ADR-0093）。
+一行是主键下的一份 acc v10 struct 文档。声明字段投影到 acc 原生 schema kind；未知名字出现时也在同一份文档里作为开放根 variant segment——没有第二个槽，也没有独立的动态段条目，旧的两槽拆分已退役（ADR-0093）。编码归 acc；wire 参考见 [acc wire-format](https://github.com/orbsh/acc/blob/main/docs/internals/wire-format.md)。
 
 typed `Collection` 只有一条读路径：`fetch(&key) -> Result<Option<Dict>>` 返回合并字段 map（含 schema 类型、已解析引用与词表标签）；`get_row` 是同一解码路径上的 typed 投影。扫描仍以 `Fields`、`Key`、`Row`、`Include` 作为投影菜单；点读不再有 `parts::Value` 第二道门。
 

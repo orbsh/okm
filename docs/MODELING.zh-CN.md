@@ -404,7 +404,7 @@ pub struct Account { pub username: String, pub nickname: String, pub password_ha
 
 ### 动态字段与合并文档（ADR-0093）
 
-一行是主键下的一份 acc 合并文档。声明字段是文档内由 schema 驱动的 typed cell；开放字段以字段名词汇表（`0x01`/`0x02`）作为 acc map-key scope，住在同一份文档里。旧的双槽布局（slot `0x01` 动态段、分离的 hot/cold payload）已退役；没有独立动态段条目，也没有 `parts::Value` 半门。
+一行是主键下的一份 acc v10 struct 文档。声明字段投影到 acc 原生 schema kind（整数、定长/变长字节、str、vocab、quant、offset、uuid、vint；`Vector` 暂时仍是 okm 不透明 Bytes cell），开放半是 struct 的根 variant segment，以字段名词汇表（`0x01`/`0x02`）作为 acc map-key scope。旧的双槽布局（slot `0x01` 动态段、分离的 hot/cold payload）已退役；没有独立动态段条目，也没有 `parts::Value` 半门。wire 编码归 acc（[acc wire-format](https://github.com/orbsh/acc/blob/main/docs/internals/wire-format.md)）。
 
 `Collection` 的读只有一条路径：`fetch(&key) -> Result<Option<Dict>>` 返回合并文档 map（含 schema 类型、已解析引用与词表标签）；`get_row` 是同一解码路径上的 typed 投影。扫描投影仍是 `Fields`、`Key`、`Row`、`Include`。
 
