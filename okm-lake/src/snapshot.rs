@@ -308,6 +308,44 @@ pub mod parquet_io {
         })
     }
 
+fn wire_variant(
+    field: &okm_core::model::field::FieldDesc,
+    raw: &[u8],
+) -> Result<Variant, String> {
+    let trunc = |n: usize| format!("column `{}` needs {n} byte(s), got {}", field.name, raw.len());
+    let u = |raw: &[u8]| raw.iter().fold(0u64, |a, b| (a << 8) | u64::from(*b));
+    Ok(match field.ty {
+        FieldType::U8 => Variant::U64(u(raw)),
+        FieldType::U16 => Variant::U64(u(raw)),
+        FieldType::U32 => Variant::U64(u(raw)),
+        FieldType::U64 => Variant::U64(u(raw)),
+        FieldType::FixedBytes => Variant::Bytes(raw.to_vec()),
+        FieldType::Str => Variant::Str(
+            std::str::from_utf8(raw)
+                .map_err(|e| format!("column `{}`: {e}", field.name))?
+                .to_string(),
+        ),
+        FieldType::Bytes => Variant::Bytes(raw.to_vec()),
+        FieldType::VarInt => {
+            if raw.is_empty() {
+                return Err(trunc(1));
+            }
+            Variant::U64(okm_core::VarInt::<u64>::decode(raw).0)
+        }
+        FieldType::Quant(p) => {
+            let arr: [u8; 8] = raw.try_into().map_err(|_| trunc(8))?;
+            Variant::F64(okm_core::dequantize(i64::from_be_bytes(arr), p))
+        }
+        FieldType::Vocab(_) => Variant::U64(u(raw)),
+        FieldType::Offset(base) => {
+            let arr: [u8; 4] = raw.try_into().map_err(|_| trunc(4))?;
+            Variant::I64(base + u64::from(u32::from_be_bytes(arr)) as i64)
+        }
+        FieldType::Uuid4 | FieldType::Uuid7 => Variant::Bytes(raw.to_vec()),
+        FieldType::Vector(_) => Variant::Bytes(raw.to_vec()),
+    })
+}
+
     pub(crate) fn wire_bytes<S: VirtualStorage>(
         col: &dyn Array,
         document: usize,
@@ -495,7 +533,6 @@ pub mod parquet_io {
         let row_fields = <R as Document>::FIELDS;
         let nkey = key_fields.len();
         let n = batch.num_rows();
-        let cschema = okm_core::schema::CollectionSchema::of::<K, R>();
         // Vocabulary keys live under the same `[part][ns]` header the intern hook
         // writes through — the COLLECTION's, not the declaration's.
         let ns_header = collection.header().to_vec();
@@ -505,7 +542,7 @@ pub mod parquet_io {
         // [hot segment][cold TLV] — matching the
         // export-side layout. Labels intern here, so this phase borrows the
         // store mutably; it ends before the rows land.
-        let (keys, payloads) = {
+        let (keys, maps) = {
             let store = collection.store_mut();
             let mut keys: Vec<Vec<u8>> = vec![Vec::with_capacity(K::KEY_LEN); n];
             for (fi, f) in key_fields.iter().enumerate() {
@@ -516,39 +553,18 @@ pub mod parquet_io {
                     krow.extend_from_slice(&wb);
                 }
             }
-            // No payload header: the hot width is the declaration's, so an
-            // imported row starts straight at its first field (ADR-0042).
-            let mut payloads: Vec<Vec<u8>> = vec![Vec::new(); n];
-            // Hot segment: contiguous fixed-width runs (no frame headers).
+            let mut maps: Vec<Dict> = (0..n).map(|_| Dict::new()).collect();
             for (fi, f) in row_fields.iter().enumerate() {
-                if f.width == 0 {
-                    continue;
-                }
                 let col = batch.column(nkey + fi);
-                for (document, prow) in payloads.iter_mut().enumerate() {
+                for (document, map) in maps.iter_mut().enumerate() {
                     let wb = wire_bytes(col, document, f, store, &ns_header)
                         .map_err(parquet::errors::ParquetError::General)?;
-                    prow.extend_from_slice(&wb);
-                }
-            }
-            // Cold segment: one TLV frame per variable-length field, tag =
-            // the field's declaration index.
-            for (fi, f) in row_fields.iter().enumerate() {
-                if f.width > 0 {
-                    continue;
-                }
-                let col = batch.column(nkey + fi);
-                for (document, prow) in payloads.iter_mut().enumerate() {
-                    let wb = wire_bytes(col, document, f, store, &ns_header)
+                    let value = wire_variant(f, &wb)
                         .map_err(parquet::errors::ParquetError::General)?;
-                    prow.push(fi as u8);
-                    // P2 wire: frame length is the prefix-monotonic varint
-                    // (shared codec — one length discipline everywhere).
-                    okm_core::put_len(prow, wb.len());
-                    prow.extend_from_slice(&wb);
+                    map.insert(f.name.to_string(), value);
                 }
             }
-            (keys, payloads)
+            (keys, maps)
         };
 
         // Phase 2 — the normal write contract (primary + indexes + faces),
@@ -586,35 +602,7 @@ pub mod parquet_io {
                     .iter()
                     .any(|i| !batch.column(*i).is_null(document));
             if has_row {
-                let mut map = okm_core::decode::decode_payload(&cschema, &payloads[document])
-                    .map_err(|e| parquet::errors::ParquetError::General(e.to_string()))?;
-                for f in cschema.hot_fields.iter().chain(cschema.cold_fields.iter()) {
-                    match f.ty {
-                        okm_core::FieldType::Vocab(_) => {
-                            if let Some(okm_value::Variant::Bytes(raw)) = map.get(&f.name) {
-                                let id = raw.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64);
-                                map.insert(f.name.clone(), okm_value::Variant::U64(id));
-                            }
-                        }
-                        okm_core::FieldType::U8
-                        | okm_core::FieldType::U16
-                        | okm_core::FieldType::U32
-                        | okm_core::FieldType::U64 => {
-                            let as_u64 = match map.get(&f.name) {
-                                Some(okm_value::Variant::U8(x)) => Some(*x as u64),
-                                Some(okm_value::Variant::U16(x)) => Some(*x as u64),
-                                Some(okm_value::Variant::U32(x)) => Some(*x as u64),
-                                Some(okm_value::Variant::U64(x)) => Some(*x),
-                                _ => None,
-                            };
-                            if let Some(x) = as_u64 {
-                                map.insert(f.name.clone(), okm_value::Variant::U64(x));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let rv = R::try_from_map(&map)
+                let rv = R::try_from_map(&maps[document])
                     .map_err(|e| parquet::errors::ParquetError::General(e.to_string()))?;
                 collection
                     .put(&key, &rv)
@@ -827,7 +815,6 @@ pub mod parquet_io {
             let mut props: Vec<Dict> = Vec::with_capacity(n);
             {
                 let store = self.store_mut();
-                let cschema = okm_core::schema::CollectionSchema::of::<okm_core::model::graph::EdgeKey, E>();
                 let mut ns_header = <E as Document>::PARTITION_PREFIX.to_vec();
                 ns_header.extend_from_slice(<E as Document>::NS_PREFIX);
                 for row in 0..n {
@@ -843,65 +830,18 @@ pub mod parquet_io {
                     }
                     // The identity half: the endpoints and the predicate, which
                     // ARE the edge (ADR-0067). Nothing to read for a number.
-                    // The payload: `[hot segment][cold TLV]` — no header, the hot
-                    // width is the declaration's (ADR-0042 as amended) — reassembled
-                    // from the typed columns.
-                    let mut payload: Vec<u8> = Vec::new();
+                    let mut map = Dict::new();
                     for (fi, f) in row_fields.iter().enumerate() {
-                        if f.width == 0 {
-                            continue;
-                        }
-                        payload.extend(wire_bytes(
-                            batch.column(c_payload[fi]),
-                            row,
-                            f,
-                            store,
-                            &ns_header,
-                        )?);
-                    }
-                    for (fi, f) in row_fields.iter().enumerate() {
-                        if f.width > 0 {
-                            continue;
-                        }
                         let wb =
                             wire_bytes(batch.column(c_payload[fi]), row, f, store, &ns_header)?;
-                        payload.push(fi as u8);
-                        okm_core::put_len(&mut payload, wb.len());
-                        payload.extend_from_slice(&wb);
+                        let value = wire_variant(f, &wb)?;
+                        map.insert(f.name.to_string(), value);
                     }
                     heads.push(EdgeHead {
                         src,
                         dst,
                         predicate: predicates.value(row).to_string(),
                     });
-                    let mut map = okm_core::decode::decode_payload(&cschema, &payload)
-                        .map_err(|e| format!("edge payload decode: {e}"))?;
-                    for f in cschema.hot_fields.iter().chain(cschema.cold_fields.iter()) {
-                        match f.ty {
-                            okm_core::FieldType::Vocab(_) => {
-                                if let Some(okm_value::Variant::Bytes(raw)) = map.get(&f.name) {
-                                    let id = raw.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64);
-                                    map.insert(f.name.clone(), okm_value::Variant::U64(id));
-                                }
-                            }
-                            okm_core::FieldType::U8
-                            | okm_core::FieldType::U16
-                            | okm_core::FieldType::U32
-                            | okm_core::FieldType::U64 => {
-                                let as_u64 = match map.get(&f.name) {
-                                    Some(okm_value::Variant::U8(x)) => Some(*x as u64),
-                                    Some(okm_value::Variant::U16(x)) => Some(*x as u64),
-                                    Some(okm_value::Variant::U32(x)) => Some(*x as u64),
-                                    Some(okm_value::Variant::U64(x)) => Some(*x),
-                                    _ => None,
-                                };
-                                if let Some(x) = as_u64 {
-                                    map.insert(f.name.clone(), okm_value::Variant::U64(x));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
                     payloads.push(E::try_from_map(&map).map_err(|e| format!("edge payload map: {e}"))?);
                     props.push(variant_map(batch.column(c_variant), row)?);
                 }

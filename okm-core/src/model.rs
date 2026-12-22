@@ -30,7 +30,6 @@ pub mod dynamic_graph;
 pub mod dynamic_plan;
 pub mod encode;
 pub mod entries;
-pub mod entry_layout;
 pub mod faces;
 pub mod field;
 pub mod graph;

@@ -155,23 +155,6 @@ pub struct EvolvedRow {
 }
 
 #[test]
-fn a_payload_shorter_than_the_hot_segment_is_truncation() {
-    let document = SRow {
-        score: 1,
-        name: "x".into(),
-        note: String::new(),
-        flag: 0,
-    };
-    let p = document.encode_payload();
-    // No header to carry a length, so the hot half is exactly `hot_width` bytes:
-    // anything shorter is a cut payload, and the schema-driven reader says so.
-    let schema = CollectionSchema::of::<SKey, SRow>();
-    let short = &p[..3];
-    let err = okm_core::decode::decode_payload(&schema, short);
-    assert!(matches!(err, Err(CodecError::Truncated { .. })), "{err:?}");
-}
-
-#[test]
 fn explicit_layout_version_constant() {
     // #[ok_layout(version = N)] feeds the Document trait constant — the number a
     // segment header carries, not one a payload carries.

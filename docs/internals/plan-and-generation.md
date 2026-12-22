@@ -47,17 +47,9 @@ Two constructors, one shape:
 
 The plan **must not fail**: `compile` answers `Self`, not a `Result`, because the log holds one copy per table and asks it on every staged op (`VirtualStorage::note_table` takes `&'static TablePlan`; the log keeps `Known { meta, plan }`). A structure shared that widely cannot carry a per-handle refusal — which is the first of the reasons the entry half lives somewhere else.
 
-## The entry layout: the half that can be refused
+## Entry production
 
-`EntryLayout` is the other half of the same compilation, and it rides the COLLECTION, beside the reused `Entries` buffer (`okm-core/src/model/entry_layout.rs`, ADR-0076 §1):
-
-- It is **fallible**. `EntryLayout::compile(schema, faces)` answers `Result<Self, Unsupported>`: a face may name a field the schema does not have, put a variable-width field anywhere but last, or take its segment from a `func`/`where`. The refusal surfaces where the declaration arrives — `declare_index` for a dynamic table, assembly for a typed one.
-- It is **per handle**, not per type. A dynamic table recompiles it whenever a declaration arrives, while its plan's header, bitmap and slots never move.
-- It has **one reader**, the write path. The log never asks it anything.
-
-The typed side holds it as an `Option`, and `None` is a decision rather than an absence: a table with a `func` face or a `where(...)` predicate keeps the generated producer for ALL of its faces, because one face has one producer and the walk cannot produce that one.
-
-What the layout contains — a key field's static offset, a hot field's offset, a cold field's tag, plus each face's includes and its tail — and how the walk turns those into entries is [index mechanism](index-mechanism.md).
+The compiled `EntryLayout` walk was removed with the legacy hot/cold payload layout. Entry production now runs through the shared runtime `index_entries` / `index_keys` / `path_index_entries` producers and the derive's generated `KvIndex` impls over the declaration metadata; there is no second compiled layout object beside the collection.
 
 ## Capture: which slots the log carries
 

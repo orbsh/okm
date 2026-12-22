@@ -47,17 +47,9 @@ pub struct TablePlan {
 
 plan **必须不会失败**：`compile` 返回 `Self` 而不是 `Result`，因为日志对每张表只持一份，并且在每次 stage 时问它（`VirtualStorage::note_table` 收 `&'static TablePlan`；日志里是 `Known { meta, plan }`）。被如此广泛共享的结构承载不了「按句柄拒绝」——这正是条目那一半住在别处的第一条理由。
 
-## 条目布局：会被拒的那一半
+## 条目生产
 
-`EntryLayout` 是同一次编译的另一半，由 COLLECTION 持在它复用的 `Entries` 缓冲旁边（`okm-core/src/model/entry_layout.rs`，ADR-0076 §1）：
-
-- 它**会失败**。`EntryLayout::compile(schema, faces)` 返回 `Result<Self, Unsupported>`：面可能点名 schema 里没有的字段、把变长字段放在非末位、或者段的来源被 `func`/`where` 占了。拒绝出现在声明到达的地方——动态表是 `declare_index`，typed 表是拼装点。
-- 它**按句柄**，不按类型。动态表在声明到来时重编它，而它的 plan 的表头、位图与槽号一步不动。
-- 它**只有一个读者**，写路径。日志从不问它任何事。
-
-typed 侧把它持成 `Option`，而 `None` 是一个决定而非缺失：带 `func` 面或 `where(...)` 谓词的表，它的**所有**面都交回生成的生产者，因为一个面只能有一个生产者，而 walk 生产不出那一个。
-
-布局里装的是什么——键字段的静态偏移、hot 字段的偏移、cold 字段的 tag，外加每个面的 includes 与尾部——以及 walk 如何把它变成条目，见 [index mechanism](index-mechanism.zh-CN.md)。
+编译后的 `EntryLayout` walk 已随旧 hot/cold payload 布局一起删除。条目生产现在走共享的运行期 `index_entries` / `index_keys` / `path_index_entries` 生产者和 derive 生成的 `KvIndex` 实现，读声明元数据；collection 旁边不再有第二份编译布局对象。
 
 ## capture：日志带哪些槽
 
