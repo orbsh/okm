@@ -2,7 +2,7 @@
 
 > **Languages:** [English](plan-and-generation.md) (primary) · [中文](plan-and-generation.zh-CN.md)
 
-机制/实现文档：一份声明编译出的东西，以及编译结果住在哪——plan（路由）、条目布局（生产者）、capture 过滤器，以及 layout generation 拥有的那个地址。决定在 [ADR-0074 §3](../adr/0074-the-store-describes-its-tables.md)（一张表一份 plan）、[ADR-0075 §2](../adr/0075-a-generation-change-is-a-migration.md)（generation 是地址的一位）、[ADR-0076 §1](../adr/0076-the-mechanism-moves-under-the-declaration.md)（条目布局是唯一的条目生产者）、[ADR-0056 §2](../adr/0056-the-segment-is-the-migration-path.md)（日志带什么）、[ADR-0042](../adr/0042-layout-versions-are-stamps.md)/[ADR-0043](../adr/0043-table-meta.md)（印记）。数字本身在 [key layout](key-layout.zh-CN.md)；条目在 [index mechanism](index-mechanism.zh-CN.md)；段的字节在 [dynamic segment](dynamic-segment.zh-CN.md)。English: [plan-and-generation.md](plan-and-generation.md).
+机制/实现文档：一份声明编译出的东西，以及编译结果住在哪——plan（路由）、条目布局（生产者）、capture 过滤器，以及 layout generation 拥有的那个地址。决定在 [ADR-0074 §3](../adr/0074-the-store-describes-its-tables.md)（一张表一份 plan）、[ADR-0075 §2](../adr/0075-a-generation-change-is-a-migration.md)（generation 是地址的一位）、[ADR-0076 §1](../adr/0076-the-mechanism-moves-under-the-declaration.md)（条目布局是唯一的条目生产者）、[ADR-0056 §2](../adr/0056-the-segment-is-the-migration-path.md)（日志带什么）、[ADR-0042](../adr/0042-layout-versions-are-stamps.md)/[ADR-0043](../adr/0043-table-meta.md)（印记）。数字本身在 [key layout](key-layout.zh-CN.md)；条目在 [index mechanism](index-mechanism.zh-CN.md)；值的字节在 acc wire-format。English: [plan-and-generation.md](plan-and-generation.md).
 
 一份声明产生四样东西，它们很容易混在一起。**地址**是这张表的行住在哪里——它的 ns，其中一位属于 layout generation。**plan** 是路由需要的东西：键前缀、日志带哪些槽、声明给了它们什么编号。**条目布局**是一行必须产出什么。**印记**是 store 记住前两样的方式，只写一次，落在表的 meta 行里。它们在不同时刻构建、由不同所有者持有，声明变化时也以不同方式移动。
 
@@ -114,4 +114,4 @@ None                                     => Err(Error::LayoutUnstamped { current
 
 ## 本文不覆盖
 
-键的 payload 段与其顺序（[key layout](key-layout.zh-CN.md)）；条目如何由它们构建（[index mechanism](index-mechanism.zh-CN.md)）；动态段的块表（[dynamic segment](dynamic-segment.zh-CN.md)）；累加器（[reduce mechanism](reduce-mechanism.zh-CN.md)）；槽带的完整表（[slot mechanism](slot-mechanism.zh-CN.md)）。
+键的 payload 段与其顺序（[key layout](key-layout.zh-CN.md)）；条目如何由它们构建（[index mechanism](index-mechanism.zh-CN.md)）；值文档（[acc wire-format](https://github.com/orbsh/acc/blob/main/docs/internals/wire-format.md)）；累加器（[reduce mechanism](reduce-mechanism.zh-CN.md)）；槽带的完整表（[slot mechanism](slot-mechanism.zh-CN.md)）。
