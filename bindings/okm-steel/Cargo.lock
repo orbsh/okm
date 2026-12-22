@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "acc"
-version = "0.10.2"
-source = "git+https://github.com/orbsh/acc?branch=main#2d2ac4ed68c39140c1eb114342dd63eda66af2a3"
+version = "0.10.3"
+source = "git+https://github.com/orbsh/acc?branch=main#416997ea70e8b02a4975656738cdc6a5f8cda578"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "okm-core"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "acc",
  "getrandom",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "okm-derive"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "okm-entry"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
  "serde_json",
@@ -629,14 +629,14 @@ dependencies = [
 
 [[package]]
 name = "okm-query"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
 ]
 
 [[package]]
 name = "okm-steel"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "im-rc",
  "okm-core",
@@ -650,14 +650,14 @@ dependencies = [
 
 [[package]]
 name = "okm-value"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "indexmap 2.14.2",
 ]
 
 [[package]]
 name = "okm-wire"
-version = "0.6.1"
+version = "0.6.2"
 
 [[package]]
 name = "once_cell"

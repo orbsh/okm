@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "acc"
-version = "0.10.2"
-source = "git+https://github.com/orbsh/acc?branch=main#064f676e1cb8090974767ac8922e7668cebc5175"
+version = "0.10.3"
+source = "git+https://github.com/orbsh/acc?branch=main#416997ea70e8b02a4975656738cdc6a5f8cda578"
 dependencies = [
  "serde_json",
  "thiserror 2.0.20",
@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "okm-async"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
  "okm-wire",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "okm-core"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "acc",
  "arrow",
@@ -2213,7 +2213,7 @@ dependencies = [
 
 [[package]]
 name = "okm-derive"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "okm-graph"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
  "okm-query",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "okm-lake"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "arrow",
  "bytes",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "okm-log"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
  "okm-derive",
@@ -2261,14 +2261,14 @@ dependencies = [
 
 [[package]]
 name = "okm-ngram"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
 ]
 
 [[package]]
 name = "okm-query"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "criterion",
  "okm-async",
@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "okm-series"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "arrow",
  "okm-value",
@@ -2289,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "okm-stream"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
  "tokio",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "okm-value"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "indexmap",
  "serde",
@@ -2306,14 +2306,14 @@ dependencies = [
 
 [[package]]
 name = "okm-vector"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "okm-core",
 ]
 
 [[package]]
 name = "okm-wire"
-version = "0.6.1"
+version = "0.6.2"
 
 [[package]]
 name = "once_cell"
