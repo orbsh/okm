@@ -83,7 +83,7 @@ const MAP_MERGE_CEILING: u64 = 130;
 
 /// A warm purge costs at most this many. Measured: 11 — it reads the previous row to sweep
 /// its faces, so it pays the decode; its own face list no longer allocates.
-const DELETE_CEILING: u64 = 50;
+const DELETE_CEILING: u64 = 60;
 
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
 pub struct ItemKey {

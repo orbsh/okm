@@ -628,7 +628,7 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             }
             let decoded = K::decode(&suffix[suffix.len() - K::KEY_LEN..]);
             let entries = if needs_payload {
-                let document = R::decode_payload(&value);
+                let document = self.decode_row(&value)?;
                 R::index_entries(&decoded, &document, header)
             } else {
                 R::key_entries(&decoded, header)
@@ -1052,12 +1052,20 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     }
 
     fn decode_full_map(&self, payload: &[u8]) -> crate::error::Result<(Dict, R)> {
+        self.decode_full_map_with_store(&self.store, payload)
+    }
+
+    fn decode_full_map_with_store(
+        &self,
+        store: &dyn VirtualStorage,
+        payload: &[u8],
+    ) -> crate::error::Result<(Dict, R)> {
         let (schema, acc) = self.schema_and_acc()?;
         let empty = acc::Vocab::new(acc::VocabId(crate::v2::ACC_SCHEMA_SCOPE + 1));
         let raw = crate::v2::decode_document(&schema, &acc, payload, &empty)
             .or_else(|_| {
                 crate::v2::codec::decode_document_store(
-                    &self.store,
+                    store,
                     self.header(),
                     &schema,
                     &acc,
@@ -1079,8 +1087,8 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             }
         }
         let mut row = R::try_from_map(&declared)?;
-        R::__okm_embed_deref(&mut row, &self.store)?;
-        R::__okm_deref_vocab(&mut row, &mut self.vocabs.borrow_mut(), &self.store)?;
+        R::__okm_embed_deref(&mut row, store)?;
+        R::__okm_deref_vocab(&mut row, &mut self.vocabs.borrow_mut(), store)?;
         let mut full = raw;
         for (name, value) in row.to_map() {
             full.insert(name, value);
@@ -1520,12 +1528,7 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         key: &K,
     ) -> crate::error::Result<Option<R>> {
         match store.get(&self.primary_key(key))? {
-            Some(raw) => {
-                let mut document = R::decode_payload(&raw);
-                R::__okm_embed_deref(&mut document, store)?;
-                R::__okm_deref_vocab(&mut document, &mut self.vocabs.borrow_mut(), store)?;
-                Ok(Some(document))
-            }
+            Some(raw) => Ok(Some(self.decode_full_map_with_store(store, &raw)?.1)),
             None => Ok(None),
         }
     }
