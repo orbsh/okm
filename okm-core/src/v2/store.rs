@@ -685,6 +685,7 @@ pub fn get_document<S: VirtualStorage + ?Sized>(
     decode_document(schema, acc_schema, &value, vocab).map(Some)
 }
 
+#[cfg(feature = "schema-serde")]
 impl<S: VirtualStorage> crate::changelog::replay::ReplayTarget for V2Collection<S> {
     type Store = S;
 
