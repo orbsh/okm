@@ -92,11 +92,15 @@ impl<S: VirtualStorage> DynamicCollection<S> {
     pub fn with_reduces(
         store: S,
         ns: u16,
-        schema: CollectionSchema,
+        mut schema: CollectionSchema,
         indexes: Vec<AccessMethod>,
         reduces: Vec<ReduceSpec>,
     ) -> Self {
         let address = crate::model::table_plan::address_for(&schema, ns);
+        // The v2 inner collection addresses its rows by `schema.ns_prefix`; an
+        // inline schema that named no ns must carry the address the caller just
+        // handed us, or every such table would share the empty prefix.
+        schema.ns_prefix = address.clone();
         let inner = V2Collection::from_declaration(store, schema.clone(), indexes, reduces);
         Self {
             inner,
