@@ -756,6 +756,11 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         // the ledgers land in one engine commit or not at all.
         let header = self.header();
         let pkey = self.primary_key(key);
+        let (schema, acc) = self.schema_and_acc()?;
+        let preserved_dynamic = self
+            .read_full_map(key)?
+            .map(|(full, _)| self.split_names(&full).1)
+            .unwrap_or_default();
         let mut batch = self.batch.borrow_mut();
         batch.clear();
         // Categorical values (ADR-0032): a `Vocab<N>` field holds a NAME until
@@ -779,14 +784,17 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             // already has are derivable from them, which is what lets the write
             // below skip the ones that would land identical (ADR-0086).
             let prev_raw = store.get(&pkey)?;
-            let prev = prev_raw.as_deref().map(R::decode_payload);
+            let prev = match prev_raw.as_deref() {
+                Some(bytes) => Some(self.decode_row(bytes)?),
+                None => None,
+            };
             if let Some(old) = &prev {
                 R::__okm_apply_reduces(&mut store, key, old, header, false)?;
             }
             // The payload is built once and used twice: the store copies it into the batch, and
             // the walk slices the faces out of it (ADR-0076 §1). A declaration the walk cannot
             // produce keeps the generated body — one producer per table.
-            let payload = document.encode_payload();
+            let payload = self.encode_full_payload(&store, &schema, &acc, document, &preserved_dynamic)?;
             store.put_bytes(&pkey, &payload)?;
             let mut entries = self.entries.borrow_mut();
             entries.clear();
@@ -906,8 +914,24 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         document: &R,
         prev: Option<&R>,
     ) -> crate::error::Result<()> {
+        let dynamic = self
+            .read_full_map(key)?
+            .map(|(full, _)| self.split_names(&full).1)
+            .unwrap_or_default();
+        self.save_with_prev_dynamic_into(batch, key, document, prev, &dynamic)
+    }
+
+    fn save_with_prev_dynamic_into(
+        &self,
+        batch: &mut crate::engine::storage::Batch,
+        key: &K,
+        document: &R,
+        prev: Option<&R>,
+        dynamic: &Dict,
+    ) -> crate::error::Result<()> {
         let pkey = self.primary_key(key);
         let header = self.header();
+        let (schema, acc) = self.schema_and_acc()?;
 
         let mut adapter = crate::engine::storage::BatchStore::new(&self.store, batch);
 
@@ -920,7 +944,7 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
                     // The stored payload is where the old row's faces come from: it already
                     // holds the interned form, and the decode below is for the reduce hooks,
                     // not for the entries.
-                    let row = R::decode_payload(&bytes);
+                    let row = self.decode_row(&bytes)?;
                     Some(row)
                 }
                 None => None,
@@ -957,7 +981,7 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         // One payload, two uses: the store copies it, the walk slices both face sets out of
         // the bytes (ADR-0076 §1) — the new row's from this one, the replaced row's from the
         // bytes just read back.
-        let payload = document.encode_payload();
+        let payload = self.encode_full_payload(&adapter, &schema, &acc, document, dynamic)?;
         adapter.put_bytes(&pkey, &payload)?;
 
         // Faces: write the new set, drop the old set's leftovers. An entry
@@ -1020,20 +1044,83 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     /// treats it as a fault says so with `.ok_or_else(..)`, and one that asks a question
     /// with a legitimate "no" says nothing. [`has_row`](Self::has_row) is the existence
     /// check: same read, no payload decode.
-    fn fetch_document(&self, key: &K) -> crate::error::Result<Option<R>> {
+    fn schema_and_acc(&self) -> crate::error::Result<(crate::schema::CollectionSchema, crate::v2::AccSchema)> {
+        let schema = crate::schema::CollectionSchema::of::<K, R>();
+        let acc = crate::v2::schema_for(&schema)
+            .map_err(|what| crate::error::Error::Corrupt { what })?;
+        Ok((schema, acc))
+    }
+
+    fn decode_full_map(&self, payload: &[u8]) -> crate::error::Result<(Dict, R)> {
+        let (schema, acc) = self.schema_and_acc()?;
+        let empty = acc::Vocab::new(acc::VocabId(crate::v2::ACC_SCHEMA_SCOPE + 1));
+        let raw = crate::v2::decode_document(&schema, &acc, payload, &empty)
+            .or_else(|_| {
+                crate::v2::codec::decode_document_store(
+                    &self.store,
+                    self.header(),
+                    &schema,
+                    &acc,
+                    payload,
+                )
+            })
+            .map_err(|what| crate::error::Error::Corrupt { what })?;
+        let mut declared = Dict::new();
+        for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
+            if let Some(value) = raw.get(&f.name) {
+                let mut value = value.clone();
+                if matches!(f.ty, crate::field::FieldType::Vocab(_)) {
+                    if let okm_value::Variant::Bytes(b) = &value {
+                        let id = b.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
+                        value = okm_value::Variant::Uint(id);
+                    }
+                }
+                declared.insert(f.name.clone(), value);
+            }
+        }
+        let mut row = R::try_from_map(&declared)?;
+        R::__okm_embed_deref(&mut row, &self.store)?;
+        R::__okm_deref_vocab(&mut row, &mut self.vocabs.borrow_mut(), &self.store)?;
+        let mut full = raw;
+        for (name, value) in row.to_map() {
+            full.insert(name, value);
+        }
+        Ok((full, row))
+    }
+
+    fn encode_full_payload<St: VirtualStorage + ?Sized>(
+        &self,
+        store: &St,
+        schema: &crate::schema::CollectionSchema,
+        acc: &crate::v2::AccSchema,
+        document: &R,
+        dynamic: &Dict,
+    ) -> crate::error::Result<Vec<u8>> {
+        let mut doc = document.__okm_payload_map();
+        for (name, value) in dynamic.iter() {
+            doc.insert(name.clone(), value.clone());
+        }
+        crate::v2::codec::encode_document_store(store, self.header(), schema, acc, &doc)
+            .map_err(|what| crate::error::Error::Corrupt { what })
+    }
+
+    fn read_full_map(&self, key: &K) -> crate::error::Result<Option<(Dict, R)>> {
         let k = self.primary_key(key);
-        let v = match self.store.get(&k)? {
-            Some(v) => v,
-            None => return Ok(None),
+        let Some(v) = self.store.get(&k)? else {
+            return Ok(None);
         };
-        Ok(Some(self.decode_row(&v)?))
+        self.decode_full_map(&v).map(Some)
+    }
+
+    fn fetch_document(&self, key: &K) -> crate::error::Result<Option<R>> {
+        Ok(self.read_full_map(key)?.map(|(_, row)| row))
     }
 
     /// The merged document read: one decoded value returned as a field map.
     /// Declared fields carry their schema-driven types; embedded references
-    /// and vocabulary labels are already resolved.
+    /// and vocabulary labels are already resolved; the open half is included.
     pub fn fetch(&self, key: &K) -> crate::error::Result<Option<Dict>> {
-        Ok(self.fetch_document(key)?.map(|document| document.to_map()))
+        Ok(self.read_full_map(key)?.map(|(full, _)| full))
     }
 
     /// Typed projection of [`fetch`](Self::fetch): the same single read path,
@@ -1045,16 +1132,8 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
 
     /// Payload bytes into a document, dereferences included — the half of
     /// [`get_row`](Self::get_row) that does no reading.
-    ///
-    /// A scan over the primary answers the row out of the entry's own value
-    /// (ADR-0083 §1); it must land in the same shape as a point read, embedded
-    /// references and vocab labels included, so both halves come through here
-    /// rather than through a second decode path that would drift.
     pub(crate) fn decode_row(&self, payload: &[u8]) -> crate::error::Result<R> {
-        let mut document = R::decode_payload(payload);
-        R::__okm_embed_deref(&mut document, &self.store)?;
-        R::__okm_deref_vocab(&mut document, &mut self.vocabs.borrow_mut(), &self.store)?;
-        Ok(document)
+        self.decode_full_map(payload).map(|(_, row)| row)
     }
 
     /// Is there a row behind this key? One engine point read, no payload decode.
@@ -1361,27 +1440,40 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
     /// The check runs before any op enters the batch, so a refused merge leaves
     /// the store exactly as it was — the dynamic half included.
     pub(crate) fn merge_map(&self, key: &K, object: &Dict) -> crate::error::Result<()> {
-        let (typed, dynamic) = self.split_names(object);
+        let (typed, dynamic_patch) = self.split_names(object);
+        let has_typed = !typed.is_empty();
+        let existing = self.read_full_map(key)?;
+        let existing_dynamic = existing
+            .as_ref()
+            .map(|(full, _)| self.split_names(full).1)
+            .unwrap_or_default();
+        let mut dynamic = existing_dynamic;
+        for (name, value) in dynamic_patch.iter() {
+            dynamic.insert(name.clone(), value.clone());
+        }
         let mut batch = self.batch.borrow_mut();
         batch.clear();
-        // The event a point verb owes its subscribers (ADR-0047): the row this
-        // write leaves behind, taken before the commit and announced after it
-        // returned `Ok`, exactly as `put` does. A merge that only touches the
-        // dynamic segment leaves no row for the event to carry, so it announces
-        // nothing — this interface speaks about typed rows.
         let mut announced: Option<R> = None;
-        if !typed.is_empty() {
-            let prev = self.get_row(key)?;
-            let mut merged = prev.as_ref().map(|r| r.to_map()).unwrap_or_default();
-            merged.extend(typed);
-            let document = R::try_from_map(&merged)?;
-            self.save_with_prev_into(&mut batch, key, &document, prev.as_ref())?;
-            announced = Some(document);
-        }
-        if let Some((name, _)) = dynamic.iter().next() {
-            return Err(crate::error::Error::UnknownField {
-                name: name.to_string(),
-            });
+        if has_typed || (!dynamic_patch.is_empty() && existing.is_none()) {
+            let prev = existing.as_ref().map(|(_, row)| row);
+            let document = if has_typed {
+                let mut merged = prev.map(|row| row.to_map()).unwrap_or_default();
+                merged.extend(typed);
+                R::try_from_map(&merged)?
+            } else {
+                match prev {
+                    Some(row) => row.clone(),
+                    None => R::try_from_map(&Dict::new())?,
+                }
+            };
+            self.save_with_prev_dynamic_into(&mut batch, key, &document, prev, &dynamic)?;
+            if has_typed {
+                announced = Some(document);
+            }
+        } else if !dynamic_patch.is_empty() {
+            if let Some((_, prev)) = existing.as_ref() {
+                self.save_with_prev_dynamic_into(&mut batch, key, prev, Some(prev), &dynamic)?;
+            }
         }
         self.commit(&batch)?;
         drop(batch);
@@ -1393,44 +1485,22 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
 
     /// The `(&Variant,)` arm of [`put`](Self::put): whole-document
     /// replacement, ONE engine commit — the map IS the document.
-    ///
-    /// - Declared names rebuild the row; a declared field the map does not name
-    ///   takes the struct's default (the payload is positional — a half row
-    ///   cannot be encoded). The row's previous faces are removed.
-    /// - A map with NO declared name leaves the static segment absent, deleting
-    ///   the row if it existed. The dynamic segment is exactly the map's
-    ///   non-declared names, so a whole-document `put` of the empty object is
-    ///   [`purge`](Self::purge).
-    ///
-    /// Fallible for the same reason as the partial arm: the map is caller
-    /// data, and a declared name that carries the wrong kind is refused before
-    /// anything is written.
     pub(crate) fn replace_map(&self, key: &K, object: &Dict) -> crate::error::Result<()> {
         let (typed, dynamic) = self.split_names(object);
+        let existing = self.read_full_map(key)?;
         let mut batch = self.batch.borrow_mut();
         batch.clear();
-        // `replace` carries the same event rule as `merge`: whatever row it
-        // leaves behind (`Put`) or removes (`Delete`). A map with no declared
-        // name is `purge`'s write, so it announces what `purge` announces.
         let mut announced: Option<(crate::subscribe::Op, R)> = None;
-        if typed.is_empty() {
-            if let Some(prev) = self.get_row(key)? {
-                self.delete_into(&mut batch, key, &prev)?;
-                announced = Some((crate::subscribe::Op::Delete, prev));
+        if typed.is_empty() && dynamic.is_empty() {
+            if let Some((_, prev)) = existing.as_ref() {
+                self.delete_into(&mut batch, key, prev)?;
+                announced = Some((crate::subscribe::Op::Delete, prev.clone()));
             }
         } else {
-            // The stored row is the face-sweep source: without it the previous
-            // values' entries would dangle, exactly what `put` is allowed to do
-            // and a whole-document verb is not.
-            let prev = self.get_row(key)?;
+            let prev = existing.as_ref().map(|(_, row)| row);
             let document = R::try_from_map(&typed)?;
-            self.save_with_prev_into(&mut batch, key, &document, prev.as_ref())?;
+            self.save_with_prev_dynamic_into(&mut batch, key, &document, prev, &dynamic)?;
             announced = Some((crate::subscribe::Op::Put, document));
-        }
-        if let Some((name, _)) = dynamic.iter().next() {
-            return Err(crate::error::Error::UnknownField {
-                name: name.to_string(),
-            });
         }
         self.commit(&batch)?;
         drop(batch);

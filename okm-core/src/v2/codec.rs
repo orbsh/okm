@@ -70,6 +70,61 @@ fn acc_to_variant(v: &AccValue) -> Result<Variant, String> {
     })
 }
 
+/// Encode a full document map (declared + dynamic names) against the field-name
+/// vocabulary at `header`. Dynamic names are interned through `store` (a batch on
+/// the write path); the vocabulary is assembled from the ids actually used so a
+/// batch store never has to scan.
+pub(crate) fn encode_document_store<S: VirtualStorage + ?Sized>(
+    store: &S,
+    header: &[u8],
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    doc: &Dict,
+) -> Result<Vec<u8>, String> {
+    let mut names = BTreeSet::new();
+    collect_dynamic_names(schema, doc, &mut names);
+    if names.is_empty() {
+        let mut vocab = Vocab::new(VocabId(ACC_SCHEMA_SCOPE + 1));
+        return encode_document(schema, acc_schema, doc, &mut vocab);
+    }
+    let mut cache = crate::model::obj_vocab::Vocabulary::<u16>::new();
+    let mut door = crate::model::obj_vocab::Faces::<_, crate::model::obj_vocab::FieldNameId>::new(
+        store,
+        header,
+        crate::model::obj_vocab::FIELD_VOCAB,
+    );
+    let mut max_id: Option<u16> = None;
+    for name in names {
+        let id = cache.ensure(&mut door, &name).map_err(|e| e.to_string())?;
+        max_id = Some(max_id.map_or(id, |m| m.max(id)));
+    }
+    let max_id = max_id.unwrap_or(0);
+    let mut names_by_id = Vec::with_capacity(usize::from(max_id) + 1);
+    for id in 0..=max_id {
+        let name = cache
+            .name_of(&mut door, id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("okm v2: field vocabulary has no id {id}"))?;
+        names_by_id.push(name);
+    }
+    let mut vocab = Vocab::from_names(VocabId(ACC_SCHEMA_SCOPE + 1), names_by_id)
+        .map_err(|e| e.to_string())?;
+    encode_document(schema, acc_schema, doc, &mut vocab)
+}
+
+/// Decode a full document map (declared + dynamic names) using the field-name
+/// vocabulary at `header`.
+pub(crate) fn decode_document_store<S: VirtualStorage + ?Sized>(
+    store: &S,
+    header: &[u8],
+    schema: &CollectionSchema,
+    acc_schema: &AccSchema,
+    bytes: &[u8],
+) -> Result<Dict, String> {
+    let vocab = load_name_vocab(store, header)?;
+    decode_document(schema, acc_schema, bytes, &vocab)
+}
+
 /// Encode one document (declared + dynamic names, one flat map) as one acc value. The caller
 /// supplies the dynamic-name vocabulary scope (in okm the field-name dictionary is that table);
 /// faces whose values are missing take the okm schema defaults, matching the dynamic reader.
