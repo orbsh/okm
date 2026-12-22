@@ -278,7 +278,7 @@ Embedded-language readers (Python / Steel booths) consume the schema export and 
 
 ```toml
 [dependencies]
-okm-core = { version = "0.5", features = ["fjall"] }    # or "redb"; the async engines live in okm-async
+okm-core = { version = "0.7", features = ["fjall"] }    # or "redb"; the async engines live in okm-async
 ```
 
 - **ephemeral** (sync, always available): `EphemeralStore::new()` — okm's non-persistent mode (ADR-0072). No file, no journal, no recovery, no compaction: a packed B+tree over chunked arenas behind a read/write lock, created and dropped with the handle. Key space, scans, faces and reduces are the same as any other engine's; only durability is given up.
