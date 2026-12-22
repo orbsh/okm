@@ -150,6 +150,20 @@ fn as_unsigned(v: &Variant, max: u64) -> Option<u64> {
     match v {
         Variant::Uint(x) if *x <= max => Some(*x),
         Variant::Int(x) if *x >= 0 && (*x as u64) <= max => Some(*x as u64),
+        // A signed declaration (`i8`/`i16`/`i32`) reuses the same-width unsigned
+        // okm field kind; its negative value lands as the two's-complement image
+        // of that width and the derive's signed from_map casts it back.
+        Variant::Int(x) => {
+            let bits = (u64::from(max) + 1).trailing_zeros();
+            if bits < 64 {
+                let lo = -(1i64 << (bits - 1));
+                let hi = (1i64 << (bits - 1)) - 1;
+                if *x >= lo && *x <= hi {
+                    return Some(*x as u64 & max);
+                }
+            }
+            None
+        }
         _ => None,
     }
 }
