@@ -272,6 +272,10 @@ pub enum CodecError {
     },
     /// Invalid UTF-8 in a Str field.
     InvalidUtf8(String),
+    /// A cold payload field carries no TLV tag. The schema is caller-supplied
+    /// (it round-trips through JSON), so this is input, not an invariant — and an
+    /// untagged cold frame would encode to a payload the reader cannot walk back.
+    ColdFieldWithoutTag(String),
     /// A column could not be built (the arrow-level assembly, not the codec):
     /// carries its own text because there is no single field to point at.
     Column { what: String },
@@ -292,6 +296,10 @@ impl std::fmt::Display for CodecError {
                 )
             }
             CodecError::InvalidUtf8(n) => write!(f, "field `{n}`: invalid UTF-8"),
+            CodecError::ColdFieldWithoutTag(n) => write!(
+                f,
+                "cold field `{n}` carries no tag (the schema's cold fields are ordered TLV frames)"
+            ),
             CodecError::Column { what } => write!(f, "column: {what}"),
         }
     }
