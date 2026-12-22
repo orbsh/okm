@@ -308,41 +308,58 @@ pub mod parquet_io {
         })
     }
 
-fn wire_variant(
+fn column_variant<S: VirtualStorage>(
+    col: &dyn Array,
+    row: usize,
     field: &okm_core::model::field::FieldDesc,
-    raw: &[u8],
+    store: &mut S,
+    ns_header: &[u8],
 ) -> Result<Variant, String> {
-    let trunc = |n: usize| format!("column `{}` needs {n} byte(s), got {}", field.name, raw.len());
-    let u = |raw: &[u8]| raw.iter().fold(0u64, |a, b| (a << 8) | u64::from(*b));
+    fn as_array<'a, T: 'static>(col: &'a dyn Array, field: &str) -> Result<&'a T, String> {
+        col.as_any()
+            .downcast_ref::<T>()
+            .ok_or_else(|| format!("column `{field}`: the file's arrow type does not match the declaration"))
+    }
     Ok(match field.ty {
-        FieldType::U8 => Variant::U64(u(raw)),
-        FieldType::U16 => Variant::U64(u(raw)),
-        FieldType::U32 => Variant::U64(u(raw)),
-        FieldType::U64 => Variant::U64(u(raw)),
-        FieldType::FixedBytes => Variant::Bytes(raw.to_vec()),
-        FieldType::Str => Variant::Str(
-            std::str::from_utf8(raw)
-                .map_err(|e| format!("column `{}`: {e}", field.name))?
-                .to_string(),
-        ),
-        FieldType::Bytes => Variant::Bytes(raw.to_vec()),
-        FieldType::VarInt => {
-            if raw.is_empty() {
-                return Err(trunc(1));
+        FieldType::Vocab(id_slot) => {
+            let labels = as_array::<arrow::array::StringArray>(col, &field.name)?;
+            if labels.is_null(row) {
+                return Err(format!(
+                    "column `{}` row {}: NULL label — the source row names an id its vocabulary does not define; refusing to invent one",
+                    field.name, row
+                ));
             }
-            Variant::U64(okm_core::VarInt::<u64>::decode(raw).0)
+            let faces = okm_core::model::obj_vocab::VocabFaces::from_id_slot(id_slot);
+            let raw = okm_core::model::obj_vocab::vocab_id(
+                store,
+                ns_header,
+                faces,
+                field.width,
+                labels.value(row),
+            )
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "column `{}`: no vocabulary id width matches {} byte(s)",
+                    field.name, field.width
+                )
+            })?;
+            Variant::U64(raw.iter().fold(0u64, |a, b| (a << 8) | u64::from(*b)))
         }
-        FieldType::Quant(p) => {
-            let arr: [u8; 8] = raw.try_into().map_err(|_| trunc(8))?;
-            Variant::F64(okm_core::dequantize(i64::from_be_bytes(arr), p))
+        FieldType::U8 => Variant::U64(u64::from(as_array::<arrow::array::UInt8Array>(col, &field.name)?.value(row))),
+        FieldType::U16 => Variant::U64(u64::from(as_array::<arrow::array::UInt16Array>(col, &field.name)?.value(row))),
+        FieldType::U32 => Variant::U64(u64::from(as_array::<arrow::array::UInt32Array>(col, &field.name)?.value(row))),
+        FieldType::U64 => Variant::U64(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
+        FieldType::FixedBytes | FieldType::Bytes | FieldType::Vector(_) => {
+            Variant::Bytes(as_array::<arrow::array::BinaryArray>(col, &field.name)?.value(row).to_vec())
         }
-        FieldType::Vocab(_) => Variant::U64(u(raw)),
-        FieldType::Offset(base) => {
-            let arr: [u8; 4] = raw.try_into().map_err(|_| trunc(4))?;
-            Variant::I64(base + u64::from(u32::from_be_bytes(arr)) as i64)
-        }
-        FieldType::Uuid4 | FieldType::Uuid7 => Variant::Bytes(raw.to_vec()),
-        FieldType::Vector(_) => Variant::Bytes(raw.to_vec()),
+        FieldType::Str => Variant::Str(as_array::<arrow::array::StringArray>(col, &field.name)?.value(row).to_string()),
+        FieldType::VarInt => Variant::U64(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
+        FieldType::Quant(_) => Variant::F64(as_array::<arrow::array::Float64Array>(col, &field.name)?.value(row)),
+        FieldType::Offset(_) => Variant::I64(as_array::<arrow::array::Int64Array>(col, &field.name)?.value(row)),
+        FieldType::Uuid4 | FieldType::Uuid7 => Variant::Bytes(
+            as_array::<arrow::array::FixedSizeBinaryArray>(col, &field.name)?.value(row).to_vec(),
+        ),
     })
 }
 
@@ -557,9 +574,7 @@ fn wire_variant(
             for (fi, f) in row_fields.iter().enumerate() {
                 let col = batch.column(nkey + fi);
                 for (document, map) in maps.iter_mut().enumerate() {
-                    let wb = wire_bytes(col, document, f, store, &ns_header)
-                        .map_err(parquet::errors::ParquetError::General)?;
-                    let value = wire_variant(f, &wb)
+                    let value = column_variant(col, document, f, store, &ns_header)
                         .map_err(parquet::errors::ParquetError::General)?;
                     map.insert(f.name.to_string(), value);
                 }
@@ -832,9 +847,13 @@ fn wire_variant(
                     // ARE the edge (ADR-0067). Nothing to read for a number.
                     let mut map = Dict::new();
                     for (fi, f) in row_fields.iter().enumerate() {
-                        let wb =
-                            wire_bytes(batch.column(c_payload[fi]), row, f, store, &ns_header)?;
-                        let value = wire_variant(f, &wb)?;
+                        let value = column_variant(
+                            batch.column(c_payload[fi]),
+                            row,
+                            f,
+                            store,
+                            &ns_header,
+                        )?;
                         map.insert(f.name.to_string(), value);
                     }
                     heads.push(EdgeHead {
