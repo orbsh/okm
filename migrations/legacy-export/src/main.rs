@@ -28,14 +28,21 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (store_dir, out_dir) = match args.as_slice() {
-        [store, out] => (PathBuf::from(store), PathBuf::from(out)),
+    let (store_dir, out_dir, keyspace) = match args.as_slice() {
+        [store, out] => (PathBuf::from(store), PathBuf::from(out), "okm".to_string()),
+        [store, out, keyspace] => (
+            PathBuf::from(store),
+            PathBuf::from(out),
+            keyspace.clone(),
+        ),
         _ => {
-            return Err("usage: legacy-export <fjall-store-dir> <out-dir>".to_string());
+            return Err(
+                "usage: legacy-export <fjall-store-dir> <out-dir> [keyspace]".to_string(),
+            );
         }
     };
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let store = FjallStore::open(&store_dir, "okm").map_err(|e| e.to_string())?;
+    let store = FjallStore::open(&store_dir, &keyspace).map_err(|e| e.to_string())?;
 
     // Discover tables from their meta rows: [ns 2B][0x1F] (the meta face is unchanged).
     let mut headers: Vec<[u8; 2]> = Vec::new();
