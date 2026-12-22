@@ -272,7 +272,7 @@ fn merge_of_a_declared_field_is_one_engine_commit() {
 
     t.put(
         &k,
-        &Variant::Map(map_of(&[("amount", okm_value::Variant::U64(9))])),
+        &Variant::Map(map_of(&[("amount", okm_value::Variant::Uint(9))])),
     )
     .unwrap();
 
@@ -308,14 +308,14 @@ fn the_verbs_take_a_shared_handle_and_still_commit_once_each() {
         t.put(&k, &row(7)).unwrap();
         t.put(
             &k,
-            &Variant::Map(map_of(&[("amount", okm_value::Variant::U64(2))])),
+            &Variant::Map(map_of(&[("amount", okm_value::Variant::Uint(2))])),
         )
         .unwrap();
         t.put(
             &k,
             (&Variant::Map(map_of(&[(
                 "amount",
-                okm_value::Variant::U64(3),
+                okm_value::Variant::Uint(3),
             )])),),
         )
         .unwrap();

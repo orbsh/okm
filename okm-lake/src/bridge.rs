@@ -202,13 +202,10 @@ fn push_variant<B: parquet_variant::VariantBuilderExt>(b: &mut B, v: &Variant) {
     match v {
         Variant::Null => b.append_null(),
         Variant::Bool(x) => b.append_value(*x),
-        // Every unsigned width is one number to the Parquet Variant API (which is
-        // signed): the declaration, not the variant, says how wide the field is.
-        Variant::U8(x) => b.append_value(i64::from(*x)),
-        Variant::U16(x) => b.append_value(i64::from(*x)),
-        Variant::U32(x) => b.append_value(i64::from(*x)),
-        Variant::U64(x) => b.append_value(*x as i64),
-        Variant::I64(x) => b.append_value(*x),
+        // Unsigned numbers widen to Parquet's signed Variant integer; the
+        // declaration, not the value, carries the width.
+        Variant::Uint(x) => b.append_value(*x as i64),
+        Variant::Int(x) => b.append_value(*x),
         Variant::F64(x) => b.append_value(*x),
         Variant::Str(sv) => b.append_value(sv.as_str()),
         Variant::Bytes(bv) => b.append_value(bv.as_slice()),

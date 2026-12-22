@@ -126,10 +126,10 @@ fn schema_export_matches_declaration() {
 
 fn sample_values() -> Dict {
     let mut m = Dict::new();
-    m.insert("org_id".into(), Value::U32(0x0A0B_0C0D));
-    m.insert("user_id".into(), Value::U64(0x1122_3344_5566_7788));
-    m.insert("level".into(), Value::U32(9));
-    m.insert("score".into(), Value::U16(500));
+    m.insert("org_id".into(), Value::Uint(0x0A0B_0C0D));
+    m.insert("user_id".into(), Value::Uint(0x1122_3344_5566_7788));
+    m.insert("level".into(), Value::Uint(9));
+    m.insert("score".into(), Value::Uint(500));
     m.insert("name".into(), Value::Str("alice".into()));
     m
 }
@@ -162,10 +162,10 @@ fn wrapped_row() -> Wrapped {
 
 fn wrapped_values() -> Dict {
     let mut m = Dict::new();
-    m.insert("n".into(), Value::U32(7));
-    m.insert("created".into(), Value::I64(1_700_000_050));
+    m.insert("n".into(), Value::Uint(7));
+    m.insert("created".into(), Value::Int(1_700_000_050));
     m.insert("price".into(), Value::F64(12.345));
-    m.insert("views".into(), Value::U64(300));
+    m.insert("views".into(), Value::Uint(300));
     m
 }
 

@@ -61,20 +61,20 @@ fn coerce_declared(
             continue;
         };
         let int = match value {
-            Variant::I64(n) => Some(*n),
-            Variant::U64(n) => i64::try_from(*n).ok(),
+            Variant::Int(n) => Some(*n),
+            Variant::Uint(n) => i64::try_from(*n).ok(),
             _ => None,
         };
         let converted = match f.ty {
-            FieldType::U8 => int.and_then(|n| u8::try_from(n).ok()).map(Variant::U8),
-            FieldType::U16 => int.and_then(|n| u16::try_from(n).ok()).map(Variant::U16),
-            FieldType::U32 => int.and_then(|n| u32::try_from(n).ok()).map(Variant::U32),
+            FieldType::U8 => int.and_then(|n| u8::try_from(n).ok()).map(|n| Variant::Uint(u64::from(n))),
+            FieldType::U16 => int.and_then(|n| u16::try_from(n).ok()).map(|n| Variant::Uint(u64::from(n))),
+            FieldType::U32 => int.and_then(|n| u32::try_from(n).ok()).map(|n| Variant::Uint(u64::from(n))),
             FieldType::U64 => int
                 .and_then(|n| u64::try_from(n).ok())
-                .map(Variant::U64),
+                .map(Variant::Uint),
             FieldType::VarInt => int
                 .and_then(|n| u64::try_from(n).ok())
-                .map(Variant::U64),
+                .map(Variant::Uint),
             _ => None,
         };
         if let Some(v) = converted {

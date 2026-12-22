@@ -1638,16 +1638,16 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         if is_signed {
             // Signed integers lift as Int (two's complement preserved).
             to_map_arms.extend(quote! {
-                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::I64(self.#id as i64));
+                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Int(self.#id as i64));
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::I64(v)) => {
+                    Some(::okm_core::okm_value::Variant::Int(v)) => {
                         <#t as ::core::convert::TryFrom<i64>>::try_from(*v).map_err(|_| {
                             ::okm_core::error::Error::bad_value(#name, stringify!(#t), *v)
                         })?
                     }
-                    Some(::okm_core::okm_value::Variant::U64(v)) => *v as #t,
+                    Some(::okm_core::okm_value::Variant::Uint(v)) => *v as #t,
                     None => #dflt,
                     Some(__okm_got) => {
                         return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
@@ -1752,11 +1752,11 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         } else if is_varint {
             // VarInt<T>(pub T): lift the inner integer.
             to_map_arms.extend(quote! {
-                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::U64(self.#id.0 as u64));
+                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Uint(self.#id.0 as u64));
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::U64(v)) => {
+                    Some(::okm_core::okm_value::Variant::Uint(v)) => {
                         ::okm_core::VarInt::from_dyn(*v)
                     }
                     None => #dflt,
@@ -1787,7 +1787,7 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             to_map_arms.extend(quote! {
                 out.insert(#name.to_string(), match self.#id.as_str() {
                     Some(s) => ::okm_core::okm_value::Variant::Str(s.to_string()),
-                    None => ::okm_core::okm_value::Variant::U64(
+                    None => ::okm_core::okm_value::Variant::Uint(
                         self.#id.id()
                             .map(|i| u64::try_from(::okm_core::Id::as_u128(i)).unwrap_or(0))
                             .unwrap_or(0)
@@ -1799,7 +1799,7 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                     Some(::okm_core::okm_value::Variant::Str(v)) => {
                         ::okm_core::Vocab::<#id_ty>::of(v.clone())
                     }
-                    Some(::okm_core::okm_value::Variant::U64(v)) => {
+                    Some(::okm_core::okm_value::Variant::Uint(v)) => {
                         // The unresolved form `to_map` emits (an id without its
                         // label): narrowing checks the width, because a wrapped
                         // id would name another label.
@@ -1902,11 +1902,11 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         } else if is_offset {
             // Offset(pub i64): the absolute value IS the semantics.
             to_map_arms.extend(quote! {
-                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::I64(self.#id.0));
+                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Int(self.#id.0));
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::I64(v)) => #t(*v),
+                    Some(::okm_core::okm_value::Variant::Int(v)) => #t(*v),
                     None => #dflt,
                     Some(__okm_got) => {
                         return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
@@ -1948,13 +1948,13 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             let signed = inner.starts_with('i');
             if signed {
                 to_map_arms.extend(quote! {
-                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::I64(
+                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Int(
                         self.#id.0 as i64
                     ));
                 });
                 from_map_arms.extend(quote! {
                     #id: match map.get(#name) {
-                        Some(::okm_core::okm_value::Variant::I64(v)) => {
+                        Some(::okm_core::okm_value::Variant::Int(v)) => {
                             let logical = <#inner_ty as ::core::convert::TryFrom<i64>>::try_from(*v)
                                 .map_err(|_| ::okm_core::error::Error::bad_value(
                                     #name,
@@ -1963,7 +1963,7 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                                 ))?;
                             ::okm_core::Reverse(logical)
                         }
-                        Some(::okm_core::okm_value::Variant::U64(v)) => {
+                        Some(::okm_core::okm_value::Variant::Uint(v)) => {
                             ::okm_core::Reverse(*v as #inner_ty)
                         }
                         None => #dflt,
@@ -1974,13 +1974,13 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 });
             } else {
                 to_map_arms.extend(quote! {
-                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::U64(
+                    out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Uint(
                         self.#id.0 as u64
                     ));
                 });
                 from_map_arms.extend(quote! {
                     #id: match map.get(#name) {
-                        Some(::okm_core::okm_value::Variant::U64(v)) => {
+                        Some(::okm_core::okm_value::Variant::Uint(v)) => {
                             let logical = <#inner_ty as ::core::convert::TryFrom<u64>>::try_from(*v)
                                 .map_err(|_| ::okm_core::error::Error::bad_value(
                                     #name,
@@ -2092,11 +2092,11 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
         } else {
             // Unsigned integers (u8/u16/u32/u64): the common hot path.
             to_map_arms.extend(quote! {
-                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::U64(self.#id as u64));
+                out.insert(#name.to_string(), ::okm_core::okm_value::Variant::Uint(self.#id as u64));
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::U64(v)) => {
+                    Some(::okm_core::okm_value::Variant::Uint(v)) => {
                         <#t as ::core::convert::TryFrom<u64>>::try_from(*v).map_err(|_| {
                             ::okm_core::error::Error::bad_value(#name, stringify!(#t), *v)
                         })?
@@ -2331,7 +2331,7 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             let name = fid.to_string();
             quote! {
                 if let Some(id) = self.#fid.id() {
-                    map.insert(#name.to_string(), ::okm_core::okm_value::Variant::U64(
+                    map.insert(#name.to_string(), ::okm_core::okm_value::Variant::Uint(
                         ::okm_core::Id::as_u128(id) as u64,
                     ));
                 }

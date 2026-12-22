@@ -357,14 +357,27 @@ fn encode_fixed(ty: crate::field::FieldType, v: &Value, buf: &mut Vec<u8>) -> Re
     use crate::field::FieldType as FT;
     let unexpected = |want: &str| format!("field type {want:?} does not take {v:?}");
     match (ty, v) {
-        (FT::U8, Value::U8(n)) => buf.push(*n),
-        (FT::U16, Value::U16(n)) => buf.extend_from_slice(&n.to_be_bytes()),
-        (FT::U32, Value::U32(n)) => buf.extend_from_slice(&n.to_be_bytes()),
-        (FT::U64, Value::U64(n)) => buf.extend_from_slice(&n.to_be_bytes()),
+        (FT::U8, Value::Uint(n)) => {
+            buf.push(u8::try_from(*n).map_err(|_| format!("{n} overflows U8"))?);
+        }
+        (FT::U16, Value::Uint(n)) => {
+            let n = u16::try_from(*n).map_err(|_| format!("{n} overflows U16"))?;
+            buf.extend_from_slice(&n.to_be_bytes());
+        }
+        (FT::U32, Value::Uint(n)) => {
+            let n = u32::try_from(*n).map_err(|_| format!("{n} overflows U32"))?;
+            buf.extend_from_slice(&n.to_be_bytes());
+        }
+        (FT::U64, Value::Uint(n)) => buf.extend_from_slice(&n.to_be_bytes()),
         (FT::FixedBytes, Value::Bytes(b)) => buf.extend_from_slice(b),
         (FT::Vocab(_), Value::Bytes(b)) => buf.extend_from_slice(b),
-        (FT::Vocab(_), Value::U8(n)) => buf.push(*n),
-        (FT::Vocab(_), Value::U16(n)) => buf.extend_from_slice(&n.to_be_bytes()),
+        (FT::Vocab(_), Value::Uint(n)) => {
+            if let Ok(b) = u8::try_from(*n) {
+                buf.push(b);
+            } else {
+                buf.extend_from_slice(&n.to_be_bytes());
+            }
+        }
         _ => return Err(unexpected("fixed-width")),
     }
     Ok(())
@@ -599,15 +612,10 @@ pub fn path_index_entries(
 
 /// Encode one resolved path value into the entry's indexed segment.
 ///
-/// The unsigned kinds are coerced, not matched strictly: the dynamic READ
-/// side collapses every unsigned kind to `U64` (`dyn_value_to_value`:
-/// `Variant::U64` → `Value::U64`), so a value written as `U32(1)`
-/// comes back as `U64(1)`. An entry's bytes must be a function of the
-/// stored value alone — a strict variant match would make the written map
-/// and the read-back map produce DIFFERENT entry keys, and the overwrite
-/// sweep (which recomputes keys from the read-back map) would silently
-/// leave the old entry behind. Out-of-range values produce no entry (the
-/// same empty-result rule as a missing path).
+/// Integer width comes from the declared field type, not from the value; the
+/// encoder checks the value fits the declaration and writes the declared width.
+/// Out-of-range values produce no entry (the same empty-result rule as a
+/// missing path).
 fn encode_index_value(
     ty: crate::field::FieldType,
     v: &Value,
@@ -615,22 +623,7 @@ fn encode_index_value(
 ) -> Result<(), String> {
     use crate::field::FieldType as FT;
     match ty {
-        FT::U8 | FT::U16 | FT::U32 | FT::U64 => {
-            let n = match v {
-                Value::U8(n) => *n as u64,
-                Value::U16(n) => *n as u64,
-                Value::U32(n) => *n as u64,
-                Value::U64(n) => *n,
-                other => return Err(format!("field type {ty:?} does not take {other:?}")),
-            };
-            let narrowed = match ty {
-                FT::U8 => Value::U8(u8::try_from(n).map_err(|_| format!("{n} overflows U8"))?),
-                FT::U16 => Value::U16(u16::try_from(n).map_err(|_| format!("{n} overflows U16"))?),
-                FT::U32 => Value::U32(u32::try_from(n).map_err(|_| format!("{n} overflows U32"))?),
-                _ => Value::U64(n),
-            };
-            encode_fixed(ty, &narrowed, buf)
-        }
+        FT::U8 | FT::U16 | FT::U32 | FT::U64 => encode_fixed(ty, v, buf),
         FT::Str => encode_variable(ty, v, buf),
         FT::FixedBytes | FT::Vocab(_) => encode_fixed(ty, v, buf),
         other => Err(format!("path index value type {other:?} has no encoding")),

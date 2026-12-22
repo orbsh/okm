@@ -264,8 +264,8 @@ fn the_graph_writes_into_the_store_the_collection_was_given() {
 
     // The document table still works beside it: both faces, one keyspace.
     let mut doc = Dict::new();
-    doc.insert("id".into(), Variant::U64(1));
-    doc.insert("count".into(), Variant::U64(42));
+    doc.insert("id".into(), Variant::Uint(1));
+    doc.insert("count".into(), Variant::Uint(42));
     collection
         .put_doc(&1u64.to_be_bytes(), &doc, false)
         .unwrap_or_else(|e| panic!("collection put: {e}"));
@@ -274,7 +274,7 @@ fn the_graph_writes_into_the_store_the_collection_was_given() {
             .fetch_doc(&1u64.to_be_bytes())
             .expect("collection read")
             .and_then(|m| m.get("count").cloned()),
-        Some(Variant::U64(42))
+        Some(Variant::Uint(42))
     );
     // ... and the graph's row survived the collection's write.
     let written = key(&g, person(1), org(1), "works_at");
@@ -293,7 +293,7 @@ fn a_write_is_visible_after_incorporate() {
     let g = graph();
     let mut fragment = DynFragment::new([
         Decl::edge(DynEdge {
-            attrs: attrs(&[("since", Variant::U64(2020))]),
+            attrs: attrs(&[("since", Variant::Uint(2020))]),
             ..edge(person(1), org(9), "works_at")
         }),
         Decl::edge(edge(person(2), org(9), "works_at")),
@@ -326,7 +326,7 @@ fn a_write_is_visible_after_incorporate() {
         first.predicate, "works_at",
         "the predicate resolves to its name, never a bare id"
     );
-    assert_eq!(first.attrs.get("since"), Some(&Variant::U64(2020)));
+    assert_eq!(first.attrs.get("since"), Some(&Variant::Uint(2020)));
     assert_eq!(
         report.edges[0],
         key(&g, person(1), org(9), "works_at"),
@@ -889,8 +889,8 @@ fn a_collection_key_set_fetches_the_assembled_document() {
     // `id`/`count` are declared (the primary row); `label` is not, so the write
     // lands it in the dynamic segment — the exact shape a merge produces.
     let mut doc = Dict::new();
-    doc.insert("id".into(), Variant::U64(9));
-    doc.insert("count".into(), Variant::U64(3));
+    doc.insert("id".into(), Variant::Uint(9));
+    doc.insert("count".into(), Variant::Uint(3));
     doc.insert("label".into(), Variant::Str("merged".into()));
     collection
         .put_doc(&pkey, &doc, false)
@@ -907,7 +907,7 @@ fn a_collection_key_set_fetches_the_assembled_document() {
     };
     assert_eq!(
         document.get("count"),
-        Some(&Variant::U64(3)),
+        Some(&Variant::Uint(3)),
         "the declared field rides the primary row"
     );
     assert_eq!(

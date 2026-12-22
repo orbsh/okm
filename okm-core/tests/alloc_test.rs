@@ -166,7 +166,7 @@ fn a_warm_map_merge_is_inside_its_allocation_ceiling() {
     col.put(&key, &doc).unwrap();
 
     let mut patch = okm_value::Dict::new();
-    patch.insert("score".to_string(), okm_value::Variant::U64(9));
+    patch.insert("score".to_string(), okm_value::Variant::Uint(9));
     let patch = okm_value::Variant::Map(patch);
     let count = allocations(|| col.put(&key, &patch).unwrap());
 
@@ -248,8 +248,8 @@ fn plan_table() -> okm_core::model::dynamic_collection::DynamicCollection<TestSt
 
 fn plan_row(id: u64) -> okm_value::Dict {
     let mut map = okm_value::Dict::new();
-    map.insert("level".into(), okm_value::Variant::U32(3));
-    map.insert("tag".into(), okm_value::Variant::U64(id));
+    map.insert("level".into(), okm_value::Variant::Uint(3));
+    map.insert("tag".into(), okm_value::Variant::Uint(id));
     map.insert("name".into(), okm_value::Variant::Str(format!("row {id}")));
     map
 }

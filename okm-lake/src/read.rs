@@ -714,10 +714,10 @@ fn as_dynamic(value: &parquet_variant::Variant<'_, '_>) -> Result<Variant> {
         return Ok(Variant::Bytes(x.to_vec()));
     }
     if let Some(x) = value.as_int64() {
-        return Ok(Variant::I64(x));
+        return Ok(Variant::Int(x));
     }
     if let Some(x) = value.as_u64() {
-        return Ok(Variant::U64(x));
+        return Ok(Variant::Uint(x));
     }
     if let Some(x) = value.as_f64() {
         return Ok(Variant::F64(x));

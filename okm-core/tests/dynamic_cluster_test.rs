@@ -225,7 +225,7 @@ fn every_cluster_face_round_trips_at_the_adr_layout() {
                 person(1),
                 org(9),
                 "works_at",
-                attrs(&[("since", Variant::U64(2020))]),
+                attrs(&[("since", Variant::Uint(2020))]),
             )),
             Decl::edge(edge(person(2), org(9), "works_at")),
         ]);
@@ -369,7 +369,7 @@ fn a_double_add_is_one_row_and_leaves_the_attributes_standing() {
                 person(1),
                 org(1),
                 "works_at",
-                attrs(&[("since", Variant::U64(2020))]),
+                attrs(&[("since", Variant::Uint(2020))]),
             )),
             Decl::edge(edge(person(2), org(2), "works_at")),
         ]);
@@ -424,7 +424,7 @@ fn a_double_add_is_one_row_and_leaves_the_attributes_standing() {
                 .expect("edge")
                 .attrs
                 .get("since"),
-            Some(&Variant::U64(2020)),
+            Some(&Variant::Uint(2020)),
             "{engine}: the Dict payload stands"
         );
         assert_eq!(
@@ -1344,7 +1344,7 @@ fn an_edge_hook_keeps_the_newer_frame_across_a_reassertion() {
     fn newest(stored: &Dict, declared: &Dict) -> Dict {
         fn ts(row: &Dict) -> u64 {
             match row.get("ts") {
-                Some(Variant::U64(ts)) => *ts,
+                Some(Variant::Uint(ts)) => *ts,
                 _ => 0,
             }
         }
@@ -1362,7 +1362,7 @@ fn an_edge_hook_keeps_the_newer_frame_across_a_reassertion() {
             org(1),
             "works_at",
             attrs(&[
-                ("ts", Variant::U64(10)),
+                ("ts", Variant::Uint(10)),
                 ("label", Variant::Str("old".into())),
             ]),
         ))]);
@@ -1379,7 +1379,7 @@ fn an_edge_hook_keeps_the_newer_frame_across_a_reassertion() {
             org(1),
             "works_at",
             attrs(&[
-                ("ts", Variant::U64(4)),
+                ("ts", Variant::Uint(4)),
                 ("label", Variant::Str("stale".into())),
             ]),
         ))]);
@@ -1388,7 +1388,7 @@ fn an_edge_hook_keeps_the_newer_frame_across_a_reassertion() {
         let stored = g.get_edge(&id).expect("read").expect("edge");
         assert_eq!(
             stored.attrs.get("ts"),
-            Some(&Variant::U64(10)),
+            Some(&Variant::Uint(10)),
             "{engine}: the stored frame survived a declaration with an older ts"
         );
         assert_eq!(
@@ -1403,7 +1403,7 @@ fn an_edge_hook_keeps_the_newer_frame_across_a_reassertion() {
             org(1),
             "works_at",
             attrs(&[
-                ("ts", Variant::U64(11)),
+                ("ts", Variant::Uint(11)),
                 ("label", Variant::Str("new".into())),
             ]),
         ))]);
@@ -1412,7 +1412,7 @@ fn an_edge_hook_keeps_the_newer_frame_across_a_reassertion() {
         let stored = g.get_edge(&id).expect("read").expect("edge");
         assert_eq!(
             stored.attrs.get("ts"),
-            Some(&Variant::U64(11)),
+            Some(&Variant::Uint(11)),
             "{engine}: the newer frame won"
         );
         assert_eq!(

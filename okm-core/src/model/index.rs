@@ -385,7 +385,7 @@ pub trait Document: Sized + Clone {
                 crate::field::FieldType::Vocab(_) => {
                     if let okm_value::Variant::Bytes(raw) = value {
                         let id = raw.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64);
-                        *value = okm_value::Variant::U64(id);
+                        *value = okm_value::Variant::Uint(id);
                     }
                 }
                 crate::field::FieldType::U8
@@ -393,14 +393,11 @@ pub trait Document: Sized + Clone {
                 | crate::field::FieldType::U32
                 | crate::field::FieldType::U64 => {
                     let as_u64 = match value {
-                        okm_value::Variant::U8(x) => Some(*x as u64),
-                        okm_value::Variant::U16(x) => Some(*x as u64),
-                        okm_value::Variant::U32(x) => Some(*x as u64),
-                        okm_value::Variant::U64(x) => Some(*x),
+                        okm_value::Variant::Uint(x) => Some(*x),
                         _ => None,
                     };
                     if let Some(x) = as_u64 {
-                        *value = okm_value::Variant::U64(x);
+                        *value = okm_value::Variant::Uint(x);
                     }
                 }
                 _ => {}

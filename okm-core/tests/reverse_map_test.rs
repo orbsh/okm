@@ -35,12 +35,12 @@ fn reverse_fields_carry_the_logical_value_in_the_map() {
     let m = doc.to_map();
     assert_eq!(
         m.get("ts"),
-        Some(&okm_value::Variant::U64(1_700)),
+        Some(&okm_value::Variant::Uint(1_700)),
         "u64 inner: the map holds the value, not its complement"
     );
     assert_eq!(
         m.get("skew"),
-        Some(&okm_value::Variant::I64(-5)),
+        Some(&okm_value::Variant::Int(-5)),
         "i64 inner: signed values survive (the wire transform is bias-then-flip)"
     );
     let back = Beat::try_from_map(&m).unwrap();

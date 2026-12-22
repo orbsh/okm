@@ -344,19 +344,19 @@ fn column_variant<S: VirtualStorage>(
                     field.name, field.width
                 )
             })?;
-            Variant::U64(raw.iter().fold(0u64, |a, b| (a << 8) | u64::from(*b)))
+            Variant::Uint(raw.iter().fold(0u64, |a, b| (a << 8) | u64::from(*b)))
         }
-        FieldType::U8 => Variant::U64(u64::from(as_array::<arrow::array::UInt8Array>(col, &field.name)?.value(row))),
-        FieldType::U16 => Variant::U64(u64::from(as_array::<arrow::array::UInt16Array>(col, &field.name)?.value(row))),
-        FieldType::U32 => Variant::U64(u64::from(as_array::<arrow::array::UInt32Array>(col, &field.name)?.value(row))),
-        FieldType::U64 => Variant::U64(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
+        FieldType::U8 => Variant::Uint(u64::from(as_array::<arrow::array::UInt8Array>(col, &field.name)?.value(row))),
+        FieldType::U16 => Variant::Uint(u64::from(as_array::<arrow::array::UInt16Array>(col, &field.name)?.value(row))),
+        FieldType::U32 => Variant::Uint(u64::from(as_array::<arrow::array::UInt32Array>(col, &field.name)?.value(row))),
+        FieldType::U64 => Variant::Uint(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
         FieldType::FixedBytes | FieldType::Bytes | FieldType::Vector(_) => {
             Variant::Bytes(as_array::<arrow::array::BinaryArray>(col, &field.name)?.value(row).to_vec())
         }
         FieldType::Str => Variant::Str(as_array::<arrow::array::StringArray>(col, &field.name)?.value(row).to_string()),
-        FieldType::VarInt => Variant::U64(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
+        FieldType::VarInt => Variant::Uint(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
         FieldType::Quant(_) => Variant::F64(as_array::<arrow::array::Float64Array>(col, &field.name)?.value(row)),
-        FieldType::Offset(_) => Variant::I64(as_array::<arrow::array::Int64Array>(col, &field.name)?.value(row)),
+        FieldType::Offset(_) => Variant::Int(as_array::<arrow::array::Int64Array>(col, &field.name)?.value(row)),
         FieldType::Uuid4 | FieldType::Uuid7 => Variant::Bytes(
             as_array::<arrow::array::FixedSizeBinaryArray>(col, &field.name)?.value(row).to_vec(),
         ),
@@ -689,10 +689,10 @@ fn column_variant<S: VirtualStorage>(
             return DV::Str(s.to_string());
         }
         if let Some(u) = v.as_u64() {
-            return DV::U64(u);
+            return DV::Uint(u);
         }
         if let Some(i) = v.as_int64() {
-            return DV::I64(i);
+            return DV::Int(i);
         }
         if let Some(f) = v.as_f64() {
             return DV::F64(f);
@@ -946,10 +946,10 @@ fn column_variant<S: VirtualStorage>(
             return Variant::Bytes(b.to_vec());
         }
         if let Some(u) = v.as_u64() {
-            return Variant::U64(u);
+            return Variant::Uint(u);
         }
         if let Some(i) = v.as_int64() {
-            return Variant::I64(i);
+            return Variant::Int(i);
         }
         if let Some(f) = v.as_f64() {
             return Variant::F64(f);

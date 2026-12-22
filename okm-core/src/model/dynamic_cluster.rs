@@ -195,10 +195,7 @@ pub fn interned_kinds<S: VirtualStorage + ?Sized>(
 
 fn count_of(payload: &Dict, name: &str) -> u64 {
     match payload.get(name) {
-        Some(Variant::U8(v)) => u64::from(*v),
-        Some(Variant::U16(v)) => u64::from(*v),
-        Some(Variant::U32(v)) => u64::from(*v),
-        Some(Variant::U64(v)) => *v,
+        Some(Variant::Uint(v)) => *v,
         _ => 0,
     }
 }
@@ -1435,10 +1432,10 @@ impl DynFragment {
             // The counts are stamped LAST, so an `on_*_set_conflict` that
             // writes the same name cannot make the row disagree with its rows.
             if !delete_row {
-                payload.insert(MEMBER_COUNT.to_string(), Variant::U64(members.len() as u64));
+                payload.insert(MEMBER_COUNT.to_string(), Variant::Uint(members.len() as u64));
                 payload.insert(
                     NODE_COUNT.to_string(),
-                    Variant::U64(node_members.len() as u64),
+                    Variant::Uint(node_members.len() as u64),
                 );
             }
             let parent = if delete_row {

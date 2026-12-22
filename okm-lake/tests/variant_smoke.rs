@@ -31,7 +31,7 @@ fn variant_build_smoke() {
     // Build one Variant object from a Variant tree (the shape the
     // dynamic segment's frames decode to).
     let mut obj = Dict::new();
-    obj.insert("score".into(), Variant::U64(99));
+    obj.insert("score".into(), Variant::Uint(99));
     obj.insert(
         "tags".into(),
         Variant::Array(vec![Variant::Str("a".into()), Variant::Str("b".into())]),
@@ -39,7 +39,7 @@ fn variant_build_smoke() {
     obj.insert(
         "nested".into(),
         Variant::Map(Dict::from([
-            ("x".into(), Variant::I64(-3)),
+            ("x".into(), Variant::Int(-3)),
             ("flag".into(), Variant::Bool(true)),
         ])),
     );
@@ -48,11 +48,8 @@ fn variant_build_smoke() {
         match v {
             Variant::Null => b.append_null(),
             Variant::Bool(x) => b.append_value(*x),
-            Variant::U8(x) => b.append_value(i64::from(*x)),
-            Variant::U16(x) => b.append_value(i64::from(*x)),
-            Variant::U32(x) => b.append_value(i64::from(*x)),
-            Variant::U64(x) => b.append_value(*x as i64),
-            Variant::I64(x) => b.append_value(*x),
+            Variant::Uint(x) => b.append_value(*x as i64),
+            Variant::Int(x) => b.append_value(*x),
             Variant::F64(x) => b.append_value(*x),
             Variant::Str(sv) => b.append_value(sv.as_str()),
             Variant::Bytes(bv) => b.append_value(bv.as_slice()),

@@ -111,7 +111,7 @@ fn a_name_may_live_in_the_key_and_in_the_payload() {
     let doc = doc_of(&table, &key(101)).unwrap().unwrap();
     assert_eq!(
         doc.get("user_id"),
-        Some(&Variant::U64(999)),
+        Some(&Variant::Uint(999)),
         "the map carries the payload copy, never the key's"
     );
 }

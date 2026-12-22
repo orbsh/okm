@@ -90,7 +90,7 @@ fn merge_of_a_declared_field_is_an_rmw_and_cleans_the_old_face() {
         1
     );
 
-    t.put(&key(1), &Variant::Map(dmap(&[("level", Variant::U64(30))])))
+    t.put(&key(1), &Variant::Map(dmap(&[("level", Variant::Uint(30))])))
         .unwrap();
 
     let row = t.get_row(&key(1)).unwrap().unwrap();
@@ -121,7 +121,7 @@ fn merge_of_a_declared_field_is_an_rmw_and_cleans_the_old_face() {
 fn from_map_defaults_an_absent_name() {
     use okm_core::Document;
     // 缺失的名字是版本演进的正常形态（旧 map 本来就没有这个字段）：取声明默认。
-    let doc = User::try_from_map(&dmap(&[("level", Variant::U64(7))])).unwrap();
+    let doc = User::try_from_map(&dmap(&[("level", Variant::Uint(7))])).unwrap();
     assert_eq!(
         doc,
         User {
@@ -147,7 +147,7 @@ fn from_map_refuses_a_value_that_does_not_fit_the_declared_width() {
     use okm_core::Document;
     // 种类对、宽度不对：截断和填默认一样是凭空造数据。
     let err =
-        User::try_from_map(&dmap(&[("level", Variant::U64(u32::MAX as u64 + 1))])).unwrap_err();
+        User::try_from_map(&dmap(&[("level", Variant::Uint(u32::MAX as u64 + 1))])).unwrap_err();
     assert_eq!(
         err.to_string(),
         "from_map: field `level` declares u32; the map carries 4294967296, which cannot be represented"
@@ -178,7 +178,7 @@ fn a_refused_merge_returns_the_error_and_writes_nothing() {
     );
 
     // 同一个 API 上的成功路径不受影响。
-    t.put(&key(1), &Variant::Map(dmap(&[("level", Variant::U64(9))])))
+    t.put(&key(1), &Variant::Map(dmap(&[("level", Variant::Uint(9))])))
         .unwrap();
     assert_eq!(t.get_row(&key(1)).unwrap().unwrap(), user(3, 9));
 }

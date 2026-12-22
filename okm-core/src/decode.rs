@@ -43,24 +43,24 @@ pub fn fill_schema_defaults(schema: &CollectionSchema, out: &mut Dict) {
             continue;
         }
         let v = match &f.default {
-            Some(crate::schema::DefaultValue::U64(x)) => Value::U64(*x),
-            Some(crate::schema::DefaultValue::I64(x)) => Value::I64(*x),
+            Some(crate::schema::DefaultValue::U64(x)) => Value::Uint(*x),
+            Some(crate::schema::DefaultValue::I64(x)) => Value::Int(*x),
             Some(crate::schema::DefaultValue::F64(x)) => Value::F64(*x),
             Some(crate::schema::DefaultValue::Bool(x)) => Value::Bool(*x),
             Some(crate::schema::DefaultValue::Str(x)) => Value::Str(x.clone()),
             Some(crate::schema::DefaultValue::ZeroBytes(n)) => Value::Bytes(vec![0; *n]),
             None => match f.ty {
-                FieldType::U8 => Value::U8(0),
-                FieldType::U16 => Value::U16(0),
-                FieldType::U32 => Value::U32(0),
-                FieldType::U64 => Value::U64(0),
+                FieldType::U8 => Value::Uint(0),
+                FieldType::U16 => Value::Uint(0),
+                FieldType::U32 => Value::Uint(0),
+                FieldType::U64 => Value::Uint(0),
                 // The zero IMAGE of a wrapper kind is not logical zero: an
                 // absent `Offset` field decodes from a zeroed u32 to `base`,
                 // so the default must be `base` or a version migration would
                 // invent a different value than the typed reader's.
-                FieldType::Offset(base) => Value::I64(base),
+                FieldType::Offset(base) => Value::Int(base),
                 FieldType::Quant(_) => Value::F64(0.0),
-                FieldType::VarInt => Value::U64(0),
+                FieldType::VarInt => Value::Uint(0),
                 FieldType::Str => Value::Str(String::new()),
                 FieldType::Bytes => Value::Bytes(vec![0; f.width]),
                 FieldType::FixedBytes => Value::Bytes(vec![0; f.width]),
@@ -92,14 +92,14 @@ pub fn decode_fixed(
         got,
     };
     Ok(match ty {
-        FieldType::U8 => Value::U8(*raw.first().ok_or_else(|| need(raw.len()))?),
-        FieldType::U16 => Value::U16(u16::from_be_bytes(
+        FieldType::U8 => Value::Uint(u64::from(*raw.first().ok_or_else(|| need(raw.len()))?)),
+        FieldType::U16 => Value::Uint(u64::from(u16::from_be_bytes(
             raw.try_into().map_err(|_| need(raw.len()))?,
-        )),
-        FieldType::U32 => Value::U32(u32::from_be_bytes(
+        ))),
+        FieldType::U32 => Value::Uint(u64::from(u32::from_be_bytes(
             raw.try_into().map_err(|_| need(raw.len()))?,
-        )),
-        FieldType::U64 => Value::U64(u64::from_be_bytes(
+        ))),
+        FieldType::U64 => Value::Uint(u64::from_be_bytes(
             raw.try_into().map_err(|_| need(raw.len()))?,
         )),
         FieldType::FixedBytes => Value::Bytes(raw.to_vec()),
@@ -116,7 +116,7 @@ pub fn decode_fixed(
             i64::from_be_bytes(raw.try_into().map_err(|_| need(raw.len()))?),
             p,
         )),
-        FieldType::Offset(base) => Value::I64(
+        FieldType::Offset(base) => Value::Int(
             base + u32::from_be_bytes(raw.try_into().map_err(|_| need(raw.len()))?) as i64,
         ),
         // ADR-0032: the id in the field's data vocabulary, handed out as raw

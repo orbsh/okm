@@ -61,7 +61,7 @@ fn collection(
 /// A map of declared names only: the shape whose dynamic half is empty.
 fn declared_only(level: u32, name: &str) -> Dict {
     let mut map = Dict::new();
-    map.insert("level".to_string(), Variant::U64(level as u64));
+    map.insert("level".to_string(), Variant::Uint(level as u64));
     map.insert("name".to_string(), Variant::Str(name.to_string()));
     map
 }

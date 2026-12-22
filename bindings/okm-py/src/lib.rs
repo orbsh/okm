@@ -54,11 +54,11 @@ pub mod pyo3_impl {
     /// and Array through a list (no clone, no throwaway wrapper map).
     fn value_to_py<'py>(py: Python<'py>, v: &Value) -> PyResult<Py<PyAny>> {
         Ok(match v {
-            Value::U8(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::U16(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::U32(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::U64(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::I64(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
+            Value::Int(x) => x.into_pyobject(py)?.unbind().into_any(),
             Value::F64(x) => x.into_pyobject(py)?.unbind().into_any(),
             Value::Bool(x) => pyo3::types::PyBool::new(py, *x)
                 .to_owned()
@@ -1198,10 +1198,10 @@ pub mod pyo3_impl {
             // The segment's wire form carries widthless signed and unsigned ints (`U64` / `I64`);
             // try the non-negative range first so positive values keep their existing arm.
             if let Ok(u) = v.extract::<u64>() {
-                return Ok(Value::U64(u));
+                return Ok(Value::Uint(u));
             }
             if let Ok(i) = v.extract::<i64>() {
-                return Ok(Value::I64(i));
+                return Ok(Value::Int(i));
             }
             return Err(PyTypeError::new_err(format!(
                 "field `{name}`: int out of range (u64 or i64)"
@@ -1271,25 +1271,35 @@ pub mod pyo3_impl {
         let bad =
             |expected: &str| PyTypeError::new_err(format!("field `{name}`: expected {expected}"));
         Ok(match kind {
-            FieldType::U8 => Value::U8(
-                u8::try_from(v.extract::<u64>().map_err(|_| bad("u8"))?).map_err(|_| bad("u8"))?,
-            ),
-            FieldType::U16 => Value::U16(
-                u16::try_from(v.extract::<u64>().map_err(|_| bad("u16"))?)
-                    .map_err(|_| bad("u16"))?,
-            ),
-            FieldType::U32 => Value::U32(
-                u32::try_from(v.extract::<u64>().map_err(|_| bad("u32"))?)
-                    .map_err(|_| bad("u32"))?,
-            ),
+            FieldType::U8 => {
+                let n = v.extract::<u64>().map_err(|_| bad("u8"))?;
+                if n > u64::from(u8::MAX) {
+                    return Err(bad("u8"));
+                }
+                Value::Uint(n)
+            }
+            FieldType::U16 => {
+                let n = v.extract::<u64>().map_err(|_| bad("u16"))?;
+                if n > u64::from(u16::MAX) {
+                    return Err(bad("u16"));
+                }
+                Value::Uint(n)
+            }
+            FieldType::U32 => {
+                let n = v.extract::<u64>().map_err(|_| bad("u32"))?;
+                if n > u64::from(u32::MAX) {
+                    return Err(bad("u32"));
+                }
+                Value::Uint(n)
+            }
             FieldType::U64 | FieldType::VarInt => {
-                Value::U64(v.extract::<u64>().map_err(|_| bad("u64"))?)
+                Value::Uint(v.extract::<u64>().map_err(|_| bad("u64"))?)
             }
             // A wrapper carries its own arithmetic in the schema, so its value is
             // LOGICAL here: `Quant` takes an f64 (the codec quantises with P) and
             // `Offset` an i64 (the codec biases with the base).
             FieldType::Quant(_) => Value::F64(v.extract::<f64>().map_err(|_| bad("f64"))?),
-            FieldType::Offset(_) => Value::I64(v.extract::<i64>().map_err(|_| bad("i64"))?),
+            FieldType::Offset(_) => Value::Int(v.extract::<i64>().map_err(|_| bad("i64"))?),
             FieldType::FixedBytes | FieldType::Bytes => {
                 Value::Bytes(v.extract::<Vec<u8>>().map_err(|_| bad("bytes"))?)
             }
@@ -1301,7 +1311,7 @@ pub mod pyo3_impl {
             // ADR-0032: a Vocab field travels as its id on the wire; the read
             // side resolves ids to labels through the vocabulary.
             FieldType::Vocab(_) => {
-                Value::U8(v.extract::<u64>().map_err(|_| bad("vocab id (u8)"))? as u8)
+                Value::Uint(v.extract::<u64>().map_err(|_| bad("vocab id"))?)
             }
             FieldType::Vector(_) => Value::Bytes(
                 v.extract::<Vec<u8>>()

@@ -40,7 +40,7 @@ fn v2_migration_imports_neutral_parquet_rows() {
 
     let key = UserKey { id: 3 }.encode();
     let mut doc = Dict::new();
-    doc.insert("level".into(), Variant::U32(9));
+    doc.insert("level".into(), Variant::Uint(9));
     doc.insert("name".into(), Variant::Str("migrated".into()));
     doc.insert("note".into(), Variant::Str("dynamic".into()));
 

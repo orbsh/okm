@@ -57,12 +57,12 @@ fn document() -> Dict {
     );
 
     let mut doc = Dict::new();
-    doc.insert("level".into(), Value::U32(7));
-    doc.insert("score".into(), Value::U16(42));
+    doc.insert("level".into(), Value::Uint(7));
+    doc.insert("score".into(), Value::Uint(42));
     doc.insert("name".into(), Value::Str("alice".into()));
     // Dynamic names: one nested map, one array, one bytes, order is the document order.
     doc.insert("note".into(), Value::Str("hello".into()));
-    doc.insert("count".into(), Value::U64(9));
+    doc.insert("count".into(), Value::Uint(9));
     doc.insert("blob".into(), Value::Bytes(vec![0, 255, 16, 7]));
     doc.insert("nested".into(), Value::Map(nested));
     doc.insert("flag".into(), Value::Bool(false));
@@ -101,13 +101,13 @@ fn missing_cold_field_takes_the_okm_default() {
     let acc_schema = v2::schema_for(&schema).expect("schema projection");
     let mut vocab = vocab();
     let mut doc = Dict::new();
-    doc.insert("level".into(), Value::U32(1));
-    doc.insert("score".into(), Value::U16(2));
+    doc.insert("level".into(), Value::Uint(1));
+    doc.insert("score".into(), Value::Uint(2));
     // `name` omitted: the okm schema default (empty string) is materialized.
     let bytes = v2::encode_document(&schema, &acc_schema, &doc, &mut vocab).expect("encode");
     let back = v2::decode_document(&schema, &acc_schema, &bytes, &vocab).expect("decode");
     assert_eq!(back.get("name"), Some(&Value::Str(String::new())));
-    assert_eq!(back.get("level"), Some(&Value::U32(1)));
+    assert_eq!(back.get("level"), Some(&Value::Uint(1)));
 }
 
 #[test]
@@ -116,8 +116,8 @@ fn no_dynamic_half_omits_the_dynamic_cell() {
     let acc_schema = v2::schema_for(&schema).expect("schema projection");
     let mut vocab = vocab();
     let mut doc = Dict::new();
-    doc.insert("level".into(), Value::U32(1));
-    doc.insert("score".into(), Value::U16(2));
+    doc.insert("level".into(), Value::Uint(1));
+    doc.insert("score".into(), Value::Uint(2));
     doc.insert("name".into(), Value::Str("n".into()));
     let bytes = v2::encode_document(&schema, &acc_schema, &doc, &mut vocab).expect("encode");
     let back = v2::decode_document(&schema, &acc_schema, &bytes, &vocab).expect("decode");
@@ -159,8 +159,8 @@ fn merged_document_is_one_store_entry() {
     let mut vocab = vocab();
     let key_doc = {
         let mut k = Dict::new();
-        k.insert("org_id".into(), Value::U32(1));
-        k.insert("user_id".into(), Value::U64(2));
+        k.insert("org_id".into(), Value::Uint(1));
+        k.insert("user_id".into(), Value::Uint(2));
         k
     };
     let doc = document();

@@ -783,7 +783,7 @@ fn the_three_conflict_hooks_run_in_the_write_fragment() {
             .on_edge_conflict(|_stored, _declared| Employment { weight: 1 })
             .on_edge_set_conflict(|_stored, declared| {
                 let mut row = declared.clone();
-                row.insert("weight".to_string(), Variant::U64(2));
+                row.insert("weight".to_string(), Variant::Uint(2));
                 row
             });
         let report = g.incorporate(fragment).expect("commit");
@@ -816,7 +816,7 @@ fn the_three_conflict_hooks_run_in_the_write_fragment() {
             .expect("row");
         assert_eq!(
             row.payload.get("weight"),
-            Some(&Variant::U64(2)),
+            Some(&Variant::Uint(2)),
             "{engine}: the cluster conflict hook ran"
         );
         assert_eq!(row.edge_count(), 2, "{engine}: counts stamped last");
@@ -861,7 +861,7 @@ fn a_cluster_hook_keeps_the_stored_payload_when_the_declared_one_is_older() {
         fn newest(old: &Dict, declared: &Dict) -> Dict {
             fn stamp(row: &Dict) -> u64 {
                 match row.get("ts") {
-                    Some(Variant::U64(ts)) => *ts,
+                    Some(Variant::Uint(ts)) => *ts,
                     _ => 0,
                 }
             }
@@ -873,7 +873,7 @@ fn a_cluster_hook_keeps_the_stored_payload_when_the_declared_one_is_older() {
         }
 
         let mut stamped = Dict::new();
-        stamped.insert("ts".to_string(), Variant::U64(10));
+        stamped.insert("ts".to_string(), Variant::Uint(10));
         let mut fragment =
             Fragment::<Employment>::new([edge(person(1), org(1)), edge(person(2), org(1))]);
         fragment
@@ -888,14 +888,14 @@ fn a_cluster_hook_keeps_the_stored_payload_when_the_declared_one_is_older() {
                 .expect("row")
                 .payload
                 .get("ts"),
-            Some(&Variant::U64(10)),
+            Some(&Variant::Uint(10)),
             "{engine}: a creation has no stored map, so the declared stamp lands"
         );
 
         // The same cluster, named at its id, with an OLDER stamp and one more
         // member: membership moves, the stamp does not.
         let mut older = Dict::new();
-        older.insert("ts".to_string(), Variant::U64(4));
+        older.insert("ts".to_string(), Variant::Uint(4));
         let mut fragment = Fragment::<Employment>::new([edge(person(3), org(1))]);
         fragment
             .cluster(Cluster::edges(COMMUNITY, older).at(cluster.id))
@@ -908,7 +908,7 @@ fn a_cluster_hook_keeps_the_stored_payload_when_the_declared_one_is_older() {
             .expect("row");
         assert_eq!(
             row.payload.get("ts"),
-            Some(&Variant::U64(10)),
+            Some(&Variant::Uint(10)),
             "{engine}: the stored stamp survived a declaration with an older one"
         );
         assert_eq!(
@@ -2214,7 +2214,7 @@ fn each_spelling_answers_its_own_conflict_hook() {
         let mut g = graph(&store);
         let mut first = Fragment::<Employment>::new([]);
         let mut payload = Dict::new();
-        payload.insert("weight".to_string(), Variant::U64(1));
+        payload.insert("weight".to_string(), Variant::Uint(1));
         first.cluster(Cluster::edges(COMMUNITY, payload));
         let report = g
             .incorporate(first)
@@ -2226,12 +2226,12 @@ fn each_spelling_answers_its_own_conflict_hook() {
         // edge-set hook — and only that one — ran.
         let mut again = Fragment::<Employment>::new([]);
         let mut marker = Dict::new();
-        marker.insert("wrong_hook".to_string(), Variant::U64(1));
+        marker.insert("wrong_hook".to_string(), Variant::Uint(1));
         again
             .cluster(Cluster::edges(COMMUNITY, Dict::new()).at(set.id))
             .on_edge_set_conflict(|_stored, declared| {
                 let mut row = declared.clone();
-                row.insert("edge_hook".to_string(), Variant::U64(1));
+                row.insert("edge_hook".to_string(), Variant::Uint(1));
                 row
             })
             .on_node_set_conflict(move |_stored, _declared| marker.clone());
@@ -2244,12 +2244,12 @@ fn each_spelling_answers_its_own_conflict_hook() {
             .expect("the row is still there");
         assert_eq!(
             row.payload.get("weight"),
-            Some(&Variant::U64(1)),
+            Some(&Variant::Uint(1)),
             "{engine}: the edge-set hook kept the stored payload"
         );
         assert_eq!(
             row.payload.get("edge_hook"),
-            Some(&Variant::U64(1)),
+            Some(&Variant::Uint(1)),
             "{engine}: the edge-set hook ran"
         );
         assert!(

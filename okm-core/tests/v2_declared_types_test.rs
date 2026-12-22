@@ -86,17 +86,17 @@ fn every_declared_field_type_round_trips_through_the_merged_value() {
     assert!(matches!(acc_schema.root, acc::Spec::Struct { .. }));
 
     let mut doc = Dict::new();
-    doc.insert("small".into(), Value::U8(7));
-    doc.insert("a".into(), Value::U16(258));
-    doc.insert("b".into(), Value::U32(0xDEAD_BEEF));
-    doc.insert("c".into(), Value::U64(u64::MAX - 1));
+    doc.insert("small".into(), Value::Uint(7));
+    doc.insert("a".into(), Value::Uint(258));
+    doc.insert("b".into(), Value::Uint(0xDEAD_BEEF));
+    doc.insert("c".into(), Value::Uint(u64::MAX - 1));
     doc.insert("fixed".into(), Value::Bytes(vec![1, 2, 3, 4]));
     doc.insert("text".into(), Value::Str("héllo".into()));
     doc.insert("raw".into(), Value::Bytes(vec![0, 0xFE, 0xFF]));
-    doc.insert("var".into(), Value::U64(u64::MAX));
+    doc.insert("var".into(), Value::Uint(u64::MAX));
     doc.insert("price".into(), Value::F64(12.34));
     doc.insert("status".into(), Value::Bytes(vec![0, 7]));
-    doc.insert("created".into(), Value::I64(1900));
+    doc.insert("created".into(), Value::Int(1900));
     let token = [0xAB; 16];
     let device = [0xCD; 16];
     doc.insert("token".into(), Value::Bytes(token.to_vec()));

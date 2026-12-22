@@ -55,19 +55,19 @@ fn doc(i: u32) -> Dict {
     nested.insert("inner".into(), Value::Str(format!("v{i}")));
     nested.insert("flag".into(), Value::Bool(i % 2 == 0));
     let mut d = Dict::new();
-    d.insert("level".into(), Value::U32(i));
-    d.insert("score".into(), Value::U16((i % 100) as u16));
+    d.insert("level".into(), Value::Uint(u64::from(i)));
+    d.insert("score".into(), Value::Uint(u64::from((i % 100) as u16)));
     d.insert("name".into(), Value::Str(format!("user-{i}")));
     d.insert("note".into(), Value::Str(format!("note-{i}")));
-    d.insert("count".into(), Value::U64(i as u64 * 10));
-    d.insert("signed".into(), Value::I64(-(i as i64)));
+    d.insert("count".into(), Value::Uint(i as u64 * 10));
+    d.insert("signed".into(), Value::Int(-(i as i64)));
     d.insert("ratio".into(), Value::F64(0.5 + i as f64));
     d.insert("nothing".into(), Value::Null);
     d.insert(
         "tags".into(),
         Value::Array(vec![
             Value::Str(format!("t{i}")),
-            Value::U64(i as u64),
+            Value::Uint(i as u64),
             Value::Bool(i % 2 == 0),
         ]),
     );
@@ -108,16 +108,16 @@ fn merged_collection_round_trip_merge_purge_scan() {
     assert_eq!(col.scan_keys().expect("scan"), vec![key.clone()]);
 
     let mut patch = Dict::new();
-    patch.insert("level".into(), Value::U32(99));
+    patch.insert("level".into(), Value::Uint(99));
     patch.insert("note".into(), Value::Str("changed".into()));
     patch.insert("extra".into(), Value::Bool(true));
     col.merge(&key, &patch).expect("merge");
     let got = col.fetch(&key).expect("fetch").expect("present");
-    assert_eq!(got.get("level"), Some(&Value::U32(99)));
+    assert_eq!(got.get("level"), Some(&Value::Uint(99)));
     assert_eq!(got.get("name"), Some(&Value::Str("user-7".into())));
     assert_eq!(got.get("note"), Some(&Value::Str("changed".into())));
     assert_eq!(got.get("extra"), Some(&Value::Bool(true)));
-    assert_eq!(got.get("count"), Some(&Value::U64(70)));
+    assert_eq!(got.get("count"), Some(&Value::Uint(70)));
 
     assert!(col.purge(&key).expect("purge"));
     assert!(col.fetch(&key).expect("fetch").is_none());
@@ -218,8 +218,8 @@ fn dynamic_only_table_uses_root_level_field_name_vocab() {
     let mut d = doc(3);
     // Dynamic-only: every value passes through acc's dynamic value layer, where unsigned
     // integers read back widened to U64 (same as the old dynamic segment reader).
-    d.insert("level".into(), Value::U64(3));
-    d.insert("score".into(), Value::U64(3));
+    d.insert("level".into(), Value::Uint(3));
+    d.insert("score".into(), Value::Uint(3));
     let key = pkey(3);
     col.put(&key, &d).expect("put");
     assert_eq!(col.fetch(&key).expect("fetch").expect("present"), d);
@@ -235,10 +235,10 @@ fn dynamic_only_table_uses_root_level_field_name_vocab() {
     );
 
     let mut patch = Dict::new();
-    patch.insert("new_name".into(), Value::U64(42));
+    patch.insert("new_name".into(), Value::Uint(42));
     col.merge(&key, &patch).expect("merge");
     let got = col.fetch(&key).expect("fetch").expect("present");
-    assert_eq!(got.get("new_name"), Some(&Value::U64(42)));
+    assert_eq!(got.get("new_name"), Some(&Value::Uint(42)));
     assert_eq!(got.get("note"), Some(&Value::Str("note-3".into())));
     assert_eq!(col.scan_keys().expect("scan"), vec![key]);
 
@@ -246,8 +246,8 @@ fn dynamic_only_table_uses_root_level_field_name_vocab() {
     let mixed = v2::V2Collection::new(TestStore::default(), schema()).expect("new mixed");
     mixed.ensure_layout().expect("mixed layout");
     let mut static_doc = Dict::new();
-    static_doc.insert("level".into(), Value::U32(1));
-    static_doc.insert("score".into(), Value::U16(2));
+    static_doc.insert("level".into(), Value::Uint(1));
+    static_doc.insert("score".into(), Value::Uint(2));
     static_doc.insert("name".into(), Value::Str("solo".into()));
     let skey = pkey(1);
     mixed.put(&skey, &static_doc).expect("static put");
@@ -259,16 +259,16 @@ fn dynamic_only_table_uses_root_level_field_name_vocab() {
 
 fn static_doc(i: u32) -> Dict {
     let mut d = Dict::new();
-    d.insert("level".into(), Value::U32(i));
-    d.insert("score".into(), Value::U16((i % 100) as u16));
+    d.insert("level".into(), Value::Uint(u64::from(i)));
+    d.insert("score".into(), Value::Uint(u64::from((i % 100) as u16)));
     d.insert("name".into(), Value::Str(format!("user-{i}")));
     d
 }
 
 fn dynamic_only_doc(i: u32) -> Dict {
     let mut d = doc(i);
-    d.insert("level".into(), Value::U64(u64::from(i)));
-    d.insert("score".into(), Value::U64(u64::from(i % 100)));
+    d.insert("level".into(), Value::Uint(u64::from(i)));
+    d.insert("score".into(), Value::Uint(u64::from(i % 100)));
     d
 }
 
@@ -345,16 +345,16 @@ fn declared_field_access_reads_and_patches_alone() {
 
     let key = pkey(5);
     col.put(&key, &doc(5)).expect("put");
-    col.patch_field(&key, "level", &Value::U32(42))
+    col.patch_field(&key, "level", &Value::Uint(42))
         .expect("patch fixed");
     col.patch_field(&key, "name", &Value::Str("renamed-longer".into()))
         .expect("patch variable");
-    col.patch_field(&key, "score", &Value::U16(7))
+    col.patch_field(&key, "score", &Value::Uint(7))
         .expect("patch fixed 2");
     let got = col.fetch(&key).expect("fetch").expect("present");
-    assert_eq!(got.get("level"), Some(&Value::U32(42)));
+    assert_eq!(got.get("level"), Some(&Value::Uint(42)));
     assert_eq!(got.get("name"), Some(&Value::Str("renamed-longer".into())));
-    assert_eq!(got.get("score"), Some(&Value::U16(7)));
+    assert_eq!(got.get("score"), Some(&Value::Uint(7)));
     assert_eq!(got.get("note"), Some(&Value::Str("note-5".into())));
     assert!(matches!(got.get("nested"), Some(Value::Map(_))));
 
@@ -417,7 +417,7 @@ fn v2_collection_maintains_plain_and_path_faces() {
         .scan(0x4001, &2u32.to_be_bytes())
         .expect("scan by level");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].get("org_id"), Some(&Value::U32(1)));
+    assert_eq!(hits[0].get("org_id"), Some(&Value::Uint(1)));
     assert_eq!(
         col.scan(0x4001, &1u32.to_be_bytes())
             .expect("old level")
@@ -456,10 +456,10 @@ fn v2_collection_maintains_plain_and_path_faces() {
     assert_ne!(new_path, full(&path_prefix, &scan(&path_prefix)[0]));
 
     // patch_field on an indexed table routes through replace and maintains faces.
-    col.patch_field(&key, "level", &Value::U32(99))
+    col.patch_field(&key, "level", &Value::Uint(99))
         .expect("patch");
     let got = col.fetch(&key).expect("fetch").expect("present");
-    assert_eq!(got.get("level"), Some(&Value::U32(99)));
+    assert_eq!(got.get("level"), Some(&Value::Uint(99)));
     assert_eq!(scan(&plain_prefix).len(), 1);
 
     assert!(col.purge(&key).expect("purge"));
@@ -525,7 +525,7 @@ fn v2_collection_maintains_byte_reduce_groups() {
     assert_eq!(groups[2].1, 1);
 
     // patch_field routes through replace and updates the ledger.
-    col.patch_field(&pkey(1), "level", &Value::U32(2))
+    col.patch_field(&pkey(1), "level", &Value::Uint(2))
         .expect("patch");
     let groups = reduce_counts(&col, 0x5001);
     assert_eq!(groups[0].1, 0);

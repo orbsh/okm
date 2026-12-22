@@ -56,8 +56,8 @@ fn schema() -> CollectionSchema {
 /// the classifier is the payload declaration, not the schema's whole name set).
 fn values(level: u32, score: u16, name: &str) -> Dict {
     let mut m = Dict::new();
-    m.insert("level".into(), Value::U32(level));
-    m.insert("score".into(), Value::U16(score));
+    m.insert("level".into(), Value::Uint(u64::from(level)));
+    m.insert("score".into(), Value::Uint(u64::from(score)));
     m.insert("name".into(), Value::Str(name.into()));
     m
 }
@@ -153,7 +153,7 @@ fn dynamic_scan_finds_by_access_method() {
     let mut ids: Vec<u64> = hits
         .iter()
         .map(|k| match k.get("user_id") {
-            Some(Value::U64(v)) => *v,
+            Some(Value::Uint(v)) => *v,
             other => panic!("unexpected key decode: {other:?}"),
         })
         .collect();
@@ -187,7 +187,7 @@ fn dynamic_covered_scan_answers_without_fetching_documents() {
     let mut got: Vec<(u64, u32)> = covered
         .iter()
         .map(|(k, c)| match (k.get("user_id"), c.get("level")) {
-            (Some(Value::U64(id)), Some(Value::U32(level))) => (*id, *level),
+            (Some(Value::Uint(id)), Some(Value::Uint(level))) => (*id, u32::try_from(*level).unwrap()),
             other => panic!("unexpected covered decode: {other:?}"),
         })
         .collect();
@@ -380,8 +380,7 @@ fn dynamic_index_keys_match_a_covered_face() {
 /// schema encodes it at.
 fn identity_of(key: &Dict, name: &str) -> u64 {
     match key.get(name) {
-        Some(Value::U32(v)) => *v as u64,
-        Some(Value::U64(v)) => *v,
+        Some(Value::Uint(v)) => *v as u64,
         other => panic!("unexpected key field `{name}`: {other:?}"),
     }
 }
@@ -422,8 +421,8 @@ fn dynamic_get_round_trips() {
         .fetch(&key_bytes(7, 8))
         .unwrap()
         .expect("document present");
-    assert_eq!(document.get("level"), Some(&Value::U32(2)));
-    assert_eq!(document.get("score"), Some(&Value::U16(300)));
+    assert_eq!(document.get("level"), Some(&Value::Uint(2)));
+    assert_eq!(document.get("score"), Some(&Value::Uint(300)));
     assert_eq!(document.get("name"), Some(&Value::Str("zoe".into())));
 
     // Key-width discipline: a short key is a caller bug, not silent bytes.
@@ -535,7 +534,7 @@ fn merge_keeps_the_unnamed_dynamic_name_and_never_writes_the_row() {
 
     // A second merge naming only `b` leaves `a` standing (ADR-0035 rule 3).
     let mut only_b = Dict::new();
-    only_b.insert("b".into(), Value::U64(2));
+    only_b.insert("b".into(), Value::Uint(2));
     t.put(&key_bytes(1, 3), &only_b).unwrap();
 
     let back = t.fetch(&key_bytes(1, 3)).unwrap().unwrap();
@@ -544,7 +543,7 @@ fn merge_keeps_the_unnamed_dynamic_name_and_never_writes_the_row() {
         Some(&Value::Str("x".into())),
         "merge does not drop unnamed dynamic names"
     );
-    assert_eq!(back.get("b"), Some(&Value::U64(2)));
+    assert_eq!(back.get("b"), Some(&Value::Uint(2)));
     assert_eq!(
         back.get("name"),
         Some(&Value::Str("a".into())),
@@ -570,13 +569,13 @@ fn replace_is_the_whole_document_and_empty_is_purge() {
         only_dynamic.contains_key("b"),
         "the map's dynamic name survives"
     );
-    assert_eq!(only_dynamic.get("level"), Some(&Value::U32(0)));
+    assert_eq!(only_dynamic.get("level"), Some(&Value::Uint(0)));
     assert_eq!(only_dynamic.get("name"), Some(&Value::Str(String::new())));
 
     // The declared map rebuilds the row and empties the segment.
     t.put(&key_bytes(1, 4), (&values(9, 6, "z"),)).unwrap();
     let row = t.fetch(&key_bytes(1, 4)).unwrap().unwrap();
-    assert_eq!(row.get("level"), Some(&Value::U32(9)));
+    assert_eq!(row.get("level"), Some(&Value::Uint(9)));
     assert_eq!(row.get("name"), Some(&Value::Str("z".into())));
     assert_eq!(
         t.fetch(&key_bytes(1, 4)).unwrap().unwrap().len(),
@@ -625,7 +624,7 @@ fn dynamic_fields_carry_composites() {
     f.insert("obj".into(), Value::Map(nested));
     f.insert(
         "tags".into(),
-        Value::Array(vec![Value::Str("x".into()), Value::U64(3)]),
+        Value::Array(vec![Value::Str("x".into()), Value::Uint(3)]),
     );
     t.put(&key_bytes(1, 6), &f).unwrap();
 
@@ -641,7 +640,7 @@ fn dynamic_fields_carry_composites() {
     );
     assert_eq!(
         back.get("tags"),
-        Some(&Value::Array(vec![Value::Str("x".into()), Value::U64(3)]))
+        Some(&Value::Array(vec![Value::Str("x".into()), Value::Uint(3)]))
     );
 
     // The reader sees them as declared fields would be seen: the row is
@@ -655,7 +654,7 @@ fn dfields(pairs: &[(&str, &str)]) -> okm_value::Dict {
         m.insert(
             k.to_string(),
             if v.chars().all(|c| c.is_ascii_digit()) {
-                okm_value::Variant::U64(v.parse().unwrap())
+                okm_value::Variant::Uint(v.parse().unwrap())
             } else {
                 okm_value::Variant::Str(v.to_string())
             },
@@ -753,7 +752,7 @@ fn dynamic_variable_width_index_matches_typed_bytes() {
     let mut ids: Vec<u64> = hits
         .iter()
         .map(|k| match k.get("id") {
-            Some(Value::U64(v)) => *v,
+            Some(Value::Uint(v)) => *v,
             other => panic!("unexpected key decode: {other:?}"),
         })
         .collect();
@@ -768,7 +767,7 @@ fn dynamic_variable_width_index_matches_typed_bytes() {
     let mut ids: Vec<u64> = hits
         .iter()
         .filter_map(|k| match k.get("id") {
-            Some(Value::U64(v)) => Some(*v),
+            Some(Value::Uint(v)) => Some(*v),
             _ => None,
         })
         .collect();
@@ -1143,8 +1142,8 @@ fn a_plain_face_indexes_a_vocab_field_by_its_id() {
     let mut doc = Dict::new();
     // The id a writer would have interned for the label; the dynamic form takes
     // ids as data, never labels.
-    doc.insert("status".into(), Value::U8(7));
-    doc.insert("score".into(), Value::U32(41));
+    doc.insert("status".into(), Value::Uint(7));
+    doc.insert("score".into(), Value::Uint(41));
     table.put(&pkey, &doc).unwrap();
 
     // The table's own header (its address, generation bit and all) | slot | the field's
@@ -1185,8 +1184,8 @@ fn a_rebuild_rederives_a_categorical_face() {
     );
     for (id, status, score) in [(1u64, 3u8, 10u32), (2, 7, 41), (3, 7, 42)] {
         let mut doc = Dict::new();
-        doc.insert("status".into(), Value::U8(status));
-        doc.insert("score".into(), Value::U32(score));
+        doc.insert("status".into(), Value::Uint(u64::from(status)));
+        doc.insert("score".into(), Value::Uint(u64::from(score)));
         table.put(&CatKey { id }.encode(), &doc).unwrap();
     }
     // Every entry under the face slot, verbatim: the table's own header | slot 0x4001 | ...
@@ -1280,8 +1279,8 @@ fn a_rebuild_of_plain_faces_reads_no_document() {
     );
     for (id, status, score) in [(1u64, 3u8, 10u32), (2, 7, 41), (3, 7, 42)] {
         let mut doc = Dict::new();
-        doc.insert("status".into(), Value::U8(status));
-        doc.insert("score".into(), Value::U32(score));
+        doc.insert("status".into(), Value::Uint(u64::from(status)));
+        doc.insert("score".into(), Value::Uint(u64::from(score)));
         table.put(&CatKey { id }.encode(), &doc).unwrap();
     }
 

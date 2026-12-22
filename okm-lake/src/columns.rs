@@ -172,22 +172,22 @@ fn column(
 ) -> Result<ArrayRef, CodecError> {
     Ok(match f.ty {
         FieldType::U8 => Arc::new(UInt8Array::from_iter(gather(f, vals, |v| match v {
-            Value::U8(x) => Some(*x),
+            Value::Uint(x) => u8::try_from(*x).ok(),
             _ => None,
         })?)),
         FieldType::U16 => Arc::new(UInt16Array::from_iter(gather(f, vals, |v| match v {
-            Value::U16(x) => Some(*x),
+            Value::Uint(x) => u16::try_from(*x).ok(),
             _ => None,
         })?)),
         FieldType::U32 => Arc::new(UInt32Array::from_iter(gather(f, vals, |v| match v {
-            Value::U32(x) => Some(*x),
+            Value::Uint(x) => u32::try_from(*x).ok(),
             _ => None,
         })?)),
         // VarInt's logical value IS its integer; the frame coding lives in the
         // codec, not in the export.
         FieldType::U64 | FieldType::VarInt => {
             Arc::new(UInt64Array::from_iter(gather(f, vals, |v| match v {
-                Value::U64(x) => Some(*x),
+                Value::Uint(x) => Some(*x),
                 _ => None,
             })?))
         }
@@ -196,7 +196,7 @@ fn column(
             _ => None,
         })?)),
         FieldType::Offset(_) => Arc::new(Int64Array::from_iter(gather(f, vals, |v| match v {
-            Value::I64(x) => Some(*x),
+            Value::Int(x) => Some(*x),
             _ => None,
         })?)),
         FieldType::Str => Arc::new(StringArray::from_iter(gather(f, vals, |v| match v {
@@ -205,8 +205,14 @@ fn column(
         })?)),
         FieldType::Vocab(id_slot) => {
             let ids = gather(f, vals, |v| match v {
-                Value::Bytes(b) => Some(b.as_slice()),
-                Value::U8(x) => Some(std::slice::from_ref(x)),
+                Value::Bytes(b) => Some(b.clone()),
+                Value::Uint(x) => {
+                    if f.width == 0 || f.width > 8 {
+                        None
+                    } else {
+                        Some(x.to_be_bytes()[8 - f.width..].to_vec())
+                    }
+                }
                 _ => None,
             })?;
             let named: Vec<Option<String>> = ids

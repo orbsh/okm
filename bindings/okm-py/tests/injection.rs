@@ -90,8 +90,8 @@ fn key_bytes(id: u64) -> Vec<u8> {
 
 fn doc(count: u64) -> Dict {
     let mut m = Dict::new();
-    m.insert("id".into(), Value::U64(count));
-    m.insert("count".into(), Value::U64(count));
+    m.insert("id".into(), Value::Uint(count));
+    m.insert("count".into(), Value::Uint(count));
     m
 }
 
@@ -111,14 +111,14 @@ fn injected_collection_writes_to_the_host_engine() {
 
     // Read-back through the injected engine.
     let back = coll.fetch_doc(&key_bytes(1)).unwrap().unwrap();
-    assert_eq!(back.get("count"), Some(&Value::U64(10)));
+    assert_eq!(back.get("count"), Some(&Value::Uint(10)));
     assert!(coll.fetch_doc(&key_bytes(999)).unwrap().is_none());
 
     // Declared index routes through the same engine (plan wrote the
     // index entry, scan reads it): by_count prefix = 10u64 BE.
     let hits = coll.scan_doc(16385, &10u64.to_be_bytes()).unwrap();
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].get("id"), Some(&Value::U64(1)));
+    assert_eq!(hits[0].get("id"), Some(&Value::Uint(1)));
 
     // Overwrite sweeps the stale index entry (10 → 11): the old prefix
     // finds nothing, the new one finds the key.
@@ -139,7 +139,7 @@ fn injected_collection_writes_to_the_host_engine() {
 }
 
 /// Dynamic-segment ints cross as `U64` when they fit, else `I64`: the segment already carries
-/// signed ints (`Variant::I64`), and the binding used to extract every Python int as `u64`, refusing
+/// signed ints (`Variant::Int`), and the binding used to extract every Python int as `u64`, refusing
 /// negatives. Values outside both ranges still refuse.
 /// ADR-0090 §1: the one-declared-field verbs run the schema coercion/encoding/plan path
 /// in Rust with a single scalar across the boundary, and refuse tables with zero or
@@ -587,7 +587,7 @@ fn a_store_on_a_core_engine_persists() {
                         .fetch_doc(&pkey)
                         .expect("fetch")
                         .and_then(|m| m.get("count").cloned()),
-                    Some(Value::U64(10))
+                    Some(Value::Uint(10))
                 );
             }
             // Every handle is dropped: the row is on disk, not in a handle.
@@ -602,7 +602,7 @@ fn a_store_on_a_core_engine_persists() {
                     .fetch_doc(&pkey)
                     .expect("fetch")
                     .and_then(|m| m.get("count").cloned()),
-                Some(Value::U64(10)),
+                Some(Value::Uint(10)),
                 "{engine}: the row survives dropping every handle"
             );
         }

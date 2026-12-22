@@ -96,7 +96,7 @@
 //!     .on_edge_conflict(|old, declared| Employment { weight: old.weight.max(declared.weight) })
 //!     .on_node_set_conflict(|old, declared| {
 //!         let mut row = declared.clone();
-//!         row.insert("weight".into(), Variant::U64(2));
+//!         row.insert("weight".into(), Variant::Uint(2));
 //!         row
 //!     });
 //! let report = graph.incorporate(fragment)?;
@@ -624,10 +624,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn count_of(payload: &Dict, name: &str) -> u64 {
     match payload.get(name) {
-        Some(Variant::U8(v)) => u64::from(*v),
-        Some(Variant::U16(v)) => u64::from(*v),
-        Some(Variant::U32(v)) => u64::from(*v),
-        Some(Variant::U64(v)) => *v,
+        Some(Variant::Uint(v)) => *v,
         _ => 0,
     }
 }
@@ -2618,10 +2615,10 @@ impl<G: GraphEncode + Default> Fragment<G> {
             };
 
             if !delete_row {
-                payload.insert(MEMBER_COUNT.to_string(), Variant::U64(members.len() as u64));
+                payload.insert(MEMBER_COUNT.to_string(), Variant::Uint(members.len() as u64));
                 payload.insert(
                     NODE_COUNT.to_string(),
-                    Variant::U64(node_members.len() as u64),
+                    Variant::Uint(node_members.len() as u64),
                 );
             }
             entry.parent = Some(entry.parent.unwrap_or(state.parent));

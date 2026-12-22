@@ -124,10 +124,16 @@ impl BoundReduce {
             // segments: group segments take fixed-width kinds, matching
             // the Rust-side walk).
             let bytes = match (f.ty, v) {
-                (crate::field::FieldType::U8, Value::U8(n)) => vec![*n],
-                (crate::field::FieldType::U16, Value::U16(n)) => n.to_be_bytes().to_vec(),
-                (crate::field::FieldType::U32, Value::U32(n)) => n.to_be_bytes().to_vec(),
-                (crate::field::FieldType::U64, Value::U64(n)) => n.to_be_bytes().to_vec(),
+                (crate::field::FieldType::U8, Value::Uint(n)) => {
+                    u8::try_from(*n).map_err(|_| format!("group field `{name}`: {n} overflows U8"))?.to_be_bytes().to_vec()
+                }
+                (crate::field::FieldType::U16, Value::Uint(n)) => {
+                    u16::try_from(*n).map_err(|_| format!("group field `{name}`: {n} overflows U16"))?.to_be_bytes().to_vec()
+                }
+                (crate::field::FieldType::U32, Value::Uint(n)) => {
+                    u32::try_from(*n).map_err(|_| format!("group field `{name}`: {n} overflows U32"))?.to_be_bytes().to_vec()
+                }
+                (crate::field::FieldType::U64, Value::Uint(n)) => n.to_be_bytes().to_vec(),
                 (crate::field::FieldType::FixedBytes, Value::Bytes(b)) => b.clone(),
                 _ => {
                     return Err(format!(
@@ -204,7 +210,7 @@ pub struct PresetLogic {
 impl PresetLogic {
     fn field_u64(doc: &Dict, field: &str) -> Result<u64, String> {
         match doc.get(field) {
-            Some(Value::U64(v)) => Ok(*v),
+            Some(Value::Uint(v)) => Ok(*v),
             Some(other) => Err(format!("reduce field `{field}` is not U64: {other:?}")),
             None => Err(format!("reduce field `{field}` missing from document")),
         }

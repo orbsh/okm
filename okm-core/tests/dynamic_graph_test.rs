@@ -43,7 +43,7 @@ fn org(id: u64) -> NodeRef {
 
 fn attrs(since: u16) -> Dict {
     let mut m = Dict::new();
-    m.insert("since".to_string(), Variant::U64(since as u64));
+    m.insert("since".to_string(), Variant::Uint(since as u64));
     m
 }
 
@@ -110,7 +110,7 @@ fn an_attribute_nested_past_what_a_reader_follows_is_refused() {
     let mut g: DynGraph<_> = DynGraph::new(store.clone(), NS, works_at_schema());
 
     let mut deep = Dict::new();
-    deep.insert("leaf".to_string(), Variant::U64(1));
+    deep.insert("leaf".to_string(), Variant::Uint(1));
     for _ in 0..(acc::MAX_DEPTH + 1) {
         let mut next = Dict::new();
         next.insert("n".to_string(), Variant::Map(deep));
@@ -226,7 +226,7 @@ fn dynamic_link_traverse_and_fetch_back() {
     assert_eq!(back.src, person(1));
     assert_eq!(back.dst, org(9));
     assert_eq!(back.predicate, "works_at");
-    assert_eq!(back.attrs.get("since"), Some(&Variant::U64(2020)));
+    assert_eq!(back.attrs.get("since"), Some(&Variant::Uint(2020)));
 
     // The predicate is listed from the predicate vocabulary (0x04), never from
     // the index faces, and attribute names never share its id space.
@@ -281,7 +281,7 @@ fn a_reassertion_is_the_same_row_and_widths_come_from_the_declaration() {
     );
     assert_eq!(
         g.get_edge(&first).unwrap().unwrap().attrs.get("since"),
-        Some(&Variant::U64(2021)),
+        Some(&Variant::Uint(2021)),
         "the second assertion's frame replaced the first's"
     );
 
@@ -435,7 +435,7 @@ fn link_promotes_its_vocabulary_allocations() {
     assert_eq!(g.vocab_pending(), 0, "a re-assertion interns nothing");
     let back = g.get_edge(&first).unwrap().unwrap();
     assert_eq!(back.predicate, "works_at");
-    assert_eq!(back.attrs.get("since"), Some(&Variant::U64(2021)));
+    assert_eq!(back.attrs.get("since"), Some(&Variant::Uint(2021)));
 }
 
 // ---- open from the store's meta row: the Document principle for graphs (ADR-0074) ----

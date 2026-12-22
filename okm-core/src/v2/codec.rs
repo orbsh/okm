@@ -15,11 +15,8 @@ use super::ACC_SCHEMA_SCOPE;
 
 fn variant_to_acc(v: &Variant) -> Result<AccValue, String> {
     Ok(match v {
-        Variant::U8(x) => AccValue::Uint(u64::from(*x)),
-        Variant::U16(x) => AccValue::Uint(u64::from(*x)),
-        Variant::U32(x) => AccValue::Uint(u64::from(*x)),
-        Variant::U64(x) => AccValue::Uint(*x),
-        Variant::I64(x) => AccValue::Int(*x),
+        Variant::Uint(x) => AccValue::Uint(*x),
+        Variant::Int(x) => AccValue::Int(*x),
         Variant::F64(x) => {
             if !x.is_finite() {
                 return Err(format!("okm v2: non-finite float {x} in dynamic value"));
@@ -51,8 +48,8 @@ fn acc_to_variant(v: &AccValue) -> Result<Variant, String> {
     Ok(match v {
         AccValue::Null => Variant::Null,
         AccValue::Bool(b) => Variant::Bool(*b),
-        AccValue::Int(i) => Variant::I64(*i),
-        AccValue::Uint(u) => Variant::U64(*u),
+        AccValue::Int(i) => Variant::Int(*i),
+        AccValue::Uint(u) => Variant::Uint(*u),
         AccValue::Float(f) => Variant::F64(*f),
         AccValue::Str(s) => Variant::Str(s.clone()),
         AccValue::Bytes(b) => Variant::Bytes(b.clone()),

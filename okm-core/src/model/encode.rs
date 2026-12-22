@@ -78,7 +78,7 @@ fn encode_field(
             return Ok(());
         }
         crate::FieldType::Offset(base) => {
-            let Value::I64(x) = v else {
+            let Value::Int(x) = v else {
                 return Err(type_err(&f.name, "i64 (Offset's logical value)"));
             };
             buf.extend_from_slice(&offset_bytes(*x, base, &f.name)?);
@@ -91,12 +91,29 @@ fn encode_field(
         }
         _ => {}
     }
-    match v {
-        Value::U8(x) => buf.push(*x),
-        Value::U16(x) => buf.extend_from_slice(&x.to_be_bytes()),
-        Value::U32(x) => buf.extend_from_slice(&x.to_be_bytes()),
-        Value::U64(x) => buf.extend_from_slice(&x.to_be_bytes()),
-        Value::Bytes(b) => {
+    match (f.ty, v) {
+        (crate::FieldType::U8, Value::Uint(x)) => {
+            buf.push(u8::try_from(*x).map_err(|_| type_err(&f.name, "u8"))?);
+        }
+        (crate::FieldType::U16, Value::Uint(x)) => {
+            let x = u16::try_from(*x).map_err(|_| type_err(&f.name, "u16"))?;
+            buf.extend_from_slice(&x.to_be_bytes());
+        }
+        (crate::FieldType::U32, Value::Uint(x)) => {
+            let x = u32::try_from(*x).map_err(|_| type_err(&f.name, "u32"))?;
+            buf.extend_from_slice(&x.to_be_bytes());
+        }
+        (crate::FieldType::U64, Value::Uint(x)) => buf.extend_from_slice(&x.to_be_bytes()),
+        (crate::FieldType::Vocab(_), Value::Uint(x)) => {
+            if f.width == 0 || f.width > 8 {
+                return Err(type_err(&f.name, "vocab id width"));
+            }
+            if f.width < 8 && *x >= (1u64 << (f.width * 8)) {
+                return Err(type_err(&f.name, "vocab id fits declared width"));
+            }
+            buf.extend_from_slice(&x.to_be_bytes()[8 - f.width..]);
+        }
+        (_, Value::Bytes(b)) => {
             if b.len() != f.width {
                 return Err(CodecError::Truncated {
                     field: f.name.clone(),
@@ -106,24 +123,27 @@ fn encode_field(
             }
             buf.extend_from_slice(b);
         }
-        Value::Str(_) => {
+        (_, Value::Str(_)) => {
             return Err(CodecError::TypeMismatch {
                 field: f.name.clone(),
                 expected: "fixed-width (Str is a cold TLV kind)",
             });
         }
-        // Dynamic-segment parity kinds: typed-schema fields cannot declare
-        // them yet (schema kinds are fixed-width), so in the static region
-        // they are type errors. They become valid once a schema kind lands.
-        Value::I64(_)
-        | Value::F64(_)
-        | Value::Bool(_)
-        | Value::Null
-        | Value::Map(_)
-        | Value::Array(_) => {
+        (_, Value::Int(_))
+        | (_, Value::F64(_))
+        | (_, Value::Bool(_))
+        | (_, Value::Null)
+        | (_, Value::Map(_))
+        | (_, Value::Array(_)) => {
             return Err(CodecError::TypeMismatch {
                 field: f.name.clone(),
                 expected: "fixed-width numeric/bytes (signed/float/bool/null are dynamic-segment kinds)",
+            });
+        }
+        _ => {
+            return Err(CodecError::TypeMismatch {
+                field: f.name.clone(),
+                expected: "fixed-width numeric/bytes",
             });
         }
     }
@@ -166,10 +186,10 @@ pub fn field_pair<'a>(
         .get(name)
         .ok_or_else(|| CodecError::MissingField(name.to_string()))?;
     let ok = match (schema_ty, v) {
-        (crate::field::FieldType::U8, Value::U8(_))
-        | (crate::field::FieldType::U16, Value::U16(_))
-        | (crate::field::FieldType::U32, Value::U32(_))
-        | (crate::field::FieldType::U64, Value::U64(_))
+        (crate::field::FieldType::U8, Value::Uint(_))
+        | (crate::field::FieldType::U16, Value::Uint(_))
+        | (crate::field::FieldType::U32, Value::Uint(_))
+        | (crate::field::FieldType::U64, Value::Uint(_))
         | (crate::field::FieldType::FixedBytes, Value::Bytes(_))
         | (crate::field::FieldType::Str, Value::Str(_))
         // Wrapper kinds carry their parameters in the schema (`Quant<P>`,
@@ -177,14 +197,14 @@ pub fn field_pair<'a>(
         // LOGICAL value — the same shape a decoded row has. A storage-form
         // contract would make `Quant` indistinguishable from a plain integer.
         | (crate::field::FieldType::Quant(_), Value::F64(_))
-        | (crate::field::FieldType::Offset(_), Value::I64(_))
-        | (crate::field::FieldType::VarInt, Value::U64(_))
+        | (crate::field::FieldType::Offset(_), Value::Int(_))
+        | (crate::field::FieldType::VarInt, Value::Uint(_))
         // ADR-0032: the id, not the label. An id is BYTES of the field's declared
         // width (`Vocab<N>`: one byte to sixteen), so `Bytes` of exactly that width
         // is the general form and `U8` the one-byte convenience. Demanding `U8`
         // alone made every `Vocab<u16>`-and-wider field unwritable through this
         // path while the encoder below already accepted its id bytes.
-        | (crate::field::FieldType::Vocab(_), Value::U8(_)) => true,
+        | (crate::field::FieldType::Vocab(_), Value::Uint(_)) => true,
         (crate::field::FieldType::Vocab(_), Value::Bytes(b)) if b.len() == field.width => true,
         _ => false,
     };
@@ -223,10 +243,13 @@ mod tests {
     #[test]
     fn field_pair_rejects_mismatches() {
         let mut m = Dict::new();
-        m.insert("a".into(), Value::U32(1));
+        m.insert("a".into(), Value::Uint(1));
         assert!(field_pair(&field("a", crate::field::FieldType::U32, 4), &m).is_ok());
+        assert!(field_pair(&field("a", crate::field::FieldType::U64, 8), &m).is_ok());
+        let mut wrong = Dict::new();
+        wrong.insert("a".into(), Value::Str("x".into()));
         assert!(matches!(
-            field_pair(&field("a", crate::field::FieldType::U64, 8), &m),
+            field_pair(&field("a", crate::field::FieldType::U32, 4), &wrong),
             Err(CodecError::TypeMismatch { .. })
         ));
         assert!(matches!(

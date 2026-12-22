@@ -179,7 +179,7 @@ let mut fragment = Fragment::<Employment>::new([]);   // 边早就存在；这�
 let mut meta = Dict::new();
 meta.insert("algorithm".into(), Variant::Str("lpa".into()));
 meta.insert("resolution".into(), Variant::F64(0.6));
-meta.insert("produced".into(), Variant::U64(run_started));
+meta.insert("produced".into(), Variant::Uint(run_started));
 fragment.cluster(Cluster::nodes("community", meta, community.nodes.clone()));
 let report = graph.incorporate(fragment)?;   // report.edge_sets / report.node_sets = 这次运行分配的两类组
 ```

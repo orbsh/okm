@@ -100,10 +100,10 @@ fn dynamic_table() -> DynamicCollection<TestStore> {
 
 fn values(org: u32, user: u64, level: u32, score: u16, name: &str) -> Dict {
     let mut m = Dict::new();
-    m.insert("org_id".into(), Value::U32(org));
-    m.insert("user_id".into(), Value::U64(user));
-    m.insert("level".into(), Value::U32(level));
-    m.insert("score".into(), Value::U16(score));
+    m.insert("org_id".into(), Value::Uint(org));
+    m.insert("user_id".into(), Value::Uint(user));
+    m.insert("level".into(), Value::Uint(level));
+    m.insert("score".into(), Value::Uint(score));
     m.insert("name".into(), Value::Str(name.into()));
     m
 }

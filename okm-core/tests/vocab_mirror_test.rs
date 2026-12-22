@@ -116,7 +116,7 @@ fn a_stale_mirror_resolves_an_unknown_id_from_the_engine() {
     let reader = table(store.shared_handle());
 
     writer
-        .put(&key(1), &map(&[("early", Value::U64(1))]))
+        .put(&key(1), &map(&[("early", Value::Uint(1))]))
         .unwrap();
     // Loads the reader's mirror: "early" and nothing else.
     assert_eq!(
@@ -126,15 +126,15 @@ fn a_stale_mirror_resolves_an_unknown_id_from_the_engine() {
             .unwrap()
             .get("early")
             .cloned(),
-        Some(Value::U64(1))
+        Some(Value::Uint(1))
     );
 
     writer
-        .put(&key(2), &map(&[("late", Value::U64(2))]))
+        .put(&key(2), &map(&[("late", Value::Uint(2))]))
         .unwrap();
     assert_eq!(
         reader.fetch(&key(2)).unwrap().unwrap().get("late").cloned(),
-        Some(Value::U64(2)),
+        Some(Value::Uint(2)),
         "an id outside the mirror is probed, not dropped"
     );
 }

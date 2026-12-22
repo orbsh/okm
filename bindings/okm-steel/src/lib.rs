@@ -65,21 +65,21 @@ fn steel_to_value(name: &str, kind: okm_core::FieldType, v: &SteelVal) -> Result
         }
         _ => match v {
             // bool before int: steel BoolV is distinct, no subtype trap.
-            BoolV(b) if kind == FieldType::U8 => Value::U8(*b as u8),
+            BoolV(b) if kind == FieldType::U8 => Value::Uint(u64::from(*b)),
             IntV(i) => {
                 let i = *i;
                 match kind {
-                    FieldType::U8 => Value::U8(u8::try_from(i).map_err(|_| bad("u8"))?),
-                    FieldType::U16 => Value::U16(u16::try_from(i).map_err(|_| bad("u16"))?),
-                    FieldType::U32 => Value::U32(u32::try_from(i).map_err(|_| bad("u32"))?),
+                    FieldType::U8 => Value::Uint(u64::from(u8::try_from(i).map_err(|_| bad("u8"))?)),
+                    FieldType::U16 => Value::Uint(u64::from(u16::try_from(i).map_err(|_| bad("u16"))?)),
+                    FieldType::U32 => Value::Uint(u64::from(u32::try_from(i).map_err(|_| bad("u32"))?)),
                     FieldType::U64 | FieldType::VarInt => {
-                        Value::U64(u64::try_from(i).map_err(|_| bad("u64"))?)
+                        Value::Uint(u64::try_from(i).map_err(|_| bad("u64"))?)
                     }
                     // A wrapper carries its arithmetic in the schema, so the
                     // value here is LOGICAL: an f64 for `Quant<P>` (the codec
                     // quantises), an i64 for `Offset<B>` (the codec biases).
                     FieldType::Quant(_) => Value::F64(i as f64),
-                    FieldType::Offset(_) => Value::I64(i as i64),
+                    FieldType::Offset(_) => Value::Int(i as i64),
                     _ => return Err(bad("numeric kind")),
                 }
             }
@@ -99,14 +99,14 @@ fn steel_to_value(name: &str, kind: okm_core::FieldType, v: &SteelVal) -> Result
                         {
                             return Err(bad("integer-valued f64"));
                         }
-                        Value::I64(*f as i64)
+                        Value::Int(*f as i64)
                     }
                     _ => {
                         // A fractional or negative value would truncate silently.
                         if !f.is_finite() || f.fract() != 0.0 || *f < 0.0 || *f > u64::MAX as f64 {
                             return Err(bad("non-negative integer-valued f64"));
                         }
-                        Value::U64(*f as u64)
+                        Value::Uint(*f as u64)
                     }
                 }
             }
@@ -124,13 +124,13 @@ fn steel_to_value(name: &str, kind: okm_core::FieldType, v: &SteelVal) -> Result
 /// side refuses too.
 fn value_to_steel(v: &Value) -> Result<SteelVal, String> {
     Ok(match v {
-        Value::U8(x) => IntV(*x as isize),
-        Value::U16(x) => IntV(*x as isize),
-        Value::U32(x) => IntV(*x as isize),
-        Value::U64(x) => {
+        Value::Uint(x) => IntV(*x as isize),
+        Value::Uint(x) => IntV(*x as isize),
+        Value::Uint(x) => IntV(*x as isize),
+        Value::Uint(x) => {
             IntV(isize::try_from(*x).map_err(|_| format!("u64 {x} does not fit steel's isize"))?)
         }
-        Value::I64(x) => {
+        Value::Int(x) => {
             IntV(isize::try_from(*x).map_err(|_| format!("i64 {x} does not fit steel's isize"))?)
         }
         Value::F64(x) => NumV(*x),

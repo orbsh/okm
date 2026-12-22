@@ -109,8 +109,8 @@ fn schema() -> CollectionSchema {
 /// the classifier is the payload declaration, not the schema's whole name set).
 fn values(level: u32, score: u16, name: &str) -> Dict {
     let mut m = Dict::new();
-    m.insert("level".into(), Value::U32(level));
-    m.insert("score".into(), Value::U16(score));
+    m.insert("level".into(), Value::Uint(u64::from(level)));
+    m.insert("score".into(), Value::Uint(u64::from(score)));
     m.insert("name".into(), Value::Str(name.into()));
     m
 }
@@ -207,7 +207,7 @@ fn reduce_entry_key(t: &DynamicCollection<TestStore>, level: u32) -> Vec<u8> {
         logic: Box::new(GroupCount),
     });
     let mut m = Dict::new();
-    m.insert("level".into(), Value::U32(level));
+    m.insert("level".into(), Value::Uint(u64::from(level)));
     reduce
         .entry_key(t.schema(), &42u16.to_be_bytes(), &m, &m)
         .unwrap()

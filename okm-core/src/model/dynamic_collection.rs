@@ -520,6 +520,11 @@ impl<S: VirtualStorage> DynamicCollection<S> {
         self.inner.declare_index(index)
     }
 
+    /// Declare one byte-reduce group after construction.
+    pub fn declare_reduce(&mut self, spec: ReduceSpec) -> Result<(), String> {
+        self.inner.declare_reduce(spec)
+    }
+
     /// A reduce group's entry key for a group-field value map (read-side
     /// probe: the caller names the GROUP fields, same rule as the
     /// Rust-side `reduce_get` probe).

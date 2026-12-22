@@ -187,7 +187,7 @@ fn the_whole_document_verbs_are_captured() {
     app.put(&key, &Variant::Map(named)).expect("merge");
 
     let mut whole = Dict::new();
-    whole.insert("author".to_string(), okm_value::Variant::U64(9));
+    whole.insert("author".to_string(), okm_value::Variant::Uint(9));
     whole.insert("title".to_string(), okm_value::Variant::Str("third".into()));
     app.put(&key, (&Variant::Map(whole),)).expect("replace");
 

@@ -15,30 +15,19 @@
 use indexmap::IndexMap;
 
 /// The value a document holds: a tagged union of the kinds the document model
-/// admits — `U8`/`U16`/`U32`/`U64`/`I64`/`F64`/`Str`/`Bytes`/`Bool`/`Null`/`Array`
-/// and `Map` (ONE tree for both halves of the crate, ADR-0056 §8).
+/// admits — `Int`/`Uint`/`F64`/`Str`/`Bytes`/`Bool`/`Null`/`Array` and `Map`
+/// (ONE tree for both halves of the crate, ADR-0056 §8).
 ///
-/// It used to exist twice — one tree for dynamic-segment frames (widthless
-/// integers) and one as the schema-driven codec's currency (width-typed integers,
-/// re-exported as `Value` by the dynamic form's callers). The shapes had drifted apart for a
-/// historical reason, not a structural one, and the decoder had to live above core
-/// to reach the second. Now there is one:
-///
-/// - the WIDTH variants are what a typed value carries (`u8`..`u64`, `i64`); the
-///   dynamic segment's frame coding is widthless by design (minimal big-endian), so
-///   a frame reads back as `U64`/`I64` and a typed field's width comes from its
-///   declaration, never from the wire.
-/// - `Map` is the name-keyed object: the in-memory counterpart of a nested nTLV list
-///   (ADR-0012 — a map IS an nTLV list; the field NAME → id mapping reuses the same
-///   field-name vocabulary).
+/// Integer width is a schema declaration, not a value-layer fact: the wire
+/// carries widthless integers in the variant layer and schema widths in typed
+/// declarations. Values therefore distinguish only signed and unsigned integers;
+/// a typed row projects width from its schema.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Variant {
-    U8(u8),
-    U16(u16),
-    U32(u32),
-    U64(u64),
-    /// Signed integer (typed path: `i8`..`i64` fields, `Offset` lifts).
-    I64(i64),
+    /// Signed integer.
+    Int(i64),
+    /// Unsigned integer.
+    Uint(u64),
     F64(f64),
     Str(String),
     Bytes(Vec<u8>),
@@ -325,11 +314,8 @@ impl std::error::Error for CodecError {}
 /// (`from_map` says what it got, not what it wanted).
 pub fn dyn_kind(v: &Variant) -> &'static str {
     match v {
-        Variant::U8(_) => "U8",
-        Variant::U16(_) => "U16",
-        Variant::U32(_) => "U32",
-        Variant::U64(_) => "U64",
-        Variant::I64(_) => "I64",
+        Variant::Int(_) => "Int",
+        Variant::Uint(_) => "Uint",
         Variant::F64(_) => "F64",
         Variant::Str(_) => "Str",
         Variant::Bytes(_) => "Bytes",
@@ -364,10 +350,8 @@ mod serde_impls {
     //!
     //! This is `Serialize`/`Deserialize`, NOT `to_json`: the format is the
     //! caller's choice (JSON, CBOR, …), and the storage encoding is
-    //! untouched — the dynamic segment still stores its block table and value
-    //! area (ADR-0057), with names in the vocabulary and fixed widths where the
-    //! declaration says so. The impl is the adapter at the edge, so a consumer stops
-    //! hand-writing a `match` per direction.
+    //! untouched — acc owns the storage bytes. The impl is the adapter at the
+    //! edge, so a consumer stops hand-writing a `match` per direction.
     //!
     //! `Deserialize` uses `deserialize_any`, so it needs a SELF-DESCRIBING
     //! format (JSON, CBOR, MessagePack — not bincode). Two asymmetries no
@@ -390,11 +374,8 @@ mod serde_impls {
     impl Serialize for Variant {
         fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
             match self {
-                Variant::U8(v) => s.serialize_u64(u64::from(*v)),
-                Variant::U16(v) => s.serialize_u64(u64::from(*v)),
-                Variant::U32(v) => s.serialize_u64(u64::from(*v)),
-                Variant::U64(v) => s.serialize_u64(*v),
-                Variant::I64(v) => s.serialize_i64(*v),
+                Variant::Uint(v) => s.serialize_u64(*v),
+                Variant::Int(v) => s.serialize_i64(*v),
                 Variant::F64(v) => s.serialize_f64(*v),
                 Variant::Str(v) => s.serialize_str(v),
                 Variant::Bytes(v) => s.serialize_bytes(v),
@@ -436,11 +417,11 @@ mod serde_impls {
                 }
 
                 fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-                    Ok(Variant::I64(v))
+                    Ok(Variant::Int(v))
                 }
 
                 fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-                    Ok(Variant::U64(v))
+                    Ok(Variant::Uint(v))
                 }
 
                 fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
@@ -509,9 +490,9 @@ mod serde_tests {
     #[test]
     fn every_scalar_round_trips_through_json() {
         let cases = [
-            Variant::U64(0),
-            Variant::U64(u64::MAX),
-            Variant::I64(-7),
+            Variant::Uint(0),
+            Variant::Uint(u64::MAX),
+            Variant::Int(-7),
             Variant::F64(3.25),
             Variant::Str("你好".into()),
             Variant::Bool(true),
@@ -532,13 +513,13 @@ mod serde_tests {
                 "props".to_string(),
                 Variant::Map(Dict::from([
                     ("vcs".to_string(), Variant::Str("gitea".into())),
-                    ("stars".to_string(), Variant::U64(7)),
+                    ("stars".to_string(), Variant::Uint(7)),
                 ])),
             ),
             (
                 "mixed".to_string(),
                 Variant::Array(vec![
-                    Variant::U64(1),
+                    Variant::Uint(1),
                     Variant::Str("x".into()),
                     Variant::Null,
                     Variant::Array(vec![Variant::Bool(false)]),
@@ -548,7 +529,7 @@ mod serde_tests {
         assert_eq!(round_trip(&value), value);
         // The JSON text is the obvious one — a consumer can read it as is.
         assert_eq!(
-            serde_json::to_string(&Variant::Map(Dict::from([("a".into(), Variant::U64(1))])))
+            serde_json::to_string(&Variant::Map(Dict::from([("a".into(), Variant::Uint(1))])))
                 .unwrap(),
             r#"{"a":1}"#
         );
@@ -564,7 +545,7 @@ mod serde_tests {
         assert_eq!(text, "[0,1,255]");
         assert_eq!(
             serde_json::from_str::<Variant>(&text).unwrap(),
-            Variant::Array(vec![Variant::U64(0), Variant::U64(1), Variant::U64(255)])
+            Variant::Array(vec![Variant::Uint(0), Variant::Uint(1), Variant::Uint(255)])
         );
     }
 
@@ -572,14 +553,14 @@ mod serde_tests {
     /// collapse (JSON has one number type).
     #[test]
     fn a_non_negative_int_reads_back_as_uint() {
-        let text = serde_json::to_string(&Variant::I64(5)).unwrap();
+        let text = serde_json::to_string(&Variant::Int(5)).unwrap();
         assert_eq!(text, "5");
         assert_eq!(
             serde_json::from_str::<Variant>(&text).unwrap(),
-            Variant::U64(5)
+            Variant::Uint(5)
         );
         // Negative stays `Int`.
-        assert_eq!(round_trip(&Variant::I64(-5)), Variant::I64(-5));
+        assert_eq!(round_trip(&Variant::Int(-5)), Variant::Int(-5));
     }
 
     /// A non-string key cannot become a `Map` name: the deserializer refuses
@@ -596,7 +577,7 @@ mod tests {
     #[test]
     fn objects_merge_name_by_name_and_nested_objects_recurse() {
         let left = Variant::Map(Dict::from([
-            ("a".to_string(), Variant::U32(1)),
+            ("a".to_string(), Variant::Uint(1)),
             (
                 "inner".to_string(),
                 Variant::Map(Dict::from([
@@ -609,20 +590,20 @@ mod tests {
             ("b".to_string(), Variant::Bool(true)),
             (
                 "inner".to_string(),
-                Variant::Map(Dict::from([("y".to_string(), Variant::U8(9))])),
+                Variant::Map(Dict::from([("y".to_string(), Variant::Uint(9))])),
             ),
         ]));
         let got = left.merged(right);
         assert_eq!(
             got,
             Variant::Map(Dict::from([
-                ("a".to_string(), Variant::U32(1)),
+                ("a".to_string(), Variant::Uint(1)),
                 ("b".to_string(), Variant::Bool(true)),
                 (
                     "inner".to_string(),
                     Variant::Map(Dict::from([
                         ("x".to_string(), Variant::Str("kept".into())),
-                        ("y".to_string(), Variant::U8(9)),
+                        ("y".to_string(), Variant::Uint(9)),
                     ]))
                 ),
             ]))
@@ -647,7 +628,7 @@ mod tests {
         // The right side is what the caller spelled; a scalar cannot carry
         // names, so there is nothing to merge into.
         assert_eq!(
-            Variant::U32(1).merged(Variant::Str("x".into())),
+            Variant::Uint(1).merged(Variant::Str("x".into())),
             Variant::Str("x".into())
         );
         assert_eq!(
@@ -660,7 +641,7 @@ mod tests {
     fn the_empty_object_is_the_merge_identity() {
         // An absent half contributes nothing: `unwrap_or_default()` on either
         // side of the composition leaves the other side untouched.
-        let doc = Variant::Map(Dict::from([("a".to_string(), Variant::U32(1))]));
+        let doc = Variant::Map(Dict::from([("a".to_string(), Variant::Uint(1))]));
         assert_eq!(doc.clone().merged(Variant::default()), doc);
         assert_eq!(
             Variant::default().merged(doc.clone()),

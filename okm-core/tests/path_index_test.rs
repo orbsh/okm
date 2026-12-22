@@ -85,7 +85,7 @@ fn table(store: TestStore) -> DynamicCollection<TestStore> {
 /// in the dynamic segment.
 fn declared(kind: u32) -> Dict {
     let mut m = Dict::new();
-    m.insert("kind".into(), Value::U32(kind));
+    m.insert("kind".into(), Value::Uint(u64::from(kind)));
     m
 }
 
@@ -125,7 +125,7 @@ fn ids(hits: Vec<Dict>) -> Vec<u64> {
     let mut out: Vec<u64> = hits
         .iter()
         .map(|k| match k.get("id") {
-            Some(Value::U64(v)) => *v,
+            Some(Value::Uint(v)) => *v,
             other => panic!("unexpected key decode: {other:?}"),
         })
         .collect();
@@ -155,13 +155,13 @@ fn nested_and_top_level_paths_resolve_to_entries() {
     t.put(&key(1), &declared(7)).unwrap();
     t.put(
         &key(1),
-        &fields(Some("alice"), &["rust"], Some(Value::U32(4)), &[]),
+        &fields(Some("alice"), &["rust"], Some(Value::Uint(4)), &[]),
     )
     .unwrap();
     t.put(&key(2), &declared(7)).unwrap();
     t.put(
         &key(2),
-        &fields(Some("bob"), &["rust", "db"], Some(Value::U32(9)), &[]),
+        &fields(Some("bob"), &["rust", "db"], Some(Value::Uint(9)), &[]),
     )
     .unwrap();
 
@@ -266,7 +266,7 @@ fn entry_layout_is_ns_slot_value_pkey() {
     t.put(&key(3), &declared(7)).unwrap();
     t.put(
         &key(3),
-        &fields(Some("alice"), &[], Some(Value::U32(4)), &[]),
+        &fields(Some("alice"), &[], Some(Value::Uint(4)), &[]),
     )
     .unwrap();
 
@@ -283,12 +283,12 @@ fn overwrite_sweeps_stale_entries() {
     t.put(&key(1), &declared(7)).unwrap();
     t.put(
         &key(1),
-        &fields(Some("alice"), &["old"], Some(Value::U32(1)), &[]),
+        &fields(Some("alice"), &["old"], Some(Value::Uint(1)), &[]),
     )
     .unwrap();
     t.put(
         &key(1),
-        &fields(Some("bob"), &["new"], Some(Value::U32(2)), &[]),
+        &fields(Some("bob"), &["new"], Some(Value::Uint(2)), &[]),
     )
     .unwrap();
 
@@ -318,10 +318,10 @@ fn entry_bytes_depend_on_the_stored_number_not_the_writer_s_variant() {
     // write built, silently leaving the old entry behind.
     let t = table(TestStore::default());
     t.put(&key(1), &declared(7)).unwrap();
-    t.put(&key(1), &fields(None, &[], Some(Value::U32(4)), &[]))
+    t.put(&key(1), &fields(None, &[], Some(Value::Uint(4)), &[]))
         .unwrap();
     t.put(&key(2), &declared(7)).unwrap();
-    t.put(&key(2), &fields(None, &[], Some(Value::U64(4)), &[]))
+    t.put(&key(2), &fields(None, &[], Some(Value::Uint(4)), &[]))
         .unwrap();
 
     // Same probe finds both documents.
@@ -353,14 +353,14 @@ fn out_of_range_and_non_numeric_values_produce_no_entry() {
         ],
     );
     let mut one = Dict::new();
-    one.insert("meta".into(), obj(&[("small", Value::U64(300))]));
+    one.insert("meta".into(), obj(&[("small", Value::Uint(300))]));
     t.put(&key(1), &declared(7)).unwrap();
     t.put(&key(1), &one).unwrap();
     // 300 does not fit the declared U8 → no entry, no error.
     assert!(entry_keys(t.store(), 0x7005).is_empty());
 
     let mut fits = Dict::new();
-    fits.insert("meta".into(), obj(&[("small", Value::U64(200))]));
+    fits.insert("meta".into(), obj(&[("small", Value::Uint(200))]));
     t.put(&key(1), &fits).unwrap();
     assert_eq!(ids(t.scan(0x7005, &[200u8]).unwrap()), vec![1]);
 
@@ -379,7 +379,7 @@ fn replace_with_the_declared_map_drops_the_entries_and_keeps_the_document() {
     t.put(&key(1), &declared(7)).unwrap();
     t.put(
         &key(1),
-        &fields(Some("alice"), &["rust"], Some(Value::U32(4)), &[]),
+        &fields(Some("alice"), &["rust"], Some(Value::Uint(4)), &[]),
     )
     .unwrap();
     t.put(&key(1), (&declared(7),)).unwrap();
@@ -394,6 +394,6 @@ fn replace_with_the_declared_map_drops_the_entries_and_keeps_the_document() {
     // The declared document survives the replacement.
     assert_eq!(
         t.fetch(&key(1)).unwrap().unwrap().get("kind"),
-        Some(&Value::U32(7))
+        Some(&Value::Uint(7))
     );
 }

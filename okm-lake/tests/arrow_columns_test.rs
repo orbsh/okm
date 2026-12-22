@@ -127,10 +127,10 @@ fn an_absent_payload_is_a_null_half_and_a_wrong_kind_is_an_error() {
     let mut wrong = okm_value::Dict::new();
     wrong.insert("note".into(), Value::Str("ok".into()));
     wrong.insert("n".into(), Value::Str("not a number".into()));
-    wrong.insert("created".into(), Value::I64(1_700_000_050));
+    wrong.insert("created".into(), Value::Int(1_700_000_050));
     wrong.insert("price".into(), Value::F64(1.5));
     wrong.insert("extra".into(), Value::Str("e".into()));
-    wrong.insert("views".into(), Value::U64(3));
+    wrong.insert("views".into(), Value::Uint(3));
     assert!(
         record_batch(&schema, std::slice::from_ref(&key), &[Some(wrong)], None).is_err(),
         "a u32 column fed a string is an error"
