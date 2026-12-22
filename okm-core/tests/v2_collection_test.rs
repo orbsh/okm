@@ -565,46 +565,6 @@ fn v2_collection_maintains_byte_reduce_groups() {
 }
 
 #[test]
-#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
-fn replay_target_writes_old_log_rows_through_the_merged_codec() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let source_store = ChangelogStore::new(TestStore::default(), ChangelogConfig::new(dir.path()));
-    let source = okm_core::Collection::<_, UserKey, User>::open(source_store).expect("open old");
-    let typed_key = UserKey {
-        org_id: 1,
-        user_id: 5,
-    };
-    source
-        .put(
-            &typed_key,
-            &User {
-                level: 11,
-                score: 12,
-                name: "replayed".into(),
-            },
-        )
-        .expect("old put");
-    drop(source);
-
-    let header = schema().ns_prefix;
-    let table = table_dir(dir.path(), &header);
-    let target = v2::V2Collection::new(TestStore::default(), schema()).expect("v2 target");
-    target.ensure_layout().expect("layout");
-    let report = replay_table(&table, &target).expect("replay into v2");
-    assert_eq!(report.puts, 1);
-    assert_eq!(report.deletes, 0);
-
-    let got = target
-        .fetch(&pkey(5))
-        .expect("fetch replayed")
-        .expect("present");
-    assert_eq!(got.get("level"), Some(&Value::U32(11)));
-    assert_eq!(got.get("score"), Some(&Value::U16(12)));
-    assert_eq!(got.get("name"), Some(&Value::Str("replayed".into())));
-    assert_eq!(target.scan_keys().expect("keys"), vec![pkey(5)]);
-}
-
-#[test]
 fn replay_target_writes_v2_log_into_v2_table() {
     let dir = tempfile::tempdir().expect("tempdir");
     let source_store = ChangelogStore::new(TestStore::default(), ChangelogConfig::new(dir.path()));

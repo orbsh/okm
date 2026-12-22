@@ -264,39 +264,6 @@ fn delete_is_one_engine_commit() {
 }
 
 #[test]
-#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
-fn dynamic_write_including_vocabulary_growth_is_one_engine_commit() {
-    let t = <LedgerRow as Document>::open(Counting::new(TestStore::default())).unwrap();
-    t.store().reset();
-
-    let mut fields = Dict::new();
-    fields.insert(
-        "colour".to_string(),
-        okm_value::Variant::Str("amber".into()),
-    );
-    t.put(&LedgerKey { id: 1 }, &Variant::Map(fields)).unwrap();
-
-    let c = t.store();
-    assert_eq!(
-        c.commits.get(),
-        1,
-        "vocabulary growth rides the entry's commit"
-    );
-    assert_eq!(
-        c.ops_committed.get(),
-        4,
-        "label→id + id→label + cursor + the dynamic entry"
-    );
-    assert_eq!((c.bare_puts.get(), c.bare_dels.get()), (0, 0));
-    assert_eq!(
-        doc_of(&t, &LedgerKey { id: 1 })
-            .unwrap()
-            .and_then(|m| m.get("colour").cloned()),
-        Some(okm_value::Variant::Str("amber".into()))
-    );
-}
-
-#[test]
 fn merge_of_a_declared_field_is_one_engine_commit() {
     let t = <LedgerRow as Document>::open(Counting::new(TestStore::default())).unwrap();
     let k = LedgerKey { id: 1 };
@@ -319,84 +286,6 @@ fn merge_of_a_declared_field_is_one_engine_commit() {
         7,
         "unnamed declared field kept"
     );
-}
-
-#[test]
-#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
-fn replace_is_one_engine_commit_across_both_slots() {
-    let t = <LedgerRow as Document>::open(Counting::new(TestStore::default())).unwrap();
-    let k = LedgerKey { id: 1 };
-    t.put(&k, &row(7)).unwrap();
-    // Intern the dynamic name first, so the replace below measures the write
-    // set only (a first-seen name adds its three vocabulary ops).
-    t.put(
-        &k,
-        &Variant::Map(map_of(&[(
-            "colour",
-            okm_value::Variant::Str("amber".into()),
-        )])),
-    )
-    .unwrap();
-    t.store().reset();
-
-    t.put(
-        &k,
-        (&Variant::Map(map_of(&[
-            ("account", okm_value::Variant::U64(8)),
-            ("colour", okm_value::Variant::Str("slate".into())),
-        ])),),
-    )
-    .unwrap();
-
-    let c = t.store();
-    assert_eq!(c.commits.get(), 1, "both slots ride one commit");
-    assert_eq!(
-        c.ops_committed.get(),
-        6,
-        "unfold + primary + face put + STALE face del + fold, then the slot-1 entry"
-    );
-    assert_eq!((c.bare_puts.get(), c.bare_dels.get()), (0, 0));
-    assert_eq!(t.get_row(&k).unwrap().unwrap().account, 8);
-    assert_eq!(
-        t.get_row(&k).unwrap().unwrap().amount,
-        0,
-        "unnamed declared field defaults"
-    );
-    assert_eq!(
-        doc_of(&t, &k)
-            .unwrap()
-            .and_then(|m| m.get("colour").cloned()),
-        Some(okm_value::Variant::Str("slate".into()))
-    );
-}
-
-#[test]
-#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
-fn purge_is_one_engine_commit() {
-    let t = <LedgerRow as Document>::open(Counting::new(TestStore::default())).unwrap();
-    let k = LedgerKey { id: 1 };
-    t.put(&k, &row(7)).unwrap();
-    t.put(
-        &k,
-        &Variant::Map(map_of(&[(
-            "colour",
-            okm_value::Variant::Str("amber".into()),
-        )])),
-    )
-    .unwrap();
-    t.store().reset();
-
-    assert!(t.purge(&k).unwrap());
-
-    let c = t.store();
-    assert_eq!(c.commits.get(), 1, "a whole-document removal is one commit");
-    assert_eq!(
-        c.ops_committed.get(),
-        4,
-        "del primary + del face + unfold + del slot 1"
-    );
-    assert_eq!((c.bare_puts.get(), c.bare_dels.get()), (0, 0));
-    assert!(doc_of(&t, &k).unwrap().is_none());
 }
 
 fn map_of(pairs: &[(&str, okm_value::Variant)]) -> Dict {

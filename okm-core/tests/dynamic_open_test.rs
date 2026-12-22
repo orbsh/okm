@@ -32,51 +32,6 @@ pub struct R {
     pub name: String,
 }
 
-/// The typed path attaches and writes; the dynamic handle reads the row back through the
-/// declaration it found in the store, with no schema handed in.
-#[test]
-#[ignore = "v1 cutover: typed Collection still writes the old payload"]
-fn a_dynamic_handle_reads_what_the_typed_path_declared() {
-    let store = TestStore::default();
-    let typed: Collection<TestStore, K, R> = Collection::open(store.clone()).expect("attach");
-    typed
-        .put(
-            &K { id: 1 },
-            &R {
-                level: 3,
-                name: "opened".to_string(),
-            },
-        )
-        .expect("put");
-    drop(typed);
-
-    let dynamic = DynamicCollection::open(store.clone(), 76).expect("the store describes it");
-    assert_eq!(
-        dynamic.schema(),
-        &CollectionSchema::of::<K, R>(),
-        "the declaration the dynamic handle reads is the one the derive wrote"
-    );
-
-    let row = dynamic
-        .fetch(&K { id: 1 }.encode())
-        .expect("fetch")
-        .expect("the typed row");
-    assert_eq!(row.len(), 2, "level and name: {row:?}");
-
-    // The route is compiled from the same bytes, so a key of this table passes and another
-    // table's key does not.
-    let plan = dynamic.plan().expect("open compiles the plan");
-    // `carries_key` takes the key the store sees: the header the plan was compiled from, then
-    // the caller-encoded key.
-    // The header keys are carried with, generation bit and all (ADR-0075 §2).
-    let mut own = vec![0x80, 0x4c];
-    own.extend(K { id: 1 }.encode());
-    assert!(plan.carries_key(&own), "this table's key");
-    let mut foreign = vec![0x80, 0x4d];
-    foreign.extend(K { id: 1 }.encode());
-    assert!(!plan.carries_key(&foreign), "another ns is another table");
-}
-
 /// A store that never described the table has no declaration to open, and the refusal says
 /// what to do about it.
 #[test]

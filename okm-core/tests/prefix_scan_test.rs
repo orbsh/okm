@@ -141,40 +141,6 @@ fn prefix_scan_is_lazy_reversible_and_pageable() {
 }
 
 #[test]
-#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
-fn document_mode_reaches_both_slots_under_a_prefix() {
-    use okm_value::Variant;
-
-    let col = seeded();
-    // A document that exists ONLY as its dynamic segment (ADR-0035), inside
-    // org 1: invisible to the row mode, present in the document mode.
-    let seg_only = DeviceKey {
-        org: 1,
-        user: 10,
-        device: 9,
-    };
-    let mut patch = Dict::new();
-    patch.insert("note".to_string(), Variant::Str("no row".into()));
-    col.put(&seg_only, &Variant::Map(patch)).unwrap();
-
-    let probe = DeviceKey::prefix().org(1).finish();
-    let rows: Vec<DeviceKey> = col.scan_keys(&probe).map(|r| r.unwrap()).collect();
-    assert_eq!(
-        rows.len(),
-        5,
-        "row mode: the segment-only document is not here"
-    );
-
-    let docs = col.scan_document_keys(&probe).unwrap();
-    assert_eq!(docs.len(), 6, "document mode: the union under the prefix");
-    assert!(docs.contains(&seg_only));
-
-    // The prefix still bounds the document mode: org 2 is out of the window.
-    let probe = DeviceKey::prefix().org(2).finish();
-    assert_eq!(col.scan_document_keys(&probe).unwrap().len(), 2);
-}
-
-#[test]
 fn index_prefix_iter_matches_the_eager_scan() {
     let col = seeded();
 

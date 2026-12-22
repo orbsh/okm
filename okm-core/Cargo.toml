@@ -101,11 +101,6 @@ name = "rebuild_test"
 [[test]]
 name = "subscribe_batch_test"
 
-# The point verbs and their events (ADR-0047): put/merge/replace announce the
-# row they leave, the removal verbs announce the row they take.
-[[test]]
-name = "subscribe_verbs_test"
-
 # The change log (ADR-0045) runs on a real engine like every other write-path
 # suite; the engine arrives through `okm_core::testing`.
 [[test]]

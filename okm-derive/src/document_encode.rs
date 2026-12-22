@@ -1532,15 +1532,6 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             const FIELD_CONTRACTS: &'static [(&'static str, usize)] = &[ #((#names, #lens)),* ];
         }
     };
-    // Hot width as a numeric literal — widths are fixed `quote!{ N }`
-    // tokens, so parsing the token text is exact for every supported kind.
-    let hot_widths: Vec<_> = schema
-        .fields
-        .iter()
-        .filter(|f| f.hot)
-        .map(|f| &f.width)
-        .collect();
-    let hot_width_lit = quote! { 0usize #( + (#hot_widths))* };
     let named_walk = emit_named_walk(schema);
     let index_structs = emit_index_structs(schema)?;
     let lead_structs = emit_lead_structs(schema)?;
@@ -2392,11 +2383,9 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             #captured_const
             #redacted_const
             const LAYOUT_VERSION: u8 = #ver_lit;
-            const PAYLOAD_FIELDS: &'static [(&'static str, usize)] = &[ #((#name_strs, #widths)),* ];
             const FIELDS: &'static [::okm_core::FieldDesc] = #row_desc;
             const DEFAULTS: &'static [(&'static str, ::okm_core::field::DefaultValueConst)] = #row_defaults;
             #contracts_const
-            const HOT_WIDTH: usize = #hot_width_lit;
             /// document -> map: every declared field lifted into Variant
             /// (ADR-0012 document-map bridge).
             fn to_map(&self) -> ::okm_core::okm_value::Dict {

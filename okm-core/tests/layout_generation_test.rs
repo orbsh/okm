@@ -134,47 +134,6 @@ fn a_new_generation_appends_in_its_own_directory() {
 }
 
 #[test]
-#[ignore = "v1 cutover: the dynamic segment is retired"]
-fn every_generation_keeps_its_own_declaration() {
-    let log = tempfile::tempdir().expect("root");
-    write_generation_one(log.path());
-    {
-        // A declaration is a log record (ADR-0074 §2), so generation 2's exists once
-        // generation 2 has written — not because the directory was touched.
-        let g2: Collection<_, K, Gen2> = Collection::open(store(log.path())).expect("assemble");
-        g2.put(&K { id: 2 }, &Gen2 { level: 8 }).expect("append");
-    }
-
-    // Each directory answers for its own generation, and only for it: a number the segments
-    // there do not declare is not a guess to make.
-    let one = dir(log.path());
-    let two = dir_two(log.path());
-    assert_eq!(
-        declaration_of(&one, 1)
-            .expect("generation 1")
-            .layout_version,
-        1
-    );
-    assert_eq!(
-        declaration_of(&two, 2)
-            .expect("generation 2")
-            .layout_version,
-        2
-    );
-    assert!(
-        declaration_of(&two, 1).is_err(),
-        "generation 2's directory declares no layout 1"
-    );
-    // "The newest declaration in a directory" is still the one a store being built today is
-    // declared with.
-    assert_eq!(
-        load_declaration(&two).expect("newest").layout_version,
-        2,
-        "newest, by number — not by file name"
-    );
-}
-
-#[test]
 fn a_generation_no_segment_declares_is_refused_by_number() {
     let log = tempfile::tempdir().expect("root");
     write_generation_one(log.path());
@@ -186,33 +145,6 @@ fn a_generation_no_segment_declares_is_refused_by_number() {
     let err = declaration_of(&d, 7).expect_err("no segment declares layout 7");
     let text = err.to_string();
     assert!(text.contains('7'), "the generation is named: {text}");
-}
-
-/// A window is one generation: its declaration is what a sink or a replay decodes with, and
-/// because a bump moves the directory there is nothing to stop at — the other generation's
-/// segments are simply not in this path.
-#[test]
-#[ignore = "v1 cutover: the dynamic segment is retired"]
-fn each_generation_reads_its_own_window() {
-    let log = tempfile::tempdir().expect("root");
-    write_generation_one(log.path());
-    let second: Collection<_, K, Gen2> = Collection::open(store(log.path())).expect("assemble");
-    second
-        .put(&K { id: 2 }, &Gen2 { level: 8 })
-        .expect("append");
-    drop(second);
-
-    let first = read_window(&dir(log.path()), &WindowConfig::default())
-        .expect("read")
-        .expect("a window");
-    assert_eq!(first.layout_version, 1, "the window's own generation");
-    assert_eq!(first.segments.len(), 1, "generation 2 is not in this path");
-
-    let second = read_window(&dir_two(log.path()), &WindowConfig::default())
-        .expect("read")
-        .expect("its own window");
-    assert_eq!(second.layout_version, 2);
-    assert_eq!(second.rows.len(), 1, "the row generation 2 appended");
 }
 
 /// A bump that does not flip the parity puts two generations at one address, and the store's

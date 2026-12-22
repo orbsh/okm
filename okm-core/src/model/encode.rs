@@ -1,8 +1,6 @@
-//! Encoding walks: schema fields in declaration order, values from the
-//! map. Key encoding is the flat concatenation of BE fields; payload is
-//! `[hot][cold TLV]` — no header at all: the hot width is the declaration's
-//! (`HOT_WIDTH`), and the payload's generation is the SEGMENT header's statement
-//! (ADR-0042 as amended), so a row carries neither a length nor a version.
+//! Key and index-segment encoding walks: schema fields in declaration order,
+//! values from the map, fixed-width big-endian bytes. Row values themselves are
+//! merged acc documents (ADR-0093) encoded by `v2::encode_document`.
 
 use crate::model::schema::CollectionSchema;
 use okm_value::{CodecError, Dict, Variant as Value};
@@ -15,46 +13,6 @@ pub fn encode_key(schema: &CollectionSchema, values: &Dict) -> Result<Vec<u8>, C
         encode_field(f, values, &mut buf)?;
     }
     debug_assert_eq!(buf.len(), schema.key_len, "key width composition must hold");
-    Ok(buf)
-}
-
-/// Encode the payload: `[hot][cold TLV]`.
-/// Cold frames are written in schema declaration order (the map order is
-/// irrelevant); every declared cold field MUST be present — dynamic
-/// payloads are fully materialized (no partial documents).
-pub fn encode_payload(schema: &CollectionSchema, values: &Dict) -> Result<Vec<u8>, CodecError> {
-    let mut hot = Vec::with_capacity(schema.hot_width);
-    for f in &schema.hot_fields {
-        encode_field(f, values, &mut hot)?;
-    }
-    if hot.len() != schema.hot_width {
-        return Err(CodecError::Truncated {
-            field: "<hot segment>".into(),
-            needed: schema.hot_width,
-            got: hot.len(),
-        });
-    }
-    // No header: hot width is the declaration's, so the payload starts at field 0.
-    let mut buf = Vec::with_capacity(schema.hot_width + 16);
-    buf.extend_from_slice(&hot);
-    for f in &schema.cold_fields {
-        let v = field_pair(f, values)?;
-        let Some(tag) = f.tag else {
-            return Err(CodecError::ColdFieldWithoutTag(f.name.clone()));
-        };
-        buf.push(tag);
-        match v {
-            Value::Str(s) => {
-                crate::put_len(&mut buf, s.len());
-                buf.extend_from_slice(s.as_bytes());
-            }
-            other => {
-                let bytes = cold_frame_bytes(f, other)?;
-                crate::put_len(&mut buf, bytes.len());
-                buf.extend_from_slice(&bytes);
-            }
-        }
-    }
     Ok(buf)
 }
 
@@ -97,8 +55,7 @@ pub fn encode_fields(
     Ok(buf)
 }
 
-/// Encode one field (key or hot — fixed-width, static placement). Cold
-/// fields go through `encode_payload`'s TLV path.
+/// Encode one fixed-width key or hot field at its static placement.
 fn encode_field(
     f: &crate::schema::FieldSchema,
     values: &Dict,
@@ -173,88 +130,9 @@ fn encode_field(
     Ok(())
 }
 
-/// Cold TLV frame bytes for a kind other than `Str`.
-///
-/// Dispatch is on the FIELD KIND, never on the value alone: `VarInt` is a
-/// prefix-monotonic varint (its frame length is the encoding's), `Quant` a
-/// fixed-point i64 wire, `Offset` a 4-byte biased u32, `Vocab` one id byte.
-/// Writing all of them as an 8-byte BE image — which is what a value-only
-/// dispatch did — produces frames the typed reader cannot consume: a 3-byte
-/// varint frame overruns, a 4-byte offset frame truncates, and a quantised
-/// value comes back as an integer.
-fn cold_frame_bytes(f: &crate::schema::FieldSchema, v: &Value) -> Result<Vec<u8>, CodecError> {
-    Ok(match f.ty {
-        crate::FieldType::VarInt => {
-            let Value::U64(x) = v else {
-                return Err(type_err(&f.name, "u64 (VarInt's logical value)"));
-            };
-            crate::VarInt::<u64>(*x).encode()
-        }
-        crate::FieldType::Quant(p) => {
-            let Value::F64(x) = v else {
-                return Err(type_err(&f.name, "f64 (Quant's logical value)"));
-            };
-            crate::wire_to_be_bytes(crate::quantize(*x, p))
-        }
-        crate::FieldType::Offset(base) => {
-            let Value::I64(x) = v else {
-                return Err(type_err(&f.name, "i64 (Offset's logical value)"));
-            };
-            offset_bytes(*x, base, &f.name)?
-        }
-        // ADR-0032: the frame is the id; a label is what a reader resolves, not
-        // something a writer stores. Both spellings of an id are accepted so a
-        // decoded row (`Bytes`) re-encodes without a translation step.
-        crate::FieldType::Vocab(_) => match v {
-            Value::U8(x) => vec![*x],
-            Value::Bytes(b) if b.len() == f.width => b.clone(),
-            _ => return Err(type_err(&f.name, "the vocabulary id (u8 / width bytes)")),
-        },
-        crate::FieldType::Bytes => match v {
-            Value::Bytes(b) => b.clone(),
-            Value::Str(s) => s.as_bytes().to_vec(),
-            _ => return Err(type_err(&f.name, "raw bytes")),
-        },
-        crate::FieldType::FixedBytes => match v {
-            Value::Bytes(b) if b.len() == f.width => b.clone(),
-            _ => return Err(type_err(&f.name, "bytes of the declared width")),
-        },
-        // A uuid is exactly 16 bytes: the length check is the type check.
-        crate::FieldType::Uuid4 | crate::FieldType::Uuid7 => match v {
-            Value::Bytes(b) if b.len() == 16 => b.clone(),
-            _ => return Err(type_err(&f.name, "bytes of a 16-byte uuid")),
-        },
-        crate::FieldType::U8 => match v {
-            Value::U8(x) => vec![*x],
-            _ => return Err(type_err(&f.name, "u8")),
-        },
-        crate::FieldType::U16 => match v {
-            Value::U16(x) => x.to_be_bytes().to_vec(),
-            _ => return Err(type_err(&f.name, "u16")),
-        },
-        crate::FieldType::U32 => match v {
-            Value::U32(x) => x.to_be_bytes().to_vec(),
-            _ => return Err(type_err(&f.name, "u32")),
-        },
-        crate::FieldType::U64 => match v {
-            Value::U64(x) => x.to_be_bytes().to_vec(),
-            _ => return Err(type_err(&f.name, "u64")),
-        },
-        // Str is framed by `encode_payload` (no length prefix inside the frame
-        // beyond the TLV's own) and Vector frames are not built here yet.
-        crate::FieldType::Str => return Err(type_err(&f.name, "Str (framed as UTF-8)")),
-        crate::FieldType::Vector(_) => {
-            return Err(type_err(
-                &f.name,
-                "a Vector frame — the dynamic codec does not build element frames yet",
-            ));
-        }
-    })
-}
-
 /// `value − base` as a 4-byte BE u32, WITHOUT the panic in
-/// [`crate::offset_encode`]: this codec takes caller-supplied values, so an
-/// out-of-window offset is an error the caller can act on, not a crash.
+/// [`crate::offset_encode`]: a caller-supplied value outside the window is an
+/// error, not a crash.
 fn offset_bytes(value: i64, base: i64, name: &str) -> Result<Vec<u8>, CodecError> {
     value
         .checked_sub(base)

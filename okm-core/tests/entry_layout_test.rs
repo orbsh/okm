@@ -80,37 +80,6 @@ fn pairs(entries: &Entries) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 #[test]
-#[ignore = "v1 cutover: v1 payload and dynamic segment are retired"]
-fn a_compiled_declaration_produces_the_bytes_the_derive_does() {
-    let key = EvKey { id: 7, ts: 11 };
-    let row = EvRow {
-        level: 3,
-        name: "alpha".to_string(),
-        score: 9,
-    };
-
-    let mut generated = Entries::new();
-    <EvRow as Document>::index_entries_into(&key, &row, EvRow::NS_PREFIX, &mut generated);
-
-    let schema = CollectionSchema::of::<EvKey, EvRow>();
-    let layout = EntryLayout::compile(&schema, &decls()).unwrap();
-    let mut key_bytes = Vec::new();
-    key.encode_into(&mut key_bytes);
-    let mut produced = Entries::new();
-    layout
-        .produce(
-            EvRow::NS_PREFIX,
-            &key_bytes,
-            &row.encode_payload(),
-            &mut produced,
-        )
-        .unwrap();
-
-    assert_eq!(layout.faces(), 3);
-    assert_eq!(pairs(&produced), pairs(&generated));
-}
-
-#[test]
 fn the_walk_refuses_what_the_declaration_bytes_cannot_describe() {
     let schema = CollectionSchema::of::<EvKey, EvRow>();
     let mut face = decls()[0];

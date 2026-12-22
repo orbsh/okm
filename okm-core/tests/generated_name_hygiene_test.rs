@@ -120,18 +120,3 @@ fn index_scans_reach_the_hostile_named_fields() {
     assert_eq!(covered[0].2.len, 19);
 }
 
-#[test]
-#[ignore = "v1 cutover: typed Collection no longer carries the dynamic segment"]
-fn the_dynamic_segment_still_takes_unknown_names() {
-    let col: Collection<_, ShadowKey, Shadow> = Collection::open(TestStore::default()).unwrap();
-    col.put(&key(), &row()).unwrap();
-
-    let mut patch = Dict::new();
-    patch.insert("note".to_string(), Variant::Str("open segment".into()));
-    patch.insert("b".to_string(), Variant::U64(99));
-    col.put(&key(), &Variant::Map(patch)).unwrap();
-
-    let stored = col.get_row(&key()).unwrap().unwrap();
-    assert_eq!(stored.b, 99, "a declared name routes to the row");
-    assert_eq!(stored.name, "cold", "the rest of the row is untouched");
-}

@@ -4,7 +4,7 @@
 //! `describe()` is for humans; this module is for code that has no
 //! compile-time access to the Rust structs — Python/Steel Actors encode
 //! and decode bytes from `CollectionSchema` alone. Same source (`FIELDS`,
-//! `HOT_WIDTH`, `LAYOUT_VERSION`), same discipline as `describe()`: the
+//! `LAYOUT_VERSION`), same discipline as `describe()`: the
 //! declaration IS the schema, nothing is duplicated here.
 //!
 //! The serde forms (feature `schema-serde`) exist so the schema crosses
@@ -296,7 +296,7 @@ impl CollectionSchema {
             key_fields,
             ns_prefix: R::NS_PREFIX.to_vec(),
             layout_version: R::LAYOUT_VERSION,
-            hot_width: R::HOT_WIDTH,
+            hot_width: hot_off,
             hot_fields,
             cold_fields,
             members: Vec::new(),

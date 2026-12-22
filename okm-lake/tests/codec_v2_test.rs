@@ -45,34 +45,6 @@ pub struct SRow {
 }
 
 #[test]
-#[ignore = "v1 cutover: the old payload codec is retired"]
-fn string_tlv_round_trip_through_payload() {
-    let document = SRow {
-        score: 7,
-        name: "alice".into(),
-        note: "多字节 UTF-8 ✓".into(),
-        flag: 0xA5,
-    };
-    let p = document.encode_payload();
-    let back = SRow::decode_payload(&p);
-    assert_eq!(back, document);
-
-    // Wire shape: [hot segment][cold TLV]. Hot = score (u32 @0..4) then flag
-    // (u8 @4..5) in declaration order, so the cold frames start at 5. Frame length
-    // uses the P2 varint ("alice" = 5 bytes → single byte [0x05], < 64).
-    assert_eq!(
-        &p[0..4],
-        &[0, 0, 0, 7],
-        "score BE, first bytes of the payload"
-    );
-    assert_eq!(p[4], 0xA5, "flag hot byte");
-    assert_eq!(p[5], 1, "field tag 1 (name)");
-    assert_eq!(p[6], 5, "varint len: 5 fits the 1-byte lane (< 64)");
-    assert_eq!(&p[7..12], b"alice");
-    assert_eq!(<SRow as Document>::HOT_WIDTH, 5);
-}
-
-#[test]
 fn string_field_desc_marks_variable_width() {
     let rf = <SRow as Document>::FIELDS;
     let name = rf.iter().find(|f| f.name == "name").unwrap();
@@ -95,27 +67,6 @@ pub struct RKey {
 pub struct RRow {
     pub score: u16,
     pub ts_rev: Reverse<u64>,
-}
-
-#[test]
-#[ignore = "v1 cutover: the old payload codec is retired"]
-fn reverse_wire_encoding_is_bit_flipped_and_involutive() {
-    let document = RRow {
-        score: 9,
-        ts_rev: Reverse(0x0102_0304_0506_0708u64),
-    };
-    let p = document.encode_payload();
-    // [score u16 BE @0..2][Reverse u64 @2..10] — both hot, so no cold half.
-    // Plain BE of the inner value would be 01 02 03 04 05 06 07 08; the
-    // wrapped encoding is the full-width bitwise NOT.
-    assert_eq!(p.len(), 10, "the whole payload is hot");
-    assert_eq!(&p[0..2], &[0, 9]);
-    assert_eq!(
-        &p[2..10],
-        &[!0x01, !0x02, !0x03, !0x04, !0x05, !0x06, !0x07, !0x08]
-    );
-    let back = RRow::decode_payload(&p);
-    assert_eq!(back, document);
 }
 
 #[test]
@@ -185,37 +136,6 @@ fn parquet_roundtrip_with_string_columns() {
 
 // ================= Hex snapshot: wire format guard =================
 
-#[test]
-#[ignore = "v1 cutover: the old payload codec is retired"]
-fn payload_wire_hex_snapshot() {
-    // Pins the exact byte layout: [hot segment][cold TLV], no header at all.
-    // Any change here is a wire break — bump LAYOUT_VERSION and update this.
-    let document = SRow {
-        score: 0x0102_0304,
-        name: "ab".into(),
-        note: String::new(),
-        flag: 0xFF,
-    };
-    let p = document.encode_payload();
-    // hot = score(4) + flag(1) = 5 bytes, cold = name frame (5+2), note frame (5+0).
-    // P2 varint frame lengths: the len prefix is a prefix-monotonic
-    // varint — values < 64 are ONE byte (len 2 → [0x02], len 0 → [0x00]).
-    let expect = [
-        1, 2, 3, 4,    // score BE (hot)
-        0xFF, // flag (hot)
-        1, 2, b'a', b'b', // name frame: tag 1, len 2 (1-byte varint), value
-        2, 0, // note frame: tag 2, len 0
-    ]
-    .to_vec();
-    assert_eq!(
-        p,
-        expect,
-        "wire format snapshot (hex: {})",
-        p.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    );
-    assert_eq!(SRow::decode_payload(&p), document);
-}
-
 // ================= Layout identity and its two surviving tolerances =================
 
 #[derive(DocumentEncode, Clone, PartialEq, Debug)]
@@ -232,33 +152,6 @@ pub struct EvolvedRow {
     // never written, so an older payload still decodes. A HOT append would move the
     // cold boundary and needs a generation of its own.
     pub memo: String,
-}
-
-#[test]
-#[ignore = "v1 cutover: the old payload codec is retired"]
-fn an_appended_cold_field_decodes_from_a_payload_that_lacks_it() {
-    let old = SRow {
-        score: 42,
-        name: "old".into(),
-        note: "n".into(),
-        flag: 7,
-    };
-    let p = old.encode_payload();
-
-    let evolved = EvolvedRow {
-        score: 42,
-        name: "old".into(),
-        note: "n".into(),
-        flag: 7,
-        memo: String::default(),
-    };
-    assert_eq!(EvolvedRow::decode_payload(&p), evolved);
-    assert_eq!(
-        <EvolvedRow as Document>::HOT_WIDTH,
-        5,
-        "the hot half is unchanged"
-    );
-    assert_eq!(<EvolvedRow as Document>::LAYOUT_VERSION, 2);
 }
 
 #[test]
@@ -299,20 +192,3 @@ pub struct DefaultedRow {
     pub memo: String,
 }
 
-#[test]
-#[ignore = "v1 cutover: the old payload codec is retired"]
-fn ok_default_expression_used_for_missing_tail_field() {
-    let document = DefaultedRow {
-        score: 5,
-        name: "x".into(),
-        memo: "written".into(),
-    };
-    let p = document.encode_payload();
-    // Drop the last cold frame (`[tag 2][len 7]["written"]`, 9 bytes): exactly the
-    // payload a declaration without `memo` writes.
-    let old = &p[..p.len() - 9];
-    let back = DefaultedRow::decode_payload(old);
-    assert_eq!(back.memo, "anon", "#[ok_default(..)] applied");
-    assert_eq!(back.score, 5);
-    assert_eq!(back.name, "x");
-}
