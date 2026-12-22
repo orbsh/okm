@@ -67,9 +67,9 @@ use crate::model::graph::{
 use crate::model::handles::{HANDLE_WIDTH, Handles};
 use crate::model::index::U64_WIDTH;
 use crate::model::layout::{CLUSTER_KIND_WIDTH, ClusterKindId};
-use crate::model::obj_vocab::{CLUSTER_KIND, FIELD_VOCAB, Faces, FieldNameId, Names, Vocabulary};
+use crate::model::obj_vocab::{CLUSTER_KIND, Faces, Names, Vocabulary};
 use crate::storage::{Batch, BatchStore, VirtualStorage, prefix_end, scan_suffix_kv};
-use okm_value::{Dict, Variant, decode_named};
+use okm_value::{Dict, Variant};
 
 use crate::model::dynamic_graph::{DynEdge, DynGraph};
 pub use crate::model::graph::Selection;
@@ -217,51 +217,23 @@ fn parse_head(value: &[u8]) -> Result<(u64, &[u8]), String> {
     Ok((head, &value[8..]))
 }
 
-/// Payload `Dict` → nTLV frames: names allocate in the namespace's field
-/// vocabulary (0x02/0x03), the same ids an edge's attributes use. Encoding
-/// through `store` — which is the caller's batch on the write path — is what
-/// lets a refused fragment leave no vocabulary entry behind either.
+/// Payload `Dict` → one acc variant document under the namespace field-name
+/// vocabulary.
 fn encode_dict<S: VirtualStorage + ?Sized>(
     store: &S,
     ns: &[u8; 2],
     dict: &Dict,
 ) -> Result<Vec<u8>, String> {
-    let mut cache = Vocabulary::<u16>::new();
-    let mut door = Faces::<_, FieldNameId>::new(store, ns, FIELD_VOCAB);
-    let mut resolver = |name: &str| cache.ensure(&mut door, name);
-    okm_value::encode(dict, &mut resolver).map_err(|e| e.to_string())
+    crate::v2::encode_open_map(store, ns, dict)
 }
 
-/// The inverse. An id the vocabulary cannot resolve keeps no name, exactly as
-/// the edge attribute path treats it — a reader never invents one.
+/// One acc variant document → name-keyed map.
 fn decode_dict<S: VirtualStorage + ?Sized>(
     store: &S,
     ns: &[u8; 2],
     raw: &[u8],
 ) -> Result<Dict, String> {
-    let mut cache = Vocabulary::<u16>::new();
-    let mut door = Faces::<_, FieldNameId>::new(store, ns, FIELD_VOCAB);
-    let mut failed: Option<String> = None;
-    let frames = decode_named(raw, &mut |id| match cache.name_of(&mut door, id) {
-        Ok(name) => name,
-        Err(e) => {
-            failed = Some(e.to_string());
-            None
-        }
-    });
-    if let Some(e) = failed {
-        return Err(e);
-    }
-    let mut out = Dict::new();
-    for frame in frames {
-        if let Some(name) = cache
-            .name_of(&mut door, frame.id)
-            .map_err(|e| e.to_string())?
-        {
-            out.insert(name, frame.value);
-        }
-    }
-    Ok(out)
+    crate::v2::decode_open_map(store, ns, raw)
 }
 
 // ---------------------------------------------------------------------------

@@ -102,10 +102,8 @@ fn works_at_schema() -> CollectionSchema {
 
 /// A value a reader cannot follow is refused at the WRITE, not filed and then read as nothing.
 ///
-/// The segment codec follows at most `okm_value::segment::MAX_DEPTH` levels; the writer had no
-/// such bound, so an attribute nested past it was accepted and decoded to an empty value — the
-/// edge kept its key and lost its attributes, which is indistinguishable from an edge whose
-/// attributes were empty.
+/// The acc variant codec follows at most `acc::MAX_DEPTH` levels; the writer refuses a value
+/// past that bound rather than filing one that decodes to nothing.
 #[test]
 fn an_attribute_nested_past_what_a_reader_follows_is_refused() {
     let store = TestStore::default();
@@ -113,7 +111,7 @@ fn an_attribute_nested_past_what_a_reader_follows_is_refused() {
 
     let mut deep = Dict::new();
     deep.insert("leaf".to_string(), Variant::U64(1));
-    for _ in 0..(okm_value::segment::MAX_DEPTH + 1) {
+    for _ in 0..(acc::MAX_DEPTH + 1) {
         let mut next = Dict::new();
         next.insert("n".to_string(), Variant::Map(deep));
         deep = next;
@@ -129,7 +127,7 @@ fn an_attribute_nested_past_what_a_reader_follows_is_refused() {
         .expect_err("a reader cannot follow it, so the writer refuses")
         .to_string();
     assert!(
-        text.contains("nests") && text.contains(&format!("{}", okm_value::segment::MAX_DEPTH)),
+        text.contains("nesting exceeds") && text.contains(&format!("{}", acc::MAX_DEPTH)),
         "the refusal names the bound: {text}"
     );
 

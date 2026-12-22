@@ -1,15 +1,9 @@
-//! The dynamic segment's value vocabulary (ADR-0012, ADR-0057).
+//! The schema-free value vocabulary (`Variant`, `Dict`) shared by the document
+//! surface and the graph/cluster open maps. Storage bytes are acc v10 documents;
+//! the value byte codec lives in acc, not here.
 //!
-//! Slot 1 holds ONE entry per obj. Its value is a block table followed by the
-//! leaf bodies; the layout lives in [`crate::segment`], which owns both
-//! directions. What stays here is the currency the codec spends: the value
-//! vocabulary ([`Variant`]), the value-type tags, and the field id + value
-//! pair readers get back ([`DynamicField`]).
-//!
-//! Ids are the field NAME's vocabulary number (slots 2/3); u8 ids with `0xFF`
-//! escaping to `[0xFF][u16 id]`. Unknown value types on decode are normal input
-//! for a dynamic reader: the field is skipped, not fatal — a newer writer may
-//! store types an older reader cannot see.
+//! Field ids remain okm's field-name vocabulary ids, mapped to acc's boundary
+//! map-key scope at encode/decode time.
 //!
 //! The object form is [`Dict`]: a TYPE, not an alias for the container it
 //! happens to use today. Its names iterate in INSERTION order, its backing map
@@ -327,13 +321,6 @@ impl std::fmt::Display for CodecError {
 
 impl std::error::Error for CodecError {}
 
-/// One dynamic field: vocabulary id + decoded value.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DynamicField {
-    pub id: u16,
-    pub value: Variant,
-}
-
 /// The kind's NAME — the bridge's vocabulary for its own refusals
 /// (`from_map` says what it got, not what it wanted).
 pub fn dyn_kind(v: &Variant) -> &'static str {
@@ -367,27 +354,6 @@ pub fn vocab_id_from_u64<N: crate::Id>(v: u64) -> Option<N> {
         return None;
     }
     <N as crate::Id>::from_be(&img[16 - w..])
-}
-
-// Name resolver: returns the vocabulary id for `name`, allocating through the
-// closure on first sight (the caller's vocabulary owns allocation discipline —
-// single writer, engine mutex).
-// A writer hands the encoder a closure, not a trait object: the closure's error
-// type is the caller's own, and the encoder carries it out unchanged
-// ([`crate::Error::Names`]).
-
-/// Decode one dynamic segment (ADR-0057) into its fields. `name_of` resolves
-/// vocabulary ids to names; an id it cannot resolve keeps its number.
-pub fn decode_named(
-    bytes: &[u8],
-    name_of: &mut dyn FnMut(u16) -> Option<String>,
-) -> Vec<DynamicField> {
-    crate::segment::decode(bytes, name_of)
-}
-
-/// [`decode_named`] without a vocabulary: names come back as id strings.
-pub fn decode_variants(bytes: &[u8]) -> Vec<DynamicField> {
-    crate::segment::decode(bytes, &mut |_| None)
 }
 
 #[cfg(feature = "serde")]
@@ -627,148 +593,6 @@ mod serde_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::segment::encode;
-
-    /// Names in declaration order: first sight claims the next id, the way a
-    /// real vocabulary allocates.
-    fn stub(names: &'static [&'static str]) -> impl FnMut(&str) -> Result<u16, ()> {
-        move |name: &str| {
-            let at = names.iter().position(|n| *n == name).unwrap_or(names.len());
-            Ok((at + 1) as u16)
-        }
-    }
-
-    fn names_of(names: &'static [&'static str]) -> impl FnMut(u16) -> Option<String> {
-        move |id| {
-            names
-                .get((id as usize).checked_sub(1)?)
-                .map(|s| (*s).to_string())
-        }
-    }
-
-    #[test]
-    fn obj_in_array_roundtrip() {
-        // A `Map` nested inside an `Array`: the shape aura's interface_schema
-        // carried in production.
-        let nested = Dict::from([("c".to_string(), Variant::I64(0))]);
-        let val = Variant::Map(Dict::from([("item".to_string(), Variant::Map(nested))]));
-        let fields = Dict::from([("a".to_string(), Variant::Array(vec![val]))]);
-        let bytes = encode(&fields, &mut stub(&["a", "item", "c"])).unwrap();
-        let got = decode_named(&bytes, &mut names_of(&["a", "item", "c"]));
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].id, 1);
-        match &got[0].value {
-            Variant::Array(items) => match &items[0] {
-                Variant::Map(m) => match m.get("item") {
-                    Some(Variant::Map(inner)) => {
-                        assert_eq!(inner.get("c"), Some(&Variant::I64(0)));
-                    }
-                    other => panic!("expected nested Map, got {other:?}"),
-                },
-                other => panic!("expected Map in the array, got {other:?}"),
-            },
-            other => panic!("expected Array, got {other:?}"),
-        }
-    }
-
-    /// A reader follows at most `segment::MAX_DEPTH` frames of nesting (a value costs a frame on
-    /// the stack, and a segment is input). The writer had no such bound, so a value nested one
-    /// level deeper than that was ACCEPTED and then decoded to nothing: the row kept a key and
-    /// lost its value, which is the quietest way to lose data there is.
-    ///
-    /// The bound is the reader's, so it is asserted from both ends: the deepest legal chain
-    /// round-trips and the first illegal one is refused — never written and silently unread.
-    #[test]
-    fn a_value_nested_past_what_a_reader_follows_is_refused_by_the_writer() {
-        /// `levels` nested maps over one number: the innermost block sits `levels` deep.
-        fn chain(levels: usize) -> Dict {
-            let mut value = Variant::U64(7);
-            for _ in 0..levels {
-                value = Variant::Map(Dict::from([("n".to_string(), value)]));
-            }
-            Dict::from([("a".to_string(), value)])
-        }
-
-        let names: &'static [&'static str] = &["a", "n"];
-        // The deepest chain a reader follows: encode, then read the innermost value back.
-        let deepest = crate::segment::MAX_DEPTH;
-        let bytes =
-            encode(&chain(deepest), &mut stub(names)).expect("the deepest legal chain is writable");
-        let got = decode_named(&bytes, &mut names_of(names));
-        let mut cursor = &got[0].value;
-        for _ in 0..deepest {
-            match cursor {
-                Variant::Map(map) => cursor = map.get("n").expect("the next level"),
-                other => panic!("expected a nested Map, got {other:?}"),
-            }
-        }
-        assert_eq!(
-            cursor,
-            &Variant::U64(7),
-            "the innermost value survives the round trip"
-        );
-
-        // One level deeper is what a reader refuses: the writer must refuse it too, rather than
-        // produce a segment whose value reads back as an absent row.
-        let err = encode(&chain(deepest + 1), &mut stub(names))
-            .expect_err("a value a reader cannot follow is not writable");
-        assert!(
-            matches!(err, crate::Error::TooDeep { depth } if depth > deepest),
-            "the refusal names the depth: {err:?}"
-        );
-    }
-
-    #[test]
-    fn short_ids_take_one_byte_and_large_escape() {
-        // The id lane is unchanged by the block table: 254 is one byte, 255 and
-        // above escape through 0xFF + u16.
-        fn ids_of(id: u16) -> Vec<u8> {
-            let fields = Dict::from([("x".to_string(), Variant::U64(1))]);
-            let mut vocab = move |_: &str| Ok::<u16, ()>(id);
-            encode(&fields, &mut vocab).unwrap()
-        }
-        let short = ids_of(0xFE);
-        assert!(short[2..].contains(&0xFE), "id 254 stays in the u8 lane");
-        let escaped = ids_of(0x1234);
-        let at = escaped.windows(3).position(|w| w == [0xFF, 0x12, 0x34]);
-        assert!(at.is_some(), "id 0x1234 escapes through 0xFF");
-        let got = decode_variants(&ids_of(0x1234));
-        assert_eq!(got[0].id, 0x1234);
-    }
-
-    #[test]
-    fn nested_deep_recursion_is_capped() {
-        // A reader refuses nesting deeper than the cap instead of walking a hostile value down
-        // the stack. The writer now refuses to produce such a segment (the test above), so the
-        // bytes are built here by hand: one entry per block, each naming the next block.
-        fn blocks(chain: usize) -> Vec<u8> {
-            let mut out = vec![0u8, 0];
-            for depth in 0..chain {
-                out.push(0x01); // one entry in this block
-                out.push(0x01); // id
-                if depth + 1 < chain {
-                    out.push(0x80 | 7); // composite: the next block is an object
-                } else {
-                    out.push(1 << 4); // a UInt whose body is one byte
-                }
-            }
-            let toc_len = out.len() - 2;
-            out[..2].copy_from_slice(&(toc_len as u16).to_be_bytes());
-            out.push(0x01); // the leaf's body
-            out
-        }
-
-        let deepest = crate::segment::MAX_DEPTH;
-        assert!(
-            !decode_variants(&blocks(deepest + 1)).is_empty(),
-            "the deepest legal chain still reads"
-        );
-        assert!(
-            decode_variants(&blocks(deepest + 2)).is_empty(),
-            "one block past the cap is refused rather than walked"
-        );
-    }
-
     #[test]
     fn objects_merge_name_by_name_and_nested_objects_recurse() {
         let left = Variant::Map(Dict::from([

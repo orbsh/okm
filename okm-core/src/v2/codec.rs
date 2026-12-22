@@ -164,6 +164,89 @@ pub(super) fn decode_document_with_scope(
     Ok(out)
 }
 
+
+fn walk_map_names(value: &Variant, out: &mut BTreeSet<String>) {
+    match value {
+        Variant::Map(map) => {
+            for (name, item) in map.iter() {
+                out.insert(name.clone());
+                walk_map_names(item, out);
+            }
+        }
+        Variant::Array(items) => {
+            for item in items {
+                walk_map_names(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Encode an open name-keyed map (edge attributes, cluster payloads) as one acc
+/// variant document under the namespace field-name vocabulary. An empty map is
+/// the empty byte slice; callers keep that sentinel.
+pub fn encode_open_map<S: VirtualStorage + ?Sized>(
+    store: &S,
+    header: &[u8],
+    map: &Dict,
+) -> Result<Vec<u8>, String> {
+    if map.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut names = BTreeSet::new();
+    walk_map_names(&Variant::Map(map.clone()), &mut names);
+    let mut cache = crate::model::obj_vocab::Vocabulary::<u16>::new();
+    let mut door = crate::model::obj_vocab::Faces::<_, crate::model::obj_vocab::FieldNameId>::new(
+        store,
+        header,
+        crate::model::obj_vocab::FIELD_VOCAB,
+    );
+    let mut max_id: Option<u16> = None;
+    for name in names {
+        let id = cache.ensure(&mut door, &name).map_err(|e| e.to_string())?;
+        max_id = Some(max_id.map_or(id, |m| m.max(id)));
+    }
+    let max_id = max_id.unwrap_or(0);
+    let mut names_by_id = Vec::with_capacity(usize::from(max_id) + 1);
+    for id in 0..=max_id {
+        let name = cache
+            .name_of(&mut door, id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("okm v2: field vocabulary has no id {id}"))?;
+        names_by_id.push(name);
+    }
+    let vocab = Vocab::from_names(VocabId(ACC_SCHEMA_SCOPE + 1), names_by_id)
+        .map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, AccValue)> = map
+        .iter()
+        .map(|(name, value)| Ok((name.clone(), variant_to_acc(value)?)))
+        .collect::<Result<_, String>>()?;
+    encode_value_with_spec(&Spec::Variant, &AccValue::Map(pairs), Some(&vocab))
+        .map_err(|e| e.to_string())
+}
+
+/// Decode one acc variant document back into a name-keyed map.
+pub fn decode_open_map<S: VirtualStorage + ?Sized>(
+    store: &S,
+    header: &[u8],
+    bytes: &[u8],
+) -> Result<Dict, String> {
+    if bytes.is_empty() {
+        return Ok(Dict::new());
+    }
+    let vocab = load_name_vocab(store, header)?;
+    let value = decode_value_with_spec(&Spec::Variant, bytes, Some(&vocab))
+        .map_err(|e| e.to_string())?;
+    let AccValue::Map(pairs) = value else {
+        return Err("okm v2: open map is not an acc object".to_string());
+    };
+    let mut out = Dict::new();
+    for (name, value) in pairs {
+        out.insert(name, acc_to_variant(&value)?);
+    }
+    Ok(out)
+}
+
 pub(super) fn collect_dynamic_names(
     schema: &CollectionSchema,
     doc: &Dict,

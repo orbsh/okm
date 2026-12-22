@@ -3,7 +3,6 @@
 use crate::field::FieldType;
 use crate::schema::CollectionSchema;
 use okm_value::{CodecError, Dict, Variant};
-use std::collections::BTreeMap;
 
 /// Inside a decode walk the tree reads better under its short name; it is the
 /// one value vocabulary the crate has (ADR-0056 §8).

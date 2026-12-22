@@ -73,9 +73,9 @@ pub use crate::model::handles::{
 };
 use crate::model::index::{Document, PRIMARY_SLOT, Slot, write_slot};
 use crate::model::key::KeyEncode;
-use crate::model::layout::{FieldNameId, HANDLE_WIDTH, PREDICATE_VOCAB_WIDTH, PredicateId};
+use crate::model::layout::{HANDLE_WIDTH, PREDICATE_VOCAB_WIDTH, PredicateId};
 use crate::model::obj_vocab::{Faces, PREDICATE_VOCAB, Vocabulary};
-use okm_value::{Dict, decode_named};
+use okm_value::Dict;
 
 /// Edge row value framing (v2): `[attrs_len u32 BE][attrs bytes][payload]`.
 /// Open attributes live inside the edge's own value instead of a second slot.
@@ -1211,31 +1211,10 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         if raw.is_empty() {
             return Ok(None);
         }
-        let mut dict = Vocabulary::<u16>::new();
-        let mut door = Faces::<_, FieldNameId>::new(
-            &self.store,
-            &self.ns,
-            crate::model::obj_vocab::FIELD_VOCAB,
-        );
-        let mut failed: Option<crate::error::Error> = None;
-        let frames = decode_named(&raw, &mut |id| match dict.name_of(&mut door, id) {
-            Ok(name) => name,
-            Err(e) => {
-                failed = Some(e);
-                None
-            }
-        });
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        if frames.is_empty() {
+        let out = crate::v2::decode_open_map(&self.store, &self.ns, &raw)
+            .map_err(|what| crate::error::Error::Corrupt { what })?;
+        if out.is_empty() {
             return Ok(None);
-        }
-        let mut out = Dict::new();
-        for frame in frames {
-            if let Some(name) = dict.name_of(&mut door, frame.id)? {
-                out.insert(name, frame.value);
-            }
         }
         Ok(Some(out))
     }
@@ -1304,14 +1283,8 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         let attrs = if fields.is_empty() {
             Vec::new()
         } else {
-            let mut dict = Vocabulary::<u16>::new();
-            let mut door = Faces::<_, FieldNameId>::new(
-                &self.store,
-                &self.ns,
-                crate::model::obj_vocab::FIELD_VOCAB,
-            );
-            let mut resolver = |name: &str| dict.ensure(&mut door, name);
-            okm_value::encode(fields, &mut resolver)?
+            crate::v2::encode_open_map(&self.store, &self.ns, fields)
+                .map_err(|what| crate::error::Error::Corrupt { what })?
         };
         batch.put(out, wrap_edge_value(&attrs, &payload));
         Ok(())

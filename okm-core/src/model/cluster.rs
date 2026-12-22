@@ -138,7 +138,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use okm_value::{Dict, Variant, decode_named};
+use okm_value::{Dict, Variant};
 
 use crate::engine::storage::{
     Batch, BatchStore, ScanIter, VirtualStorage, prefix_end, scan_suffix_kv,
@@ -152,7 +152,7 @@ use crate::model::handles::{HANDLE_WIDTH, Handles};
 use crate::model::index::{Document, PRIMARY_SLOT, Slot, write_slot};
 use crate::model::layout::U64_WIDTH;
 use crate::model::layout::{CLUSTER_KIND_WIDTH, ClusterKindId};
-use crate::model::obj_vocab::{CLUSTER_KIND, FIELD_VOCAB, Faces, Names, Vocabulary};
+use crate::model::obj_vocab::{CLUSTER_KIND, Faces, Names, Vocabulary};
 
 /// The cluster faces (0x0C–0x0F) and the kind vocabulary that leads them
 /// (0x0A/0x0B) are numbered in [`crate::model::layout`] — the band table lives
@@ -636,45 +636,20 @@ fn count_of(payload: &Dict, name: &str) -> u64 {
 // Payload codec
 // ---------------------------------------------------------------------------
 
-/// Encode a cluster payload as the dynamic segment's shape, allocating new field
-/// names in the namespace's field vocabulary (0x02/0x03) — through `store`,
-/// which is the caller's batch on the write path, so the vocabulary's growth
-/// commits with the row.
+/// Encode a cluster payload as one acc variant document under the namespace
+/// field-name vocabulary; names allocate through `store` (the caller's batch on
+/// the write path).
 fn encode_dict<S: VirtualStorage + ?Sized>(
     store: &S,
     ns: &[u8; 2],
     dict: &Dict,
 ) -> Result<Vec<u8>> {
-    let mut cache = Vocabulary::<u16>::new();
-    let mut door = Faces::<_, u16>::new(store, ns, FIELD_VOCAB);
-    let mut resolver = |name: &str| cache.ensure(&mut door, name);
-    Ok(okm_value::encode(dict, &mut resolver)?)
+    crate::v2::encode_open_map(store, ns, dict).map_err(|e| Error::Corrupt { what: e })
 }
 
-/// The inverse: names come back through the same vocabulary. An id the
-/// vocabulary cannot resolve keeps no name, exactly as the edge attribute path
-/// treats it — a reader never invents one.
+/// Decode one acc variant document back into a name-keyed map.
 fn decode_dict<S: VirtualStorage + ?Sized>(store: &S, ns: &[u8; 2], raw: &[u8]) -> Result<Dict> {
-    let mut cache = Vocabulary::<u16>::new();
-    let mut door = Faces::<_, u16>::new(store, ns, FIELD_VOCAB);
-    let mut failed: Option<Error> = None;
-    let frames = decode_named(raw, &mut |id| match cache.name_of(&mut door, id) {
-        Ok(name) => name,
-        Err(e) => {
-            failed = Some(e);
-            None
-        }
-    });
-    if let Some(e) = failed {
-        return Err(e);
-    }
-    let mut out = Dict::new();
-    for frame in frames {
-        if let Some(name) = cache.name_of(&mut door, frame.id)? {
-            out.insert(name, frame.value);
-        }
-    }
-    Ok(out)
+    crate::v2::decode_open_map(store, ns, raw).map_err(|e| Error::Corrupt { what: e })
 }
 
 // ---------------------------------------------------------------------------

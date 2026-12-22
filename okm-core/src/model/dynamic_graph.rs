@@ -36,10 +36,10 @@ use crate::model::graph::{
 };
 use crate::model::handles::Handles;
 use crate::model::layout::HANDLE_WIDTH;
-use crate::obj_vocab::{FIELD_VOCAB, Faces, PREDICATE_VOCAB, Vocabulary};
+use crate::obj_vocab::{Faces, PREDICATE_VOCAB, Vocabulary};
 use crate::schema::CollectionSchema;
 use crate::storage::{Batch, ScanIter, VirtualStorage, prefix_end, scan_suffix_kv};
-use okm_value::{Dict, decode_named};
+use okm_value::Dict;
 
 /// One dynamic edge: endpoints by reference, predicate by name,
 /// attributes as a name-keyed map (nTLV frames on the wire, ids allocated
@@ -388,47 +388,17 @@ impl<S: VirtualStorage> DynGraph<S> {
         predicates.name_of(&mut door, id).map_err(|e| e.to_string())
     }
 
-    /// Attribute map → nTLV frames (ids via the field vocabulary; values are
-    /// self-describing typed frames — the dynamic segment's own wire).
+    /// Attribute map → one acc variant document under the namespace field-name
+    /// vocabulary.
     fn attrs_wire(&mut self, attrs: &Dict) -> Result<Vec<u8>, String> {
-        // The segment codec speaks core's error type, so the closure hands it
-        // the vocabulary's own result rather than this facade's string form.
-        let Self {
-            store, ns, fields, ..
-        } = self;
-        let mut door = Faces::<_, u16>::new(&*store, ns, FIELD_VOCAB);
-        let mut resolver = |name: &str| fields.ensure(&mut door, name);
-        okm_value::encode(attrs, &mut resolver).map_err(|e| e.to_string())
+        let Self { store, ns, .. } = self;
+        crate::v2::encode_open_map(store, ns, attrs)
     }
 
-    /// Attribute frames → name-keyed map (ids resolved via the field
-    /// vocabulary; unknown ids dropped — the shared-engine degraded mode,
-    /// the same rule the dynamic reader (`fetch`) follows).
+    /// One acc variant document → name-keyed map.
     fn attrs_from(&mut self, wire: &[u8]) -> Result<Dict, String> {
-        // Nested ids resolve through the same mirror; a store failure is parked
-        // and raised after the walk (a nested decode has nowhere else to put it).
-        let Self {
-            store, ns, fields, ..
-        } = self;
-        let mut door = Faces::<_, u16>::new(&*store, ns, FIELD_VOCAB);
-        let mut failed: Option<String> = None;
-        let frames = decode_named(wire, &mut |id| match fields.name_of(&mut door, id) {
-            Ok(name) => name,
-            Err(e) => {
-                failed = Some(e.to_string());
-                None
-            }
-        });
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        let mut out = Dict::new();
-        for f in frames {
-            if let Some(name) = fields.name_of(&mut door, f.id).map_err(|e| e.to_string())? {
-                out.insert(name, f.value);
-            }
-        }
-        Ok(out)
+        let Self { store, ns, .. } = self;
+        crate::v2::decode_open_map(store, ns, wire)
     }
 
     /// The dynamic declaration has no payload fields, so an edge's payload is the
