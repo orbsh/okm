@@ -1,6 +1,6 @@
 [package]
 name = "okm-series"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 description = "An append-only log of timestamped records: buckets by the hour, blocks, an index, and a dictionary that earns its place."
 
