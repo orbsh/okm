@@ -428,7 +428,7 @@ t.put(&key, (&whole,))?;                       // 整份文档
 t.purge(&key)?;                                // 行 + 面，一次提交
 ```
 
-typed map 路径接受声明名、拒绝未知名字；没有声明的表用 `DynamicCollection` / `Variant` 走同一套合并编解码（`v2::V2Collection`）。`Variant` 仍是带标签联合（`U8`/`U16`/`U32`/`U64`/`I64`/`F64`/`Str`/`Bytes`/`Bool`/`Null`/`Array`/`Map`），`Map` 就是 `okm_value::Dict`（按插入序的名字 → 值 map）。
+typed map 路径接受声明名、拒绝未知名字；没有声明的表用 `DynamicCollection` / `Variant` 走同一套合并编解码（`v2::V2Collection`）。`Variant` 是 `okm_value` 对 `acc::Value` 的透明包装（`Null`/`Bool`/`Int`/`Uint`/`Float`/`Str`/`Bytes`/`List`/`Map`），存储编解码把同一棵树直接交给 acc、不重建；`Dict` 包 acc 的保序 map 对，提供名字 → 值 map。
 
 - 静态类型安全是投影，不是第二条存储路径：声明字段按 schema 类型解码；`Variant` map 可以携带同样的 typed 值，但不经 `try_from_map` 不会恢复成 Rust 结构体类型。
 - 无 schema 表里的未知名字是正常输入，走 `DynamicCollection` / `V2Collection`；typed `Collection` 会拒绝它们。

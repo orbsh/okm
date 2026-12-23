@@ -26,4 +26,4 @@
 - 这是调用方约定，不是 acc 的扩展：ADR-0008 明确 acc 不解释 Bytes 内容。标记归 Python binding（okm-py 的动态格路径 / reflux 的 acc-py），或上收到 okm 的约定里。
 - 只有 Python 认这个 tag 的话，Rust 及其他语言读这些 Bytes 只看到不透明字节；若 Rust 侧也要读 bigint，约定就该归 okm，不属于某个 binding。
 - 范围内整数（i64/u64）仍走 acc `Int`/`Uint`，只对超范围的 int 用 Bytes；解码时只有带 tag 的 Bytes 还原成 int。
-- JSON 边界：okm v2 的动态值是 `serde_json::Value`，默认 `Number` 收不下超过 u64 的数，而 Bytes 在 JSON 边界走 `acc:bytes:<base64>` 字符串。bigint 必须先变成带 tag 的字节再进 base64，JSON 数字这条路走不通。
+- JSON 边界：okm v2 的动态值是 `acc::Value`，JSON 交换形态的 `Number` 收不下超过 u64 的数，而 Bytes 在 JSON 边界走 `acc:bytes:<base64>` 字符串。bigint 必须先变成带 tag 的字节再进 base64，JSON 数字这条路走不通。

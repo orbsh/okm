@@ -460,7 +460,7 @@ t.put(&key, (&whole,))?;                       // whole document
 t.purge(&key)?;                                // row + faces, one commit
 ```
 
-The typed map path accepts declared names and refuses unknown names; a table without a declaration uses `DynamicCollection` / `Variant` over the same merged codec (`v2::V2Collection`). `Variant` stays the tagged union (`U8`/`U16`/`U32`/`U64`/`I64`/`F64`/`Str`/`Bytes`/`Bool`/`Null`/`Array`/`Map`), and `Map` is `okm_value::Dict`, an insertion-ordered name → value map.
+The typed map path accepts declared names and refuses unknown names; a table without a declaration uses `DynamicCollection` / `Variant` over the same merged codec (`v2::V2Collection`). `Variant` is `okm_value`'s transparent wrapper over `acc::Value` (`Null`/`Bool`/`Int`/`Uint`/`Float`/`Str`/`Bytes`/`List`/`Map`), so the store codec hands the same tree to acc without rebuilding it; `Dict` wraps acc's insertion-ordered map pairs as a name → value map.
 
 - Typed struct safety is a projection, not a second storage path: declared fields are decoded with their schema types; a `Variant` map can carry those same typed values but does not recover the Rust struct type without `try_from_map`.
 - Unknown names in a schema-less table are normal input through `DynamicCollection` / `V2Collection`; in a typed `Collection` they are refused.
