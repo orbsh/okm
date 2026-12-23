@@ -53,25 +53,29 @@ pub mod pyo3_impl {
     /// Value → python object: every Variant arm directly, Map through a dict
     /// and Array through a list (no clone, no throwaway wrapper map).
     fn value_to_py<'py>(py: Python<'py>, v: &Value) -> PyResult<Py<PyAny>> {
-        Ok(match v {
-            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::Int(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::F64(x) => x.into_pyobject(py)?.unbind().into_any(),
-            Value::Bool(x) => pyo3::types::PyBool::new(py, *x)
+        use okm_core::acc::Value as AccValue;
+        Ok(match v.as_acc() {
+            AccValue::Uint(x) => x.into_pyobject(py)?.unbind().into_any(),
+            AccValue::Int(x) => x.into_pyobject(py)?.unbind().into_any(),
+            AccValue::Float(x) => x.into_pyobject(py)?.unbind().into_any(),
+            AccValue::Bool(x) => pyo3::types::PyBool::new(py, *x)
                 .to_owned()
                 .unbind()
                 .into_any(),
-            Value::Null => py.None(),
-            Value::Str(s) => s.into_pyobject(py)?.unbind().into_any(),
-            Value::Bytes(b) => b.into_pyobject(py)?.unbind().into_any(),
-            Value::Map(fields) => map_to_dict(py, fields)?.into_any().unbind(),
-            Value::Array(items) => {
+            AccValue::Null => py.None(),
+            AccValue::Str(s) => s.into_pyobject(py)?.unbind().into_any(),
+            AccValue::Bytes(b) => b.into_pyobject(py)?.unbind().into_any(),
+            AccValue::Map(_) => map_to_dict(
+                py,
+                v.as_map()
+                    .ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("map has no map view"))?,
+            )?
+            .into_any()
+            .unbind(),
+            AccValue::List(items) => {
                 let list = pyo3::types::PyList::empty(py);
                 for item in items {
-                    list.append(value_to_py(py, item)?)?;
+                    list.append(value_to_py(py, okm_value::Variant::from_ref(item))?)?;
                 }
                 list.into_any().unbind()
             }

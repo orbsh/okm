@@ -123,32 +123,32 @@ fn steel_to_value(name: &str, kind: okm_core::FieldType, v: &SteelVal) -> Result
 /// u64 comes back negative). The encode side is range-checked, so the decode
 /// side refuses too.
 fn value_to_steel(v: &Value) -> Result<SteelVal, String> {
-    Ok(match v {
-        Value::Uint(x) => IntV(*x as isize),
-        Value::Uint(x) => IntV(*x as isize),
-        Value::Uint(x) => IntV(*x as isize),
-        Value::Uint(x) => {
+    use okm_core::acc::Value as AccValue;
+    Ok(match v.as_acc() {
+        AccValue::Uint(x) => {
             IntV(isize::try_from(*x).map_err(|_| format!("u64 {x} does not fit steel's isize"))?)
         }
-        Value::Int(x) => {
+        AccValue::Int(x) => {
             IntV(isize::try_from(*x).map_err(|_| format!("i64 {x} does not fit steel's isize"))?)
         }
-        Value::F64(x) => NumV(*x),
-        Value::Bool(x) => BoolV(*x),
-        Value::Null => SteelVal::Void,
-        Value::Str(s) => SteelVal::StringV(s.as_str().into()),
-        Value::Bytes(b) => SteelVal::VectorV(steel::rvals::SteelVector::from(steel::gc::Gc::new(
+        AccValue::Float(x) => NumV(*x),
+        AccValue::Bool(x) => BoolV(*x),
+        AccValue::Null => SteelVal::Void,
+        AccValue::Str(s) => SteelVal::StringV(s.as_str().into()),
+        AccValue::Bytes(b) => SteelVal::VectorV(steel::rvals::SteelVector::from(steel::gc::Gc::new(
             b.iter()
                 .map(|x| IntV(*x as isize))
                 .collect::<im_rc::Vector<SteelVal>>(),
         ))),
         // Nested composites (okm 0c2a354, same mapping as okm-py's
         // map_to_dict): Map → hash?, Array → vector, recursing.
-        Value::Map(fields) => value_map_to_steel(fields)?,
-        Value::Array(items) => {
+        AccValue::Map(_) => value_map_to_steel(
+            v.as_map().ok_or_else(|| "a map value has no map view".to_string())?,
+        )?,
+        AccValue::List(items) => {
             let inner = items
                 .iter()
-                .map(value_to_steel)
+                .map(|item| value_to_steel(Value::from_ref(item)))
                 .collect::<Result<im_rc::Vector<SteelVal>, String>>()?;
             SteelVal::VectorV(steel::rvals::SteelVector::from(steel::gc::Gc::new(inner)))
         }
