@@ -659,7 +659,7 @@ from its `floor`. Sequential across a boundary, no merge sort.
 
 No new annotation is needed and that is the point: `gen` is an ordinary key field, the head is an ordinary row, the cursor grows two fields, and rotation rides the batch that already exists.
 
-What it does not buy: the drop still writes one tombstone per row. The *shape* changes — one commit instead of n, no reduce unfold, a contiguous range instead of deletes interleaved with appends. A drop that costs nothing needs an engine that can forget a prefix in one step, and none here can (fjall 3.1.10 has no partition drop, slatedb none either), which is why `okm-series`' parts are files: a file is the only unit that can be dropped in one syscall with no engine cooperation.
+What it does not buy: the drop still writes one tombstone per row. The *shape* changes — one commit instead of n, no reduce unfold, a contiguous range instead of deletes interleaved with appends. A drop that costs nothing needs an engine that can forget a prefix in one step, and none here can (fjall 3.1.13 has no partition drop, slatedb 0.18.1 none either), which is why `okm-series`' parts are files: a file is the only unit that can be dropped in one syscall with no engine cooperation.
 
 When not to: with few consumers and a small backlog, per-row `purge` is simpler and honest. The protocol costs a key field, a head point read and a generation-carrying cursor on every read and write.
 

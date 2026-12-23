@@ -9,15 +9,15 @@ The engine contract had exactly one ordered-read shape: `scan_suffix(prefix) -> 
 
 1. **Range predicates had no physical landing.** `1 < a < 100` on an indexed field could only be answered by scanning the whole index (or the whole table) and filtering in memory — the exact degradation the "prefix = physical WHERE" boundary record exists to prevent. The knowledge that byte order == value order was already built into every encoding (BE fixed-width; VarInt is prefix-monotonic by design), but the engine API could not exploit it: an interval is not a prefix.
 2. **No early exit.** Even for prefix scans, a consumer that wants the first 10 hits pays for all of them: the Vec is fully materialized behind the trait boundary before the caller sees one item.
-3. **The engines already had the capability.** fjall 3.1.10, redb 4.2.0 and slatedb 0.16 all natively support key-range iteration with lazy iterators (details below). The trait shape was the only thing hiding it.
+3. **The engines already had the capability.** fjall 3.1.13, redb 5.0.1 and slatedb 0.18.1 all natively support key-range iteration with lazy iterators (details below). The trait shape was the only thing hiding it.
 
-### Engine API survey (2026-09-21, versions as consumed by this repo)
+### Engine API survey (2026-12-23, versions as consumed by this repo)
 
 | engine | range API | bounds | iterator | ownership |
 |---|---|---|---|---|
-| fjall 3.1.10 | `Keyspace::range(R: RangeBounds)` / `prefix(p)` | full-key `RangeBounds`, both bounds optional | `Iter: Iterator<Item = Guard>` — lazy, DoubleEnded | **owned + 'static**: `Iter` holds a snapshot nonce internally; `Guard::into_inner()` yields owned `(UserKey, UserValue)` |
-| redb 4.2.0 | `Table::range(RangeBounds)` / `range_owned(RangeBounds)` | full-key `RangeBounds` | `Range<'a>` borrows the read txn; `OwnedRange` is 'static (Arc'd transaction guard) | **owned + 'static via `range_owned`** — the guard keeps pages alive after the `ReadTransaction` handle drops |
-| slatedb 0.16 | `Db::scan_prefix(prefix, subrange: ByteRangeBounds)` | prefix + subrange RELATIVE to the prefix (empty prefix = whole-keyspace range); `ByteRangeBounds` impls exist for all `Range<T>` shapes over `AsRef<[u8]>` | `DbIterator` — async `next().await`, lazy | **owned + 'static** (boxed internal iterators); sync adaptation needs an owned runtime handle (`Arc<Runtime>`) and one `block_on` per `next()` |
+| fjall 3.1.13 | `Keyspace::range(R: RangeBounds)` / `prefix(p)` | full-key `RangeBounds`, both bounds optional | `Iter: Iterator<Item = Guard>` — lazy, DoubleEnded | **owned + 'static**: `Iter` holds a snapshot nonce internally; `Guard::into_inner()` yields owned `(UserKey, UserValue)` |
+| redb 5.0.1 | `ReadableTable::range(impl KeyRange<K>)` / `range_owned(impl KeyRange<K>)` | full-key `KeyRange` (`Range` shapes over `AsRef<[u8]>`) | `Range<'_, K, V>` borrows the table; `OwnedRange` is 'static (Arc'd transaction guard) | **owned + 'static via `range_owned`** — the guard keeps pages alive after the `ReadTransaction` handle drops |
+| slatedb 0.18.1 | `Db::scan_prefix(prefix, subrange: ByteRangeBounds)` | prefix + subrange RELATIVE to the prefix (empty prefix = whole-keyspace range); `ByteRangeBounds` impls exist for all `Range<T>` shapes over `AsRef<[u8]>` | `DbIterator` — async `next().await`, lazy | **owned + 'static** (boxed internal iterators); sync adaptation needs an owned runtime handle (`Arc<Runtime>`) and one `block_on` per `next()` |
 | wire/remote (ADR-0010) | one `OP_SCAN` frame | key segment carries the begin; **value segment was empty** | response buffers the whole answer | buffered by construction — a frame is a message, not a stream |
 
 The survey settled two design questions before they were argued: every native iterator is owned and `'static`, so a boxed `dyn Iterator` trait method loses nothing (no lifetime games, no handle leaks); and the remote path cannot stream without a wire protocol change, so it must be allowed to degrade.

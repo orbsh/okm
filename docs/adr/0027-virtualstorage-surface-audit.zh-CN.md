@@ -106,20 +106,7 @@ B, ..)`）；要长期持有 builder 的结构体才写 `S::Batch`；常见形�
 - 当下收益：未观测到（最大批次 ≈ 100 op，engine-matrix 测试）。触发条件
   出现前不做。
 
-关联类型形态被排除为普适契约——不是"暂不支持"，是对 redb 结构性不可能。`WriteTransaction<'db>` 借
-`&self`，redb 4.2.0 没有 owned 事务类型；而关联 `type Batch` 必须是 owned
-的（`fn batch(&self)` 按值返回，返回时借不了 self）。所以 redb 只能拿两样
-东西填它：op 列表 carrier（等于 Batch 换名），或 NoopBatch 占位。占位
-的退化路径二选一：逐条 put/del 重放（丢掉 redb 今天真实的单事务原子性——
-倒退），或"占位"内部攒 Vec（= Batch 换名）。两条都不如现状。fjall 和
-slatedb 确实能承载原生 builder（fjall `Batch` 是 owned、slatedb
-`WriteBatch::new()` 本就 detached）——但普适契约的短板由最弱引擎封顶，且
-这与 `KvBatch::commit(self)` 的死因同构：签名里不持有引擎的 builder 永远
-够不到引擎的提交点。若流式需求真的触发，正确做法**不是**给
-`VirtualStorage` 加关联类型，而是把各引擎的原生 builder API 在能成立的
-地方上浮（okm 通用层只服务能服务的）——那是另一个 trait，不是这个 trait
-上开洞。现行 `commit_batch(op_list)` 就是最小公分母契约：对 redb，
-"提交时 begin_write + 灌入列表"本来就是它的原生形态。
+关联类型形态被暂缓、未被采纳：上面的成本清单（没有流式触发条件；每个 enum 转发 impl 要长出 builder；`NestStorage` 的空 `commit_batch` 变 redb 真写事务）加上未观测到收益，让 `commit_batch(op_list)` 保持最小公分母契约。三个引擎现在都能承载原生 builder——fjall `Batch` 是 owned，slatedb `WriteBatch::new()` 本就 detached，redb 5.0.1 的 `WriteTransaction` 也是 owned（`fn begin_write(&self) -> Result<WriteTransaction>`，无生命周期；commit、abort 或 drop 之前一直留住数据库）。本记录的早期版本以 redb 4.2.0 的 `WriteTransaction<'db>` 借 `&self` 为由说关联类型形态对 redb 结构性不可能；这个障碍随 5.0 消失。若流式触发条件出现，要比的两个面是关联类型 builder 契约和各引擎原生 builder API 在原地的上浮；今天两者都不采纳。对 redb，提交时 begin_write + 灌入列表今天仍是原生形态。
 
 ## Mitigations
 

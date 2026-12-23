@@ -120,24 +120,7 @@ Honest cost list:
 - Benefit today: none observed (largest batch ≈ 100 ops, engine-matrix
   test). Defer until the trigger fires.
 
-The associated-type form is ruled out as a universal contract — not
-"unsupported yet", structurally impossible for redb. `WriteTransaction<'db>` borrows `&self` and redb 4.2.0
-has no owned transaction type; an associated `type Batch` must be owned
-(returned by value from `fn batch(&self)`), so redb can only fill it with an
-op-list carrier (Batch renamed) or a NoopBatch placeholder. A placeholder
-degrades either to per-op replay (losing redb's today-real single-
-transaction atomicity — regression) or to a Vec inside the "placeholder"
-(= Batch with a new name). Neither beats the status quo. fjall and
-slatedb CAN host native builders (fjall `Batch` is owned; slatedb
-`WriteBatch::new()` is detached) — but a unified contract is capped by its
-weakest engine, and this is the same failure shape as `KvBatch::commit(self)`:
-a builder signature without the engine's hands never reaches the engine's
-commit point. If the streaming trigger fires, the correct move is NOT
-associated types on `VirtualStorage`; it is per-engine native builder APIs
-lifted to the surface where they exist (okm's generic layer serves what it
-can), a different trait, not a hole in this one. The current
-`commit_batch(op_list)` stands as the minimal common denominator contract:
-for redb, commit-time begin_write + fill IS the native form.
+The associated-type form is deferred, not adopted: the cost list above (no streaming trigger, a builder on every enum-forwarding impl, `NestStorage` turning a no-op `commit_batch` into a real redb write transaction) and the absent benefit keep `commit_batch(op_list)` as the minimal common-denominator contract. All three engines can host a native builder — fjall `Batch` is owned, slatedb `WriteBatch::new()` is detached, and redb 5.0.1's `WriteTransaction` is owned (`fn begin_write(&self) -> Result<WriteTransaction>`, no lifetime; it keeps the database open until commit, abort or drop). Earlier versions of this record called the associated-type form structurally impossible for redb because redb 4.2.0's `WriteTransaction<'db>` borrowed `&self`; that blocker is gone with 5.0. If the streaming trigger fires, the surfaces to compare are the associated-type builder contract and per-engine native builder APIs lifted where they exist; neither is adopted today. For redb, commit-time begin_write + fill remains the native form today.
 
 ## Mitigations
 

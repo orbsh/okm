@@ -9,15 +9,15 @@
 
 1. **范围谓词没有物理落点。** 索引字段上的 `1 < a < 100` 只能全索引（或全表）扫回内存过滤——正是「前缀 = 物理 WHERE」边界记录要防止的退化。字节序 == 值序的知识早已内建于每种编码（定宽大端；VarInt 刻意做成 prefix-monotonic），但引擎 API 无法利用它：区间不是前缀。
 2. **没有提前退出。** 即使是前缀扫描，只要前 10 条命中的消费者也得为全部命中买单：Vec 在 trait 边界之内就完全物化了，调用方拿到第一条之前成本已经付清。
-3. **引擎早就有这个能力。** fjall 3.1.10、redb 4.2.0、slatedb 0.16 都原生支持键区间惰性迭代（调查见下）。把能力藏起来的只是 trait 的形状。
+3. **引擎早就有这个能力。** fjall 3.1.13、redb 5.0.1、slatedb 0.18.1 都原生支持键区间惰性迭代（调查见下）。把能力藏起来的只是 trait 的形状。
 
-### 引擎 API 调查（2026-09-21，版本为本仓实际消费版本）
+### 引擎 API 调查（2026-12-23，本仓库当前消费的版本）
 
 | 引擎 | range API | 边界 | 迭代器 | 所有权 |
 |---|---|---|---|---|
-| fjall 3.1.10 | `Keyspace::range(R: RangeBounds)` / `prefix(p)` | 完整 key 的 `RangeBounds`，两端都可省 | `Iter: Iterator<Item = Guard>`——惰性、DoubleEnded | **owned + 'static**：`Iter` 内部持有 snapshot nonce；`Guard::into_inner()` 产出 owned `(UserKey, UserValue)` |
-| redb 4.2.0 | `Table::range(RangeBounds)` / `range_owned(RangeBounds)` | 完整 key 的 `RangeBounds` | `Range<'a>` 借读事务；`OwnedRange` 是 'static（Arc 化的事务 guard） | **经 `range_owned` 获得 owned + 'static**——guard 在 `ReadTransaction` 句柄 drop 后保住页 |
-| slatedb 0.16 | `Db::scan_prefix(prefix, subrange: ByteRangeBounds)` | 前缀 + 相对前缀的子区间（空前缀 = 全键空间区间）；`ByteRangeBounds` 对所有 `Range<T>` 形状（`AsRef<[u8]>`）有实现 | `DbIterator`——异步 `next().await`，惰性 | **owned + 'static**（内部 boxed 迭代器）；同步适配需要 owned 运行时句柄（`Arc<Runtime>`），每次 `next()` 一次 `block_on` |
+| fjall 3.1.13 | `Keyspace::range(R: RangeBounds)` / `prefix(p)` | 完整 key 的 `RangeBounds`，两端都可省 | `Iter: Iterator<Item = Guard>`——惰性、DoubleEnded | **owned + 'static**：`Iter` 内部持有 snapshot nonce；`Guard::into_inner()` 产出 owned `(UserKey, UserValue)` |
+| redb 5.0.1 | `ReadableTable::range(impl KeyRange<K>)` / `range_owned(impl KeyRange<K>)` | 完整 key 的 `KeyRange`（`AsRef<[u8]>` 上的各种 `Range` 形状） | `Range<'_, K, V>` 借表；`OwnedRange` 是 'static（Arc 化的事务 guard） | **经 `range_owned` 获得 owned + 'static**——guard 在 `ReadTransaction` 句柄 drop 后保住页 |
+| slatedb 0.18.1 | `Db::scan_prefix(prefix, subrange: ByteRangeBounds)` | 前缀 + 相对前缀的子区间（空前缀 = 全键空间区间）；`ByteRangeBounds` 对所有 `Range<T>` 形状（`AsRef<[u8]>`）有实现 | `DbIterator`——异步 `next().await`，惰性 | **owned + 'static**（内部 boxed 迭代器）；同步适配需要 owned 运行时句柄（`Arc<Runtime>`），每次 `next()` 一次 `block_on` |
 | wire/远端（ADR-0010） | 单条 `OP_SCAN` 帧 | key 段承载 begin；**value 段原本为空** | 响应一次性缓冲整个答案 | 构造上即缓冲——帧是消息，不是流 |
 
 这份调查提前定了两个本来要争的问题：所有原生迭代器都是 owned 且 `'static`，所以 boxed `dyn Iterator` 的 trait 方法不损失任何东西（没有生命周期把戏、没有句柄泄漏）；远端路径不改 wire 协议就无法流式，必须允许它降级。
