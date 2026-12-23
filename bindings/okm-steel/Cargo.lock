@@ -652,6 +652,7 @@ dependencies = [
 name = "okm-value"
 version = "0.6.3"
 dependencies = [
+ "acc",
  "indexmap 2.14.2",
 ]
 
