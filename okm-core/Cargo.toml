@@ -12,8 +12,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 thiserror = "2"
 getrandom = "0.3"
-fjall = { version = "3.1.10", optional = true }
-redb = { version = "4.2", optional = true }
+fjall = { version = "3.1.13", optional = true }
+redb = { version = "5.0", optional = true }
 tempfile = { version = "3", optional = true }
 
 [build-dependencies]
@@ -44,7 +44,7 @@ criterion = "0.5"
 # The in-process baseline the README names ("if embedding is what you need,
 # rusqlite is the safer choice") — a dev-dependency, so the library tree stays
 # free of C and of SQLite (`cargo tree -p okm-core --no-dev`).
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [[bench]]
 name = "core_paths"

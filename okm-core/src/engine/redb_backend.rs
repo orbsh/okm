@@ -14,7 +14,7 @@
 //! file lock and keyspace).
 
 use crate::engine::storage::{AttachSet, Batch, VirtualStorage};
-use redb::{Database, ReadOnlyTable, ReadableDatabase, TableDefinition};
+use redb::{Database, ReadOnlyTable, ReadableDatabase, ReadableTable, TableDefinition};
 
 /// The single table holding the whole OKM keyspace (ns prefixes come
 /// with the key encoding itself, so all tables/edges share one redb

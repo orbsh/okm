@@ -9,7 +9,7 @@ edition = "2024"
 [dependencies]
 okm-core = { path = "../okm-core", default-features = false }
 okm-wire = { path = "../okm-wire" }
-slatedb = { version = "0.16.0", optional = true }
+slatedb = { version = "0.18", optional = true }
 tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"], optional = true }
 
