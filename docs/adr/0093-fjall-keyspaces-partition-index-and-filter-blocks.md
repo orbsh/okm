@@ -54,7 +54,9 @@ fjall bakes create options into the keyspace at creation time (it stores them in
 and reads them back in `CreateOptions::from_kvs`; `Database::keyspace` ignores the options argument
 when the keyspace already exists). So the policy only reaches a keyspace created after this change:
 an existing store of a consumer has to copy its rows into a fresh keyspace. Nothing else about the
-layout changes — same encoding, same keys, same tables.
+layout changes — same encoding, same keys, same tables. The options function stays crate-private;
+maintenance that needs a keyspace handle is exposed as `FjallStore::major_compact()`, so fjall's
+`KeyspaceCreateOptions` never reaches okm's public surface.
 
 ## Why fjall's default is not `all(true)`
 

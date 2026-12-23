@@ -26,7 +26,7 @@ KeyspaceCreateOptions::default()
 
 其余都是 fjall 默认（4 KiB 数据块、restart interval [10, 16]、bloom [FPR 1e-4, 10 bits/key]、hash ratio 0、压缩 [None, None, Lz4]、Leveled 比 10 且表目标 64 MiB、memtable 64 MiB）。pin 策略不动——分区之后 TLI 在表打开时读一次进内存，不再有「未分区的索引块要不要 pin」这件事。
 
-fjall 把 create options 烘进 keyspace 创建那一刻（存进 meta keyspace，恢复时由 `CreateOptions::from_kvs` 读回；`Database::keyspace` 对已存在的 keyspace 直接忽略 options 参数）。所以这条策略只对改动之后新建的 keyspace 生效：消费方已有的 store 要把行复制进一个新 keyspace。布局的其它什么都没有变——编码、键、表都不变。
+fjall 把 create options 烘进 keyspace 创建那一刻（存进 meta keyspace，恢复时由 `CreateOptions::from_kvs` 读回；`Database::keyspace` 对已存在的 keyspace 直接忽略 options 参数）。所以这条策略只对改动之后新建的 keyspace 生效：消费方已有的 store 要把行复制进一个新 keyspace。布局的其它什么都没有变——编码、键、表都不变。这条选项函数留在 crate 内部：需要 keyspace 句柄的维护操作以 `FjallStore::major_compact()` 暴露，fjall 的 `KeyspaceCreateOptions` 不出现在 okm 的公共面上。
 
 ## 为什么 fjall 的默认不是 `all(true)`
 

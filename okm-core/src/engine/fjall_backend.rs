@@ -24,7 +24,7 @@ use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 /// fjall stores create options in its meta keyspace and ignores the options
 /// argument when reopening an existing keyspace, so a keyspace created before
 /// this policy keeps its old layout until its rows are copied into a fresh one.
-pub fn keyspace_create_options() -> KeyspaceCreateOptions {
+pub(crate) fn keyspace_create_options() -> KeyspaceCreateOptions {
     KeyspaceCreateOptions::default()
         .index_block_partitioning_policy(PartitioningPolicy::all(true))
         .filter_block_partitioning_policy(PartitioningPolicy::all(true))
@@ -63,6 +63,13 @@ impl FjallStore {
     /// Persist (fjall's default is buffered; call this when a durable flush is needed).
     pub fn persist(&self) -> fjall::Result<()> {
         self.db.persist(fjall::PersistMode::SyncData)
+    }
+
+    /// Reclaim the keyspace's dead bytes (fjall `major_compact`). The keyspace's create
+    /// options stay inside the adapter, so a consumer that runs maintenance calls this
+    /// instead of fetching a raw fjall keyspace handle.
+    pub fn major_compact(&self) -> fjall::Result<()> {
+        self.ks.major_compact()
     }
 }
 
