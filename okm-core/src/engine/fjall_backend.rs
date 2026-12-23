@@ -6,7 +6,29 @@
 //! conflict.
 
 use crate::engine::storage::{AttachSet, Batch, VirtualStorage};
+use fjall::config::PartitioningPolicy;
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
+
+/// Keyspace options for every keyspace okm creates.
+///
+/// Partition index and filter blocks at every level. fjall's defaults partition
+/// only from L3 (`[false, false, false, true]`) and pin only L0/L1's index block
+/// (`[true, true, false]`), which leaves L2 as the one level that is neither
+/// pinned nor partitioned: a point read that reaches an L2 table reads its
+/// whole index block on a block-cache miss, and that block grows with the
+/// table's block count and key length (megabytes for a large table), so a
+/// present-key lookup costs hundreds of microseconds. A partitioned block is
+/// bounded (~4 KiB per partition) with the top-level index pinned in memory,
+/// so a lookup reads one small partition regardless of table size.
+///
+/// fjall stores create options in its meta keyspace and ignores the options
+/// argument when reopening an existing keyspace, so a keyspace created before
+/// this policy keeps its old layout until its rows are copied into a fresh one.
+pub fn keyspace_create_options() -> KeyspaceCreateOptions {
+    KeyspaceCreateOptions::default()
+        .index_block_partitioning_policy(PartitioningPolicy::all(true))
+        .filter_block_partitioning_policy(PartitioningPolicy::all(true))
+}
 
 /// Clone is a handle clone: Arc-inner in fjall, clones share the keyspace.
 #[derive(Clone)]
@@ -21,7 +43,7 @@ impl FjallStore {
     /// Open (or create) the keyspace `name` under `path`.
     pub fn open(path: &std::path::Path, name: &str) -> fjall::Result<Self> {
         let db = Database::create_or_recover(fjall::Config::new(path))?;
-        let ks = db.keyspace(name, KeyspaceCreateOptions::default)?;
+        let ks = db.keyspace(name, keyspace_create_options)?;
         Ok(Self {
             db,
             ks,
@@ -32,7 +54,7 @@ impl FjallStore {
     /// Attach a keyspace from an already-open `Database`.
     pub fn from_db(db: Database, name: &str) -> fjall::Result<Self> {
         Ok(Self {
-            ks: db.keyspace(name, KeyspaceCreateOptions::default)?,
+            ks: db.keyspace(name, keyspace_create_options)?,
             db,
             attach: Default::default(),
         })
