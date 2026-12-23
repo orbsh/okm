@@ -24,6 +24,7 @@
 //! a zero-detection policy is the caller's (same as the Rust side).
 
 use crate::storage::VirtualStorage;
+use acc::Value as AccValue;
 use okm_value::{Dict, Variant as Value};
 
 /// A fold over bytes — one object, the mirror of [`crate::model::reduce::ReduceLogic`] +
@@ -123,18 +124,18 @@ impl BoundReduce {
             // Fixed-width BE storage form (the same rule as index
             // segments: group segments take fixed-width kinds, matching
             // the Rust-side walk).
-            let bytes = match (f.ty, v) {
-                (crate::field::FieldType::U8, Value::Uint(n)) => {
+            let bytes = match (f.ty, v.as_acc()) {
+                (crate::field::FieldType::U8, AccValue::Uint(n)) => {
                     u8::try_from(*n).map_err(|_| format!("group field `{name}`: {n} overflows U8"))?.to_be_bytes().to_vec()
                 }
-                (crate::field::FieldType::U16, Value::Uint(n)) => {
+                (crate::field::FieldType::U16, AccValue::Uint(n)) => {
                     u16::try_from(*n).map_err(|_| format!("group field `{name}`: {n} overflows U16"))?.to_be_bytes().to_vec()
                 }
-                (crate::field::FieldType::U32, Value::Uint(n)) => {
+                (crate::field::FieldType::U32, AccValue::Uint(n)) => {
                     u32::try_from(*n).map_err(|_| format!("group field `{name}`: {n} overflows U32"))?.to_be_bytes().to_vec()
                 }
-                (crate::field::FieldType::U64, Value::Uint(n)) => n.to_be_bytes().to_vec(),
-                (crate::field::FieldType::FixedBytes, Value::Bytes(b)) => b.clone(),
+                (crate::field::FieldType::U64, AccValue::Uint(n)) => n.to_be_bytes().to_vec(),
+                (crate::field::FieldType::FixedBytes, AccValue::Bytes(b)) => b.clone(),
                 _ => {
                     return Err(format!(
                         "group field `{name}`: fixed-width numeric/bytes kind required"
@@ -209,8 +210,8 @@ pub struct PresetLogic {
 
 impl PresetLogic {
     fn field_u64(doc: &Dict, field: &str) -> Result<u64, String> {
-        match doc.get(field) {
-            Some(Value::Uint(v)) => Ok(*v),
+        match doc.get(field).map(|v| v.as_acc()) {
+            Some(AccValue::Uint(v)) => Ok(*v),
             Some(other) => Err(format!("reduce field `{field}` is not U64: {other:?}")),
             None => Err(format!("reduce field `{field}` missing from document")),
         }

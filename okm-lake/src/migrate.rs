@@ -12,6 +12,7 @@ use arrow::array::{Array, BinaryArray, StructArray};
 use okm_core::engine::storage::VirtualStorage;
 use okm_core::model::field::FieldType;
 use okm_core::v2::V2Collection;
+use okm_core::acc::Value as AccValue;
 use okm_value::{Dict, Variant};
 
 /// Read a migration Parquet file into a v2 collection. Returns the number of rows written.
@@ -60,9 +61,9 @@ fn coerce_declared(
         let Some(value) = doc.get_mut(&f.name) else {
             continue;
         };
-        let int = match value {
-            Variant::Int(n) => Some(*n),
-            Variant::Uint(n) => i64::try_from(*n).ok(),
+        let int = match value.as_acc() {
+            AccValue::Int(n) => Some(*n),
+            AccValue::Uint(n) => i64::try_from(*n).ok(),
             _ => None,
         };
         let converted = match f.ty {

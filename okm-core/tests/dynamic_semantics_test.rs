@@ -124,8 +124,8 @@ fn key_bytes(org_id: u32, user_id: u64) -> Vec<u8> {
 /// Fan-out on the name's bytes (inverted-index regime); the encoding is
 /// the caller's (BE u32 here, matching the Rust `user_tags`).
 fn func_tags(document: &Dict) -> Result<Vec<Vec<u8>>, String> {
-    match document.get("name") {
-        Some(Value::Str(s)) => Ok(s
+    match document.get("name").map(|v| v.as_acc()) {
+        Some(okm_core::acc::Value::Str(s)) => Ok(s
             .bytes()
             .map(|b| (b as u32).to_be_bytes().to_vec())
             .collect()),
@@ -167,7 +167,10 @@ fn be_u64(b: &[u8]) -> u64 {
 /// The dynamic-side "active" predicate: the host closure gates on the
 /// name's first byte (bool is not a typed schema kind in v1 scope).
 fn active(document: &Dict) -> Result<bool, String> {
-    Ok(matches!(document.get("name"), Some(Value::Str(s)) if s.as_bytes() == b"a"))
+    Ok(matches!(
+        document.get("name").map(|v| v.as_acc()),
+        Some(okm_core::acc::Value::Str(s)) if s.as_bytes() == b"a"
+    ))
 }
 
 fn dynamic_table(store: TestStore) -> DynamicCollection<TestStore> {

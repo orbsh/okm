@@ -668,9 +668,9 @@ fn column_variant<S: VirtualStorage>(
             half("value")?.value(row),
         )
         .map_err(|e| e.to_string())?;
-        match dynamic_from_variant(variant) {
-            okm_value::Variant::Map(map) => Ok(Some(map)),
-            _ => Err("a document's variant cell is not an object".into()),
+        match dynamic_from_variant(variant).as_map() {
+            Some(map) => Ok(Some(map.clone())),
+            None => Err("a document's variant cell is not an object".into()),
         }
     }
 

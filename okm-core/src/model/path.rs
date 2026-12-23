@@ -41,6 +41,7 @@
 //! the path's identity); this encoding is the form paths take where they
 //! are DATA — a declaration carrier or an exported schema.
 
+use acc::Value as AccValue;
 use okm_value::Variant as Value;
 
 /// One path component.
@@ -300,9 +301,13 @@ fn walk_map<'a>(map: &'a okm_value::Dict, comps: &[Component], out: &mut Vec<&'a
 }
 
 fn walk_value<'a>(v: &'a Value, comps: &[Component], out: &mut Vec<&'a Value>) {
-    match v {
-        Value::Map(m) => walk_map(m, comps, out),
-        Value::Array(items) => {
+    match v.as_acc() {
+        AccValue::Map(_) => {
+            if let Some(m) = v.as_map() {
+                walk_map(m, comps, out);
+            }
+        }
+        AccValue::List(items) => {
             if comps.is_empty() {
                 // A path ending at an array fans out over its scalar
                 // leaves (the multi-value index regime).
@@ -313,14 +318,14 @@ fn walk_value<'a>(v: &'a Value, comps: &[Component], out: &mut Vec<&'a Value>) {
                 // Pinned element.
                 Some(Component::Index(i)) => {
                     if let Some(x) = items.get(*i as usize) {
-                        walk_value(x, &comps[1..], out);
+                        walk_value(Value::from_ref(x), &comps[1..], out);
                     }
                 }
                 // Wildcard: fan out over every element with the SAME
                 // remaining components.
                 _ => {
                     for x in items {
-                        walk_value(x, comps, out);
+                        walk_value(Value::from_ref(x), comps, out);
                     }
                 }
             }
@@ -338,14 +343,14 @@ fn walk_value<'a>(v: &'a Value, comps: &[Component], out: &mut Vec<&'a Value>) {
 fn flatten_scalars(v: &Value) -> Vec<&Value> {
     let mut out = Vec::new();
     fn go<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
-        match v {
-            Value::Array(items) => {
+        match v.as_acc() {
+            AccValue::List(items) => {
                 for x in items {
-                    go(x, out);
+                    go(Value::from_ref(x), out);
                 }
             }
-            Value::Map(_) => {}
-            other => out.push(other),
+            AccValue::Map(_) => {}
+            _ => out.push(v),
         }
     }
     go(v, &mut out);

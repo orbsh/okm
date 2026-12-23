@@ -356,7 +356,10 @@ fn declared_field_access_reads_and_patches_alone() {
     assert_eq!(got.get("name"), Some(&Value::Str("renamed-longer".into())));
     assert_eq!(got.get("score"), Some(&Value::Uint(7)));
     assert_eq!(got.get("note"), Some(&Value::Str("note-5".into())));
-    assert!(matches!(got.get("nested"), Some(Value::Map(_))));
+    assert!(matches!(
+        got.get("nested").map(|v| v.as_acc()),
+        Some(okm_core::acc::Value::Map(_))
+    ));
 
     let dyn_col = v2::V2Collection::new(TestStore::default(), dyn_schema()).expect("dyn");
     dyn_col.ensure_layout().expect("dyn layout");

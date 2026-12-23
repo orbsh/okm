@@ -13,61 +13,36 @@ use crate::model::schema::CollectionSchema;
 use super::types::{AccSchema, acc_to_declared, declared_names, declared_to_acc};
 use super::ACC_SCHEMA_SCOPE;
 
+/// Borrow a dynamic value as the acc value for a typed row, refusing a non-finite float
+/// early with the codec's message.
 fn variant_to_acc(v: &Variant) -> Result<AccValue, String> {
-    Ok(match v {
-        Variant::Uint(x) => AccValue::Uint(*x),
-        Variant::Int(x) => AccValue::Int(*x),
-        Variant::F64(x) => {
-            if !x.is_finite() {
-                return Err(format!("okm v2: non-finite float {x} in dynamic value"));
+    fn check(value: &AccValue) -> Result<(), String> {
+        match value {
+            AccValue::Float(x) if !x.is_finite() => {
+                Err(format!("okm v2: non-finite float {x} in dynamic value"))
             }
-            AccValue::Float(*x)
-        }
-        Variant::Str(s) => AccValue::Str(s.clone()),
-        Variant::Bytes(b) => AccValue::Bytes(b.clone()),
-        Variant::Bool(b) => AccValue::Bool(*b),
-        Variant::Null => AccValue::Null,
-        Variant::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(variant_to_acc(item)?);
+            AccValue::List(items) => {
+                for item in items {
+                    check(item)?;
+                }
+                Ok(())
             }
-            AccValue::List(out)
-        }
-        Variant::Map(map) => {
-            let mut out = Vec::with_capacity(map.len());
-            for (k, item) in map.iter() {
-                out.push((k.clone(), variant_to_acc(item)?));
+            AccValue::Map(pairs) => {
+                for (_, item) in pairs {
+                    check(item)?;
+                }
+                Ok(())
             }
-            AccValue::Map(out)
+            _ => Ok(()),
         }
-    })
+    }
+    check(v.as_acc())?;
+    Ok(v.as_acc().clone())
 }
 
-fn acc_to_variant(v: &AccValue) -> Result<Variant, String> {
-    Ok(match v {
-        AccValue::Null => Variant::Null,
-        AccValue::Bool(b) => Variant::Bool(*b),
-        AccValue::Int(i) => Variant::Int(*i),
-        AccValue::Uint(u) => Variant::Uint(*u),
-        AccValue::Float(f) => Variant::F64(*f),
-        AccValue::Str(s) => Variant::Str(s.clone()),
-        AccValue::Bytes(b) => Variant::Bytes(b.clone()),
-        AccValue::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(acc_to_variant(item)?);
-            }
-            Variant::Array(out)
-        }
-        AccValue::Map(pairs) => {
-            let mut dict = Dict::new();
-            for (k, item) in pairs {
-                dict.insert(k.clone(), acc_to_variant(item)?);
-            }
-            Variant::Map(dict)
-        }
-    })
+/// Wrap a decoded acc value as a dynamic value (a move, not a rebuild).
+fn acc_to_variant(v: &AccValue) -> Variant {
+    Variant::from_acc(v.clone())
 }
 
 /// Encode a full document map (declared + dynamic names) against the field-name
@@ -135,11 +110,7 @@ pub fn encode_document(
     vocab: &mut Vocab,
 ) -> Result<Vec<u8>, String> {
     if matches!(acc_schema.root, Spec::Variant) {
-        let mut pairs = Vec::with_capacity(doc.len());
-        for (name, value) in doc.iter() {
-            pairs.push((name.clone(), variant_to_acc(value)?));
-        }
-        return encode_value_with_spec(&acc_schema.root, &AccValue::Map(pairs), Some(&*vocab))
+        return encode_value_with_spec(&acc_schema.root, doc.as_acc(), Some(&*vocab))
             .map_err(|e| e.to_string());
     }
     let declared = declared_names(schema);
@@ -181,16 +152,12 @@ pub(super) fn decode_document_with_scope(
 ) -> Result<Dict, String> {
     let value =
         decode_value_with_spec(&acc_schema.root, bytes, vocab).map_err(|e| e.to_string())?;
+    if matches!(acc_schema.root, Spec::Variant) {
+        return Dict::from_acc(value).ok_or_else(|| "okm v2: row is not an acc object".to_string());
+    }
     let AccValue::Map(row) = value else {
         return Err("okm v2: row is not an acc object".to_string());
     };
-    if matches!(acc_schema.root, Spec::Variant) {
-        let mut out = Dict::new();
-        for (name, value) in row {
-            out.insert(name, acc_to_variant(&value)?);
-        }
-        return Ok(out);
-    }
     let declared = declared_names(schema);
     let mut out = Dict::new();
     for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
@@ -211,21 +178,21 @@ pub(super) fn decode_document_with_scope(
                 "okm v2: dynamic name {name:?} collides with a declared field"
             ));
         }
-        out.insert(name.clone(), acc_to_variant(value)?);
+        out.insert(name.clone(), acc_to_variant(value));
     }
     Ok(out)
 }
 
 
-fn walk_map_names(value: &Variant, out: &mut BTreeSet<String>) {
+fn walk_map_names(value: &AccValue, out: &mut BTreeSet<String>) {
     match value {
-        Variant::Map(map) => {
-            for (name, item) in map.iter() {
+        AccValue::Map(pairs) => {
+            for (name, item) in pairs {
                 out.insert(name.clone());
                 walk_map_names(item, out);
             }
         }
-        Variant::Array(items) => {
+        AccValue::List(items) => {
             for item in items {
                 walk_map_names(item, out);
             }
@@ -246,7 +213,7 @@ pub fn encode_open_map<S: VirtualStorage + ?Sized>(
         return Ok(Vec::new());
     }
     let mut names = BTreeSet::new();
-    walk_map_names(&Variant::Map(map.clone()), &mut names);
+    walk_map_names(map.as_acc(), &mut names);
     let mut cache = crate::model::obj_vocab::Vocabulary::<u16>::new();
     let mut door = crate::model::obj_vocab::Faces::<_, crate::model::obj_vocab::FieldNameId>::new(
         store,
@@ -269,11 +236,7 @@ pub fn encode_open_map<S: VirtualStorage + ?Sized>(
     }
     let vocab = Vocab::from_names(VocabId(ACC_SCHEMA_SCOPE + 1), names_by_id)
         .map_err(|e| e.to_string())?;
-    let pairs: Vec<(String, AccValue)> = map
-        .iter()
-        .map(|(name, value)| Ok((name.clone(), variant_to_acc(value)?)))
-        .collect::<Result<_, String>>()?;
-    encode_value_with_spec(&Spec::Variant, &AccValue::Map(pairs), Some(&vocab))
+    encode_value_with_spec(&Spec::Variant, map.as_acc(), Some(&vocab))
         .map_err(|e| e.to_string())
 }
 
@@ -289,14 +252,7 @@ pub fn decode_open_map<S: VirtualStorage + ?Sized>(
     let vocab = load_name_vocab(store, header)?;
     let value = decode_value_with_spec(&Spec::Variant, bytes, Some(&vocab))
         .map_err(|e| e.to_string())?;
-    let AccValue::Map(pairs) = value else {
-        return Err("okm v2: open map is not an acc object".to_string());
-    };
-    let mut out = Dict::new();
-    for (name, value) in pairs {
-        out.insert(name, acc_to_variant(&value)?);
-    }
-    Ok(out)
+    Dict::from_acc(value).ok_or_else(|| "okm v2: open map is not an acc object".to_string())
 }
 
 pub(super) fn collect_dynamic_names(
@@ -304,15 +260,15 @@ pub(super) fn collect_dynamic_names(
     doc: &Dict,
     out: &mut BTreeSet<String>,
 ) {
-    fn walk(value: &Variant, out: &mut BTreeSet<String>) {
+    fn walk(value: &AccValue, out: &mut BTreeSet<String>) {
         match value {
-            Variant::Map(map) => {
-                for (name, item) in map.iter() {
+            AccValue::Map(pairs) => {
+                for (name, item) in pairs {
                     out.insert(name.clone());
                     walk(item, out);
                 }
             }
-            Variant::Array(items) => {
+            AccValue::List(items) => {
                 for item in items {
                     walk(item, out);
                 }
@@ -324,7 +280,7 @@ pub(super) fn collect_dynamic_names(
     for (name, value) in doc.iter() {
         if !declared.contains(name.as_str()) {
             out.insert(name.clone());
-            walk(value, out);
+            walk(value.as_acc(), out);
         }
     }
 }

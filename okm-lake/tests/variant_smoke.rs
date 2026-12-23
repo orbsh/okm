@@ -45,27 +45,30 @@ fn variant_build_smoke() {
     );
 
     fn push<B: parquet_variant::VariantBuilderExt>(b: &mut B, v: &Variant) {
-        match v {
-            Variant::Null => b.append_null(),
-            Variant::Bool(x) => b.append_value(*x),
-            Variant::Uint(x) => b.append_value(*x as i64),
-            Variant::Int(x) => b.append_value(*x),
-            Variant::F64(x) => b.append_value(*x),
-            Variant::Str(sv) => b.append_value(sv.as_str()),
-            Variant::Bytes(bv) => b.append_value(bv.as_slice()),
-            Variant::Array(items) => {
+        use okm_core::acc::Value as AccValue;
+        match v.as_acc() {
+            AccValue::Null => b.append_null(),
+            AccValue::Bool(x) => b.append_value(*x),
+            AccValue::Uint(x) => b.append_value(*x as i64),
+            AccValue::Int(x) => b.append_value(*x),
+            AccValue::Float(x) => b.append_value(*x),
+            AccValue::Str(sv) => b.append_value(sv.as_str()),
+            AccValue::Bytes(bv) => b.append_value(bv.as_slice()),
+            AccValue::List(items) => {
                 // ListBuilder impls VariantBuilderExt — recurse directly.
                 let mut lb = b.new_list();
                 for it in items {
-                    push(&mut lb, it);
+                    push(&mut lb, Variant::from_ref(it));
                 }
                 lb.finish();
             }
-            Variant::Map(map) => {
+            AccValue::Map(_) => {
                 // ObjectBuilder does NOT impl VariantBuilderExt — object
                 // fields go through per-key sub-builders/field builders.
                 let mut ob = b.new_object();
-                push_obj(&mut ob, map);
+                if let Some(map) = v.as_map() {
+                    push_obj(&mut ob, map);
+                }
                 ob.finish();
             }
         }
@@ -75,23 +78,26 @@ fn variant_build_smoke() {
         ob: &mut parquet_variant::ObjectBuilder<'_, S>,
         map: &Dict,
     ) {
+        use okm_core::acc::Value as AccValue;
         for (k, val) in map {
-            match val {
-                Variant::Map(sub_map) => {
+            match val.as_acc() {
+                AccValue::Map(_) => {
                     let mut sub = ob.new_object(k);
-                    push_obj(&mut sub, sub_map);
-                    sub.finish();
-                }
-                Variant::Array(items) => {
-                    let mut sub = ob.new_list(k);
-                    for it in items {
-                        push(&mut sub, it);
+                    if let Some(sub_map) = val.as_map() {
+                        push_obj(&mut sub, sub_map);
                     }
                     sub.finish();
                 }
-                other => {
+                AccValue::List(items) => {
+                    let mut sub = ob.new_list(k);
+                    for it in items {
+                        push(&mut sub, Variant::from_ref(it));
+                    }
+                    sub.finish();
+                }
+                _ => {
                     let mut fb = parquet_variant::ObjectFieldBuilder::new(k, ob);
-                    push(&mut fb, other);
+                    push(&mut fb, val);
                 }
             }
         }

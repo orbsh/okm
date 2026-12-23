@@ -70,8 +70,8 @@ fn labels_round_trip_through_per_field_vocabularies() {
     let m = a.to_map();
     assert!(
         matches!(
-            m.get("status"),
-            Some(okm_value::Variant::Str(s)) if s == "active"
+            m.get("status").map(|v| v.as_acc()),
+            Some(okm_core::acc::Value::Str(s)) if s == "active"
         ),
         "status lifted as a label: {:?}",
         m.get("status")

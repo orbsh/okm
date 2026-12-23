@@ -2,6 +2,7 @@
 //! values from the map, fixed-width big-endian bytes. Row values themselves are
 //! merged acc documents (ADR-0093) encoded by `v2::encode_document`.
 
+use acc::Value as AccValue;
 use crate::model::schema::CollectionSchema;
 use okm_value::{CodecError, Dict, Variant as Value};
 
@@ -39,8 +40,8 @@ pub fn encode_fields(
         // Str, no frame); hot/key fields keep their fixed-width walk.
         if f.width == 0 {
             let v = field_pair(f, values)?;
-            match v {
-                Value::Str(s) => buf.extend_from_slice(s.as_bytes()),
+            match v.as_acc() {
+                AccValue::Str(s) => buf.extend_from_slice(s.as_bytes()),
                 _ => {
                     return Err(CodecError::TypeMismatch {
                         field: f.name.clone(),
@@ -71,14 +72,14 @@ fn encode_field(
     // no typed reader could consume).
     match f.ty {
         crate::FieldType::Quant(p) => {
-            let Value::F64(x) = v else {
+            let AccValue::Float(x) = v.as_acc() else {
                 return Err(type_err(&f.name, "f64 (Quant's logical value)"));
             };
             buf.extend_from_slice(&crate::wire_to_be_bytes(crate::quantize(*x, p)));
             return Ok(());
         }
         crate::FieldType::Offset(base) => {
-            let Value::Int(x) = v else {
+            let AccValue::Int(x) = v.as_acc() else {
                 return Err(type_err(&f.name, "i64 (Offset's logical value)"));
             };
             buf.extend_from_slice(&offset_bytes(*x, base, &f.name)?);
@@ -91,20 +92,20 @@ fn encode_field(
         }
         _ => {}
     }
-    match (f.ty, v) {
-        (crate::FieldType::U8, Value::Uint(x)) => {
+    match (f.ty, v.as_acc()) {
+        (crate::FieldType::U8, AccValue::Uint(x)) => {
             buf.push(u8::try_from(*x).map_err(|_| type_err(&f.name, "u8"))?);
         }
-        (crate::FieldType::U16, Value::Uint(x)) => {
+        (crate::FieldType::U16, AccValue::Uint(x)) => {
             let x = u16::try_from(*x).map_err(|_| type_err(&f.name, "u16"))?;
             buf.extend_from_slice(&x.to_be_bytes());
         }
-        (crate::FieldType::U32, Value::Uint(x)) => {
+        (crate::FieldType::U32, AccValue::Uint(x)) => {
             let x = u32::try_from(*x).map_err(|_| type_err(&f.name, "u32"))?;
             buf.extend_from_slice(&x.to_be_bytes());
         }
-        (crate::FieldType::U64, Value::Uint(x)) => buf.extend_from_slice(&x.to_be_bytes()),
-        (crate::FieldType::Vocab(_), Value::Uint(x)) => {
+        (crate::FieldType::U64, AccValue::Uint(x)) => buf.extend_from_slice(&x.to_be_bytes()),
+        (crate::FieldType::Vocab(_), AccValue::Uint(x)) => {
             if f.width == 0 || f.width > 8 {
                 return Err(type_err(&f.name, "vocab id width"));
             }
@@ -113,7 +114,7 @@ fn encode_field(
             }
             buf.extend_from_slice(&x.to_be_bytes()[8 - f.width..]);
         }
-        (_, Value::Bytes(b)) => {
+        (_, AccValue::Bytes(b)) => {
             if b.len() != f.width {
                 return Err(CodecError::Truncated {
                     field: f.name.clone(),
@@ -123,18 +124,18 @@ fn encode_field(
             }
             buf.extend_from_slice(b);
         }
-        (_, Value::Str(_)) => {
+        (_, AccValue::Str(_)) => {
             return Err(CodecError::TypeMismatch {
                 field: f.name.clone(),
                 expected: "fixed-width (Str is a cold TLV kind)",
             });
         }
-        (_, Value::Int(_))
-        | (_, Value::F64(_))
-        | (_, Value::Bool(_))
-        | (_, Value::Null)
-        | (_, Value::Map(_))
-        | (_, Value::Array(_)) => {
+        (_, AccValue::Int(_))
+        | (_, AccValue::Float(_))
+        | (_, AccValue::Bool(_))
+        | (_, AccValue::Null)
+        | (_, AccValue::Map(_))
+        | (_, AccValue::List(_)) => {
             return Err(CodecError::TypeMismatch {
                 field: f.name.clone(),
                 expected: "fixed-width numeric/bytes (signed/float/bool/null are dynamic-segment kinds)",
@@ -185,27 +186,27 @@ pub fn field_pair<'a>(
     let v = map
         .get(name)
         .ok_or_else(|| CodecError::MissingField(name.to_string()))?;
-    let ok = match (schema_ty, v) {
-        (crate::field::FieldType::U8, Value::Uint(_))
-        | (crate::field::FieldType::U16, Value::Uint(_))
-        | (crate::field::FieldType::U32, Value::Uint(_))
-        | (crate::field::FieldType::U64, Value::Uint(_))
-        | (crate::field::FieldType::FixedBytes, Value::Bytes(_))
-        | (crate::field::FieldType::Str, Value::Str(_))
+    let ok = match (schema_ty, v.as_acc()) {
+        (crate::field::FieldType::U8, AccValue::Uint(_))
+        | (crate::field::FieldType::U16, AccValue::Uint(_))
+        | (crate::field::FieldType::U32, AccValue::Uint(_))
+        | (crate::field::FieldType::U64, AccValue::Uint(_))
+        | (crate::field::FieldType::FixedBytes, AccValue::Bytes(_))
+        | (crate::field::FieldType::Str, AccValue::Str(_))
         // Wrapper kinds carry their parameters in the schema (`Quant<P>`,
         // `Offset<B>`) and the codec applies them, so the value tree holds the
         // LOGICAL value — the same shape a decoded row has. A storage-form
         // contract would make `Quant` indistinguishable from a plain integer.
-        | (crate::field::FieldType::Quant(_), Value::F64(_))
-        | (crate::field::FieldType::Offset(_), Value::Int(_))
-        | (crate::field::FieldType::VarInt, Value::Uint(_))
+        | (crate::field::FieldType::Quant(_), AccValue::Float(_))
+        | (crate::field::FieldType::Offset(_), AccValue::Int(_))
+        | (crate::field::FieldType::VarInt, AccValue::Uint(_))
         // ADR-0032: the id, not the label. An id is BYTES of the field's declared
         // width (`Vocab<N>`: one byte to sixteen), so `Bytes` of exactly that width
         // is the general form and `U8` the one-byte convenience. Demanding `U8`
         // alone made every `Vocab<u16>`-and-wider field unwritable through this
         // path while the encoder below already accepted its id bytes.
-        | (crate::field::FieldType::Vocab(_), Value::Uint(_)) => true,
-        (crate::field::FieldType::Vocab(_), Value::Bytes(b)) if b.len() == field.width => true,
+        | (crate::field::FieldType::Vocab(_), AccValue::Uint(_)) => true,
+        (crate::field::FieldType::Vocab(_), AccValue::Bytes(b)) if b.len() == field.width => true,
         _ => false,
     };
     if ok {

@@ -46,6 +46,7 @@
     )
 )]
 
+pub use acc;
 pub use okm_derive::{DocumentEncode, GraphEncode, KeyEncode, NestStorage};
 
 pub mod engine;

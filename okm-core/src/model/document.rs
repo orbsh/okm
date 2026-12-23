@@ -1078,7 +1078,7 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             if let Some(value) = raw.get(&f.name) {
                 let mut value = value.clone();
                 if matches!(f.ty, crate::field::FieldType::Vocab(_)) {
-                    if let okm_value::Variant::Bytes(b) = &value {
+                    if let acc::Value::Bytes(b) = value.as_acc() {
                         let id = b.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
                         value = okm_value::Variant::Uint(id);
                     }

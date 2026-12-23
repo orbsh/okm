@@ -5,8 +5,11 @@ edition = "2024"
 description = "Name vocabularies: the label-to-number mapping dynamic segments are written in"
 
 [dependencies]
-# The document map's container. A dependency of THIS crate only: the type
-# (`ValueMap`) is what clients name, so the container stays out of their source.
+# The value tree is acc's value tree, wrapped here so this crate owns the
+# serde/display/binding impls (ADR-0011: one value model on the wire and in the store).
+acc = { git = "https://github.com/orbsh/acc", branch = "main" }
+# The document map's container is no longer the tree's backing type: Dict holds
+# acc's ordered pairs; indexmap remains for the builder conversion only.
 indexmap = "2"
 serde = { version = "1", optional = true }
 

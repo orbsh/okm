@@ -1343,8 +1343,8 @@ fn the_two_verbs_refuse_each_others_declarations() {
 fn an_edge_hook_keeps_the_newer_frame_across_a_reassertion() {
     fn newest(stored: &Dict, declared: &Dict) -> Dict {
         fn ts(row: &Dict) -> u64 {
-            match row.get("ts") {
-                Some(Variant::Uint(ts)) => *ts,
+            match row.get("ts").map(|v| v.as_acc()) {
+                Some(okm_core::acc::Value::Uint(ts)) => *ts,
                 _ => 0,
             }
         }

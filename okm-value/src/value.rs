@@ -1,202 +1,116 @@
 //! The schema-free value vocabulary (`Variant`, `Dict`) shared by the document
-//! surface and the graph/cluster open maps. Storage bytes are acc v10 documents;
-//! the value byte codec lives in acc, not here.
+//! surface and the graph/cluster open maps.
+//!
+//! The tree IS acc's tree (`acc::Value`), wrapped in a local newtype so this
+//! crate owns the serde/display/binding impls (ADR-0011: one value model on the
+//! wire and in the store). A wrapped value converts to and from `acc::Value` by
+//! move — the storage codec hands it to acc without rebuilding a tree.
 //!
 //! Field ids remain okm's field-name vocabulary ids, mapped to acc's boundary
 //! map-key scope at encode/decode time.
-//!
-//! The object form is [`Dict`]: a TYPE, not an alias for the container it
-//! happens to use today. Its names iterate in INSERTION order, its backing map
-//! is private, its methods are written out and forwarded one by one (no
-//! `Deref`), and no method signature names the container — so it can be swapped
-//! without a breaking change, and the ordering it promises is the model's, not
-//! a dependency's.
 
+use acc::Value as AccValue;
 use indexmap::IndexMap;
 
-/// The value a document holds: a tagged union of the kinds the document model
-/// admits — `Int`/`Uint`/`F64`/`Str`/`Bytes`/`Bool`/`Null`/`Array` and `Map`
-/// (ONE tree for both halves of the crate, ADR-0056 §8).
+/// The value a document holds: one tree for both halves of the crate (ADR-0056 §8),
+/// literally acc's schema-free value (`Null`/`Bool`/`Int`/`Uint`/`Float`/`Str`/`Bytes`/
+/// `List`/`Map`) behind a local newtype.
 ///
-/// Integer width is a schema declaration, not a value-layer fact: the wire
-/// carries widthless integers in the variant layer and schema widths in typed
-/// declarations. Values therefore distinguish only signed and unsigned integers;
-/// a typed row projects width from its schema.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Variant {
-    /// Signed integer.
-    Int(i64),
-    /// Unsigned integer.
-    Uint(u64),
-    F64(f64),
-    Str(String),
-    Bytes(Vec<u8>),
-    Bool(bool),
-    /// Nothing stored; presence itself is the information.
-    Null,
-    Array(Vec<Variant>),
-    /// Nested object: name-keyed map (see the type's doc comment).
-    Map(Dict),
-}
-
-/// The object a document holds: an insertion-ordered name → value map, and the
-/// only spelling of "the map a `Map` variant carries".
-///
-/// It is a TYPE, not an alias, because [`Variant::Map`] has to name some type.
-/// Naming the backing map there would freeze that map into the public API —
-/// callers would name it in their own signatures, and swapping it later would
-/// be a breaking change. The field is private and no public signature mentions
-/// it, so the backing type is NOT part of this contract: replacing it must not
-/// change one signature, one name, one value.
-///
-/// # The surface is the impl block below
-///
-/// Every method this type has is written in that block and forwards to the
-/// backing map; anything not written there does not exist. It is deliberately
-/// NOT a `Deref`, which would leak the container two ways: coercion would let a
-/// caller's `fn f(&<container>)` accept a `&Dict`, naming the backing type in
-/// someone else's signature, and every backing method (`swap_remove`,
-/// `sort_keys`, `swap_indices`, …) would become reachable and could break the
-/// insertion-order promise below. The container's name survives in exactly two
-/// places beside the bodies — `From<..>` and the `IntoIterator` associated
-/// types — and both are conversions the caller drives, never a way to pass a
-/// `&Dict` off as the container. Swapping the container rewrites this one impl
-/// block plus those conversions, and nothing any caller wrote.
-///
-/// # Iteration order is INSERTION order
-///
-/// `iter` and `keys` walk names in the order they were first
-/// inserted: an overwrite keeps the name's place, and a `remove` followed by an
-/// insert moves it to the end. Nothing sorts them. A site that needs a
-/// canonical order — an assertion, a diff, a snapshot column — sorts
-/// explicitly and says so, because the order a document's names were assembled
-/// in is how it was built, not what it is.
-///
-/// # Equality ignores order
-///
-/// Two maps are equal when they carry the same names with the same values. A
-/// document is a set of name→value pairs; insertion order is provenance, and
-/// comparing two documents must not depend on the path that produced them.
-///
-/// # Why this is a type while `Array` stays a `Vec`
-///
-/// [`Variant::Array`] holds a plain `Vec<Variant>`: a vector has one canonical
-/// implementation whose behaviour is fully specified by the standard library,
-/// so naming it costs the model nothing. An ordered name→value map is a real
-/// design choice — sorted, hashed, insertion-ordered, and memory-per-name all
-/// differ, and the choice is visible through iteration order. That is the one
-/// thing a reader of a document can observe, so it is the one thing the model
-/// must own rather than inherit from a dependency.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Dict(IndexMap<String, Variant>);
-
-impl Dict {
-    /// No names.
-    pub fn new() -> Self {
-        Self(IndexMap::new())
-    }
-
-    /// No names, with room for `capacity` of them.
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self(IndexMap::with_capacity(capacity))
-    }
-
-    /// Number of names.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// No names at all.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Put `value` under `name`, answering the value it displaced.
-    ///
-    /// A new name lands LAST; an overwrite keeps the name's place.
-    pub fn insert(&mut self, name: String, value: Variant) -> Option<Variant> {
-        self.0.insert(name, value)
-    }
-
-    /// The value stored under `name`.
-    pub fn get(&self, name: &str) -> Option<&Variant> {
-        self.0.get(name)
-    }
-
-    /// The value stored under `name`, for in-place edit.
-    pub fn get_mut(&mut self, name: &str) -> Option<&mut Variant> {
-        self.0.get_mut(name)
-    }
-
-    /// Whether `name` is present.
-    pub fn contains_key(&self, name: &str) -> bool {
-        self.0.contains_key(name)
-    }
-
-    /// Remove `name`, answering the value it carried.
-    ///
-    /// This is the one method whose NAME is restated rather than forwarded
-    /// verbatim: the container's `remove` is its swap form, which moves the
-    /// LAST name into the hole and so breaks the insertion order this type
-    /// promises. `shift_remove` closes the gap instead.
-    pub fn remove(&mut self, name: &str) -> Option<Variant> {
-        self.0.shift_remove(name)
-    }
-
-    /// Names and values in INSERTION order.
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Variant)> {
-        self.0.iter()
-    }
-
-    /// Names in INSERTION order.
-    pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.0.keys()
-    }
-}
-
-impl From<IndexMap<String, Variant>> for Dict {
-    fn from(map: IndexMap<String, Variant>) -> Self {
-        Self(map)
-    }
-}
-
-impl FromIterator<(String, Variant)> for Dict {
-    fn from_iter<I: IntoIterator<Item = (String, Variant)>>(iter: I) -> Self {
-        Self(iter.into_iter().collect())
-    }
-}
-
-impl Extend<(String, Variant)> for Dict {
-    fn extend<I: IntoIterator<Item = (String, Variant)>>(&mut self, iter: I) {
-        self.0.extend(iter);
-    }
-}
-
-impl<const N: usize> From<[(String, Variant); N]> for Dict {
-    fn from(pairs: [(String, Variant); N]) -> Self {
-        Self(IndexMap::from(pairs))
-    }
-}
-
-impl IntoIterator for Dict {
-    type Item = (String, Variant);
-    type IntoIter = indexmap::map::IntoIter<String, Variant>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a Dict {
-    type Item = (&'a String, &'a Variant);
-    type IntoIter = indexmap::map::Iter<'a, String, Variant>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
+/// The wrapper exists because the serde and binding impls belong to this crate
+/// (orphan rules keep them off `acc::Value` directly), not because the representation
+/// differs: `#[repr(transparent)]` means `&Variant` and `&acc::Value` are the same bits.
+#[repr(transparent)]
+#[derive(Clone, Debug)]
+pub struct Variant(AccValue);
 
 impl Variant {
+    /// Signed integer.
+    #[allow(non_snake_case)]
+    pub fn Int(v: i64) -> Self {
+        Self(AccValue::Int(v))
+    }
+
+    /// Unsigned integer.
+    #[allow(non_snake_case)]
+    pub fn Uint(v: u64) -> Self {
+        Self(AccValue::Uint(v))
+    }
+
+    /// IEEE 754 float.
+    #[allow(non_snake_case)]
+    pub fn F64(v: f64) -> Self {
+        Self(AccValue::Float(v))
+    }
+
+    /// UTF-8 text.
+    #[allow(non_snake_case)]
+    pub fn Str(v: String) -> Self {
+        Self(AccValue::Str(v))
+    }
+
+    /// Raw bytes.
+    #[allow(non_snake_case)]
+    pub fn Bytes(v: Vec<u8>) -> Self {
+        Self(AccValue::Bytes(v))
+    }
+
+    /// Boolean.
+    #[allow(non_snake_case)]
+    pub fn Bool(v: bool) -> Self {
+        Self(AccValue::Bool(v))
+    }
+
+    /// Nothing stored; presence itself is the information.
+    #[allow(non_upper_case_globals)]
+    pub const Null: Variant = Variant(AccValue::Null);
+
+    /// Ordered list.
+    #[allow(non_snake_case)]
+    pub fn Array(items: Vec<Variant>) -> Self {
+        Self(AccValue::List(items.into_iter().map(|v| v.0).collect()))
+    }
+
+    /// Nested object.
+    #[allow(non_snake_case)]
+    pub fn Map(map: Dict) -> Self {
+        Self(map.into_acc())
+    }
+
+    /// The acc value this wrapper holds, borrowed.
+    pub fn as_acc(&self) -> &AccValue {
+        &self.0
+    }
+
+    /// The acc value this wrapper holds, by move.
+    pub fn into_acc(self) -> AccValue {
+        self.0
+    }
+
+    /// Wrap an acc value without copying it.
+    pub fn from_acc(value: AccValue) -> Self {
+        Self(value)
+    }
+
+    /// A reference to an acc value as a wrapper reference (`#[repr(transparent)]`).
+    pub fn from_ref(value: &AccValue) -> &Variant {
+        // SAFETY: `Variant` is `#[repr(transparent)]` over `AccValue`.
+        unsafe { &*(value as *const AccValue as *const Variant) }
+    }
+
+    /// A mutable reference to an acc value as a wrapper reference.
+    pub(crate) fn from_mut_ref(value: &mut AccValue) -> &mut Variant {
+        // SAFETY: `Variant` is `#[repr(transparent)]` over `AccValue`.
+        unsafe { &mut *(value as *mut AccValue as *mut Variant) }
+    }
+
+    /// The nested map when this value is one.
+    pub fn as_map(&self) -> Option<&Dict> {
+        match &self.0 {
+            AccValue::Map(_) => Some(Dict::from_ref_acc(&self.0)),
+            _ => None,
+        }
+    }
+
     /// Object merge: the composition rule for a document assembled from two
     /// halves (a decoded row and a dynamic segment).
     ///
@@ -210,19 +124,7 @@ impl Variant {
     /// `merge` is left-biased in the absence of a name: the left side is the
     /// document, the right side is what is laid over it.
     pub fn merge(&mut self, other: Variant) {
-        match (self, other) {
-            (Variant::Map(left), Variant::Map(right)) => {
-                for (name, value) in right {
-                    match left.get_mut(&name) {
-                        Some(slot) => slot.merge(value),
-                        None => {
-                            left.insert(name, value);
-                        }
-                    }
-                }
-            }
-            (slot, other) => *slot = other,
-        }
+        merge_acc(&mut self.0, other.0);
     }
 
     /// [`merge`](Self::merge), owning the receiver: `a.merged(b)` is `b` laid
@@ -230,6 +132,302 @@ impl Variant {
     pub fn merged(mut self, other: Variant) -> Variant {
         self.merge(other);
         self
+    }
+}
+
+fn merge_acc(left: &mut AccValue, right: AccValue) {
+    match (left, right) {
+        (AccValue::Map(left), AccValue::Map(right)) => {
+            for (name, value) in right {
+                if let Some(pos) = left.iter().position(|(seen, _)| seen == &name) {
+                    merge_acc(&mut left[pos].1, value);
+                } else {
+                    left.push((name, value));
+                }
+            }
+        }
+        (slot, other) => *slot = other,
+    }
+}
+
+impl From<AccValue> for Variant {
+    fn from(value: AccValue) -> Self {
+        Self(value)
+    }
+}
+
+impl From<Variant> for AccValue {
+    fn from(value: Variant) -> Self {
+        value.0
+    }
+}
+
+/// Equality that ignores map order at every depth (the document model's rule:
+/// insertion order is provenance, not identity).
+fn acc_eq(left: &AccValue, right: &AccValue) -> bool {
+    match (left, right) {
+        (AccValue::Null, AccValue::Null) => true,
+        (AccValue::Bool(a), AccValue::Bool(b)) => a == b,
+        (AccValue::Int(a), AccValue::Int(b)) => a == b,
+        (AccValue::Uint(a), AccValue::Uint(b)) => a == b,
+        (AccValue::Float(a), AccValue::Float(b)) => a == b,
+        (AccValue::Str(a), AccValue::Str(b)) => a == b,
+        (AccValue::Bytes(a), AccValue::Bytes(b)) => a == b,
+        (AccValue::List(a), AccValue::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| acc_eq(x, y))
+        }
+        (AccValue::Map(a), AccValue::Map(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(name, value)| {
+                    b.iter()
+                        .find(|(other, _)| other == name)
+                        .is_some_and(|(_, other)| acc_eq(value, other))
+                })
+        }
+        _ => false,
+    }
+}
+
+impl PartialEq for Variant {
+    fn eq(&self, other: &Self) -> bool {
+        acc_eq(&self.0, &other.0)
+    }
+}
+
+/// The object a document holds: an insertion-ordered name → value map.
+///
+/// It is the acc map (`Vec<(String, Value)>`) behind a wrapper, so wrapping or
+/// unwrapping a `Variant::Map` is a move, never a tree rebuild. Its names iterate
+/// in INSERTION order, equality ignores order, and it is deliberately NOT a
+/// `Deref` (no backing container leaks into a caller's signature).
+#[repr(transparent)]
+#[derive(Clone, Debug)]
+pub struct Dict(AccValue);
+
+impl Dict {
+    /// No names.
+    pub fn new() -> Self {
+        Self(AccValue::Map(Vec::new()))
+    }
+
+    /// No names, with room for `capacity` of them.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(AccValue::Map(Vec::with_capacity(capacity)))
+    }
+
+    fn pairs(&self) -> &[(String, AccValue)] {
+        match &self.0 {
+            AccValue::Map(pairs) => pairs,
+            _ => &[],
+        }
+    }
+
+    fn pairs_mut(&mut self) -> &mut Vec<(String, AccValue)> {
+        if !matches!(&self.0, AccValue::Map(_)) {
+            self.0 = AccValue::Map(Vec::new());
+        }
+        match &mut self.0 {
+            AccValue::Map(pairs) => pairs,
+            _ => unreachable!("a Dict always holds a map"),
+        }
+    }
+
+    /// Number of names.
+    pub fn len(&self) -> usize {
+        self.pairs().len()
+    }
+
+    /// No names at all.
+    pub fn is_empty(&self) -> bool {
+        self.pairs().is_empty()
+    }
+
+    /// Put `value` under `name`, answering the value it displaced.
+    ///
+    /// A new name lands LAST; an overwrite keeps the name's place.
+    pub fn insert(&mut self, name: String, value: Variant) -> Option<Variant> {
+        match self.pairs_mut().iter().position(|(seen, _)| seen == &name) {
+            Some(pos) => {
+                let old = std::mem::replace(&mut self.pairs_mut()[pos].1, value.into_acc());
+                Some(Variant(old))
+            }
+            None => {
+                self.pairs_mut().push((name, value.into_acc()));
+                None
+            }
+        }
+    }
+
+    /// The value stored under `name`.
+    pub fn get(&self, name: &str) -> Option<&Variant> {
+        self.pairs()
+            .iter()
+            .find(|(seen, _)| seen == name)
+            .map(|(_, value)| Variant::from_ref(value))
+    }
+
+    /// The value stored under `name`, for in-place edit.
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Variant> {
+        let pos = self.pairs().iter().position(|(seen, _)| seen == name)?;
+        self.pairs_mut()
+            .get_mut(pos)
+            .map(|(_, value)| Variant::from_mut_ref(value))
+    }
+
+    /// Whether `name` is present.
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.pairs().iter().any(|(seen, _)| seen == name)
+    }
+
+    /// Remove `name`, answering the value it carried; later names keep their order.
+    pub fn remove(&mut self, name: &str) -> Option<Variant> {
+        let pos = self.pairs().iter().position(|(seen, _)| seen == name)?;
+        Some(Variant::from_acc(self.pairs_mut().remove(pos).1))
+    }
+
+    /// Names and values in INSERTION order.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Variant)> {
+        self.pairs()
+            .iter()
+            .map(|(name, value)| (name, Variant::from_ref(value)))
+    }
+
+    /// Names in INSERTION order.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.pairs().iter().map(|(name, _)| name)
+    }
+
+    /// The acc value this map is, borrowed (the storage codec hands this straight to acc).
+    pub fn as_acc(&self) -> &AccValue {
+        &self.0
+    }
+
+    /// The acc value this map is, by move.
+    pub fn into_acc(self) -> AccValue {
+        self.0
+    }
+
+    /// Take an acc value as a map; `None` when it is not one.
+    pub fn from_acc(value: AccValue) -> Option<Self> {
+        match value {
+            AccValue::Map(_) => Some(Self(value)),
+            _ => None,
+        }
+    }
+
+    /// A reference to an acc map value as a `Dict` reference (`#[repr(transparent)]`).
+    pub(crate) fn from_ref_acc(value: &AccValue) -> &Dict {
+        // SAFETY: `Dict` is `#[repr(transparent)]` over `AccValue`.
+        unsafe { &*(value as *const AccValue as *const Dict) }
+    }
+}
+
+impl Default for Dict {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for Dict {
+    fn eq(&self, other: &Self) -> bool {
+        acc_eq(&self.0, &other.0)
+    }
+}
+
+impl From<IndexMap<String, Variant>> for Dict {
+    fn from(map: IndexMap<String, Variant>) -> Self {
+        let mut dict = Self::with_capacity(map.len());
+        for (name, value) in map {
+            dict.insert(name, value);
+        }
+        dict
+    }
+}
+
+impl FromIterator<(String, Variant)> for Dict {
+    fn from_iter<I: IntoIterator<Item = (String, Variant)>>(iter: I) -> Self {
+        let mut dict = Self::new();
+        for (name, value) in iter {
+            dict.insert(name, value);
+        }
+        dict
+    }
+}
+
+impl Extend<(String, Variant)> for Dict {
+    fn extend<I: IntoIterator<Item = (String, Variant)>>(&mut self, iter: I) {
+        for (name, value) in iter {
+            self.insert(name, value);
+        }
+    }
+}
+
+impl<const N: usize> From<[(String, Variant); N]> for Dict {
+    fn from(pairs: [(String, Variant); N]) -> Self {
+        let mut dict = Self::with_capacity(N);
+        for (name, value) in pairs {
+            dict.insert(name, value);
+        }
+        dict
+    }
+}
+
+/// Owned iteration over a `Dict`'s names in insertion order.
+pub struct DictIntoIter(std::vec::IntoIter<(String, AccValue)>);
+
+impl Iterator for DictIntoIter {
+    type Item = (String, Variant);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0
+            .next()
+            .map(|(name, value)| (name, Variant::from_acc(value)))
+    }
+}
+
+impl DoubleEndedIterator for DictIntoIter {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0
+            .next_back()
+            .map(|(name, value)| (name, Variant::from_acc(value)))
+    }
+}
+
+impl IntoIterator for Dict {
+    type Item = (String, Variant);
+    type IntoIter = DictIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        match self.0 {
+            AccValue::Map(pairs) => DictIntoIter(pairs.into_iter()),
+            _ => DictIntoIter(Vec::new().into_iter()),
+        }
+    }
+}
+
+/// Borrowed iteration over a `Dict`'s names in insertion order.
+pub struct DictIter<'a>(std::slice::Iter<'a, (String, AccValue)>);
+
+impl<'a> Iterator for DictIter<'a> {
+    type Item = (&'a String, &'a Variant);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0
+            .next()
+            .map(|(name, value)| (name, Variant::from_ref(value)))
+    }
+}
+
+impl<'a> IntoIterator for &'a Dict {
+    type Item = (&'a String, &'a Variant);
+    type IntoIter = DictIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let pairs = match &self.0 {
+            AccValue::Map(pairs) => pairs.as_slice(),
+            _ => &[],
+        };
+        DictIter(pairs.iter())
     }
 }
 
@@ -310,16 +508,16 @@ impl std::error::Error for CodecError {}
 /// The kind's NAME — the bridge's vocabulary for its own refusals
 /// (`from_map` says what it got, not what it wanted).
 pub fn dyn_kind(v: &Variant) -> &'static str {
-    match v {
-        Variant::Int(_) => "Int",
-        Variant::Uint(_) => "Uint",
-        Variant::F64(_) => "F64",
-        Variant::Str(_) => "Str",
-        Variant::Bytes(_) => "Bytes",
-        Variant::Bool(_) => "Bool",
-        Variant::Null => "Null",
-        Variant::Array(_) => "Array",
-        Variant::Map(_) => "Map",
+    match v.as_acc() {
+        AccValue::Int(_) => "Int",
+        AccValue::Uint(_) => "Uint",
+        AccValue::Float(_) => "F64",
+        AccValue::Str(_) => "Str",
+        AccValue::Bytes(_) => "Bytes",
+        AccValue::Bool(_) => "Bool",
+        AccValue::Null => "Null",
+        AccValue::List(_) => "Array",
+        AccValue::Map(_) => "Map",
     }
 }
 
@@ -362,7 +560,8 @@ mod serde_impls {
     //!
     //! Object keys must be strings on the way in: a `Map` is name-keyed.
 
-    use super::Variant;
+    use super::{Dict, Variant};
+    use acc::Value as AccValue;
     use serde::de::{MapAccess, SeqAccess, Visitor};
     use serde::ser::{SerializeMap, SerializeSeq};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -370,25 +569,25 @@ mod serde_impls {
 
     impl Serialize for Variant {
         fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-            match self {
-                Variant::Uint(v) => s.serialize_u64(*v),
-                Variant::Int(v) => s.serialize_i64(*v),
-                Variant::F64(v) => s.serialize_f64(*v),
-                Variant::Str(v) => s.serialize_str(v),
-                Variant::Bytes(v) => s.serialize_bytes(v),
-                Variant::Bool(v) => s.serialize_bool(*v),
-                Variant::Null => s.serialize_unit(),
-                Variant::Array(items) => {
+            match self.as_acc() {
+                AccValue::Uint(v) => s.serialize_u64(*v),
+                AccValue::Int(v) => s.serialize_i64(*v),
+                AccValue::Float(v) => s.serialize_f64(*v),
+                AccValue::Str(v) => s.serialize_str(v),
+                AccValue::Bytes(v) => s.serialize_bytes(v),
+                AccValue::Bool(v) => s.serialize_bool(*v),
+                AccValue::Null => s.serialize_unit(),
+                AccValue::List(items) => {
                     let mut seq = s.serialize_seq(Some(items.len()))?;
                     for item in items {
-                        seq.serialize_element(item)?;
+                        seq.serialize_element(Variant::from_ref(item))?;
                     }
                     seq.end()
                 }
-                Variant::Map(map) => {
-                    let mut m = s.serialize_map(Some(map.len()))?;
-                    for (name, value) in map {
-                        m.serialize_entry(name, value)?;
+                AccValue::Map(pairs) => {
+                    let mut m = s.serialize_map(Some(pairs.len()))?;
+                    for (name, value) in pairs {
+                        m.serialize_entry(name, Variant::from_ref(value))?;
                     }
                     m.end()
                 }
@@ -462,7 +661,7 @@ mod serde_impls {
                 }
 
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut out = super::Dict::new();
+                    let mut out = Dict::new();
                     while let Some((name, value)) = map.next_entry::<String, Variant>()? {
                         out.insert(name, value);
                     }

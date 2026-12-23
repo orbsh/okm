@@ -390,7 +390,7 @@ fn row_of<S: crate::VirtualStorage>(
         let crate::FieldType::Vocab(face) = field.ty else {
             continue;
         };
-        let Some(Variant::Bytes(id)) = row.get(&field.name).cloned() else {
+        let Some(acc::Value::Bytes(id)) = row.get(&field.name).map(|v| v.as_acc().clone()) else {
             continue;
         };
         if let Some(label) = labels.get(&(face, id)) {
@@ -413,7 +413,7 @@ fn intern<S: crate::VirtualStorage>(
         let crate::FieldType::Vocab(face) = field.ty else {
             continue;
         };
-        let Some(Variant::Str(label)) = row.get(&field.name).cloned() else {
+        let Some(acc::Value::Str(label)) = row.get(&field.name).map(|v| v.as_acc().clone()) else {
             continue;
         };
         let faces = crate::obj_vocab::VocabFaces::from_id_slot(face);
@@ -486,7 +486,7 @@ where
             let crate::FieldType::Vocab(id_slot) = field.ty else {
                 continue;
             };
-            let Some(Variant::Bytes(raw)) = row.get(&field.name).cloned() else {
+            let Some(acc::Value::Bytes(raw)) = row.get(&field.name).map(|v| v.as_acc().clone()) else {
                 continue;
             };
             let faces = crate::obj_vocab::VocabFaces::from_id_slot(id_slot);

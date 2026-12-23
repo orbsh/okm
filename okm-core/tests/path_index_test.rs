@@ -124,8 +124,8 @@ fn fields(author: Option<&str>, tags: &[&str], rank: Option<Value>, refs: &[&str
 fn ids(hits: Vec<Dict>) -> Vec<u64> {
     let mut out: Vec<u64> = hits
         .iter()
-        .map(|k| match k.get("id") {
-            Some(Value::Uint(v)) => *v,
+        .map(|k| match k.get("id").map(|v| v.as_acc()) {
+            Some(okm_core::acc::Value::Uint(v)) => *v,
             other => panic!("unexpected key decode: {other:?}"),
         })
         .collect();

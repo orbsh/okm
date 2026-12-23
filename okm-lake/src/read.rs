@@ -745,8 +745,8 @@ fn as_dynamic(value: &parquet_variant::Variant<'_, '_>) -> Result<Variant> {
 /// field so a document's open half accumulates instead of being replaced wholesale.
 pub(crate) fn merge_open(target: &mut Dict, source: &Dict) {
     for (name, value) in source {
-        let nested = match (target.get(name), value) {
-            (Some(Variant::Map(kept)), Variant::Map(next)) => {
+        let nested = match (target.get(name).and_then(|v| v.as_map()), value.as_map()) {
+            (Some(kept), Some(next)) => {
                 let mut merged = kept.clone();
                 merge_open(&mut merged, next);
                 Some(Variant::Map(merged))

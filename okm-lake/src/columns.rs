@@ -24,6 +24,7 @@ use arrow::record_batch::RecordBatch;
 use okm_core::FieldType;
 use okm_core::decode::decode_key;
 use okm_core::schema::{CollectionSchema, FieldSchema};
+use okm_core::acc::Value as AccValue;
 use okm_value::{CodecError, Dict, Variant as Value};
 use std::sync::Arc;
 
@@ -171,42 +172,42 @@ fn column(
     labels: Option<Labels<'_>>,
 ) -> Result<ArrayRef, CodecError> {
     Ok(match f.ty {
-        FieldType::U8 => Arc::new(UInt8Array::from_iter(gather(f, vals, |v| match v {
-            Value::Uint(x) => u8::try_from(*x).ok(),
+        FieldType::U8 => Arc::new(UInt8Array::from_iter(gather(f, vals, |v| match v.as_acc() {
+            AccValue::Uint(x) => u8::try_from(*x).ok(),
             _ => None,
         })?)),
-        FieldType::U16 => Arc::new(UInt16Array::from_iter(gather(f, vals, |v| match v {
-            Value::Uint(x) => u16::try_from(*x).ok(),
+        FieldType::U16 => Arc::new(UInt16Array::from_iter(gather(f, vals, |v| match v.as_acc() {
+            AccValue::Uint(x) => u16::try_from(*x).ok(),
             _ => None,
         })?)),
-        FieldType::U32 => Arc::new(UInt32Array::from_iter(gather(f, vals, |v| match v {
-            Value::Uint(x) => u32::try_from(*x).ok(),
+        FieldType::U32 => Arc::new(UInt32Array::from_iter(gather(f, vals, |v| match v.as_acc() {
+            AccValue::Uint(x) => u32::try_from(*x).ok(),
             _ => None,
         })?)),
         // VarInt's logical value IS its integer; the frame coding lives in the
         // codec, not in the export.
         FieldType::U64 | FieldType::VarInt => {
-            Arc::new(UInt64Array::from_iter(gather(f, vals, |v| match v {
-                Value::Uint(x) => Some(*x),
+            Arc::new(UInt64Array::from_iter(gather(f, vals, |v| match v.as_acc() {
+                AccValue::Uint(x) => Some(*x),
                 _ => None,
             })?))
         }
-        FieldType::Quant(_) => Arc::new(Float64Array::from_iter(gather(f, vals, |v| match v {
-            Value::F64(x) => Some(*x),
+        FieldType::Quant(_) => Arc::new(Float64Array::from_iter(gather(f, vals, |v| match v.as_acc() {
+            AccValue::Float(x) => Some(*x),
             _ => None,
         })?)),
-        FieldType::Offset(_) => Arc::new(Int64Array::from_iter(gather(f, vals, |v| match v {
-            Value::Int(x) => Some(*x),
+        FieldType::Offset(_) => Arc::new(Int64Array::from_iter(gather(f, vals, |v| match v.as_acc() {
+            AccValue::Int(x) => Some(*x),
             _ => None,
         })?)),
-        FieldType::Str => Arc::new(StringArray::from_iter(gather(f, vals, |v| match v {
-            Value::Str(s) => Some(s.as_str()),
+        FieldType::Str => Arc::new(StringArray::from_iter(gather(f, vals, |v| match v.as_acc() {
+            AccValue::Str(s) => Some(s.as_str()),
             _ => None,
         })?)),
         FieldType::Vocab(id_slot) => {
-            let ids = gather(f, vals, |v| match v {
-                Value::Bytes(b) => Some(b.clone()),
-                Value::Uint(x) => {
+            let ids = gather(f, vals, |v| match v.as_acc() {
+                AccValue::Bytes(b) => Some(b.clone()),
+                AccValue::Uint(x) => {
                     if f.width == 0 || f.width > 8 {
                         None
                     } else {
@@ -227,8 +228,8 @@ fn column(
         // A uuid is a FIXED 16-byte column (matching `arrow_type`), so absent values are the only
         // nulls and every present one must be exactly 16 bytes.
         FieldType::Uuid4 | FieldType::Uuid7 => {
-            let items = gather(f, vals, |v| match v {
-                Value::Bytes(b) if b.len() == 16 => Some(b.as_slice()),
+            let items = gather(f, vals, |v| match v.as_acc() {
+                AccValue::Bytes(b) if b.len() == 16 => Some(b.as_slice()),
                 _ => None,
             })?;
             Arc::new(
@@ -239,8 +240,8 @@ fn column(
             )
         }
         FieldType::FixedBytes | FieldType::Bytes | FieldType::Vector(_) => {
-            Arc::new(BinaryArray::from_iter(gather(f, vals, |v| match v {
-                Value::Bytes(b) => Some(b.as_slice()),
+            Arc::new(BinaryArray::from_iter(gather(f, vals, |v| match v.as_acc() {
+                AccValue::Bytes(b) => Some(b.as_slice()),
                 _ => None,
             })?))
         }

@@ -76,10 +76,10 @@ where
     R: Document<Key = K>,
 {
     fn write(self, col: &Collection<S, K, R>, key: &K) -> crate::error::Result<()> {
-        match self {
-            Variant::Map(object) => col.merge_map(key, object),
-            other => Err(crate::error::Error::NotADocument {
-                got: okm_value::dyn_kind(other),
+        match self.as_map() {
+            Some(object) => col.merge_map(key, object),
+            None => Err(crate::error::Error::NotADocument {
+                got: okm_value::dyn_kind(self),
             }),
         }
     }
@@ -93,10 +93,10 @@ where
     R: Document<Key = K>,
 {
     fn write(self, col: &Collection<S, K, R>, key: &K) -> crate::error::Result<()> {
-        match self.0 {
-            Variant::Map(object) => col.replace_map(key, object),
-            other => Err(crate::error::Error::NotADocument {
-                got: okm_value::dyn_kind(other),
+        match self.0.as_map() {
+            Some(object) => col.replace_map(key, object),
+            None => Err(crate::error::Error::NotADocument {
+                got: okm_value::dyn_kind(self.0),
             }),
         }
     }

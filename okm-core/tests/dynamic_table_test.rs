@@ -152,8 +152,8 @@ fn dynamic_scan_finds_by_access_method() {
     let hits = t.scan(0x4001, &4u32.to_be_bytes()).unwrap();
     let mut ids: Vec<u64> = hits
         .iter()
-        .map(|k| match k.get("user_id") {
-            Some(Value::Uint(v)) => *v,
+        .map(|k| match k.get("user_id").map(|v| v.as_acc()) {
+            Some(okm_core::acc::Value::Uint(v)) => *v,
             other => panic!("unexpected key decode: {other:?}"),
         })
         .collect();
@@ -186,8 +186,8 @@ fn dynamic_covered_scan_answers_without_fetching_documents() {
     assert_eq!(covered.len(), 2);
     let mut got: Vec<(u64, u32)> = covered
         .iter()
-        .map(|(k, c)| match (k.get("user_id"), c.get("level")) {
-            (Some(Value::Uint(id)), Some(Value::Uint(level))) => (*id, u32::try_from(*level).unwrap()),
+        .map(|(k, c)| match (k.get("user_id").map(|v| v.as_acc()), c.get("level").map(|v| v.as_acc())) {
+            (Some(okm_core::acc::Value::Uint(id)), Some(okm_core::acc::Value::Uint(level))) => (*id, u32::try_from(*level).unwrap()),
             other => panic!("unexpected covered decode: {other:?}"),
         })
         .collect();
@@ -223,8 +223,8 @@ fn dynamic_covered_str_include_decodes_the_trailing_remainder() {
     assert_eq!(covered.len(), 2);
     let names: Vec<&str> = covered
         .iter()
-        .map(|(_, c)| match c.get("name") {
-            Some(Value::Str(s)) => s.as_str(),
+        .map(|(_, c)| match c.get("name").map(|v| v.as_acc()) {
+            Some(okm_core::acc::Value::Str(s)) => s.as_str(),
             other => panic!("unexpected covered decode: {other:?}"),
         })
         .collect();
@@ -379,8 +379,8 @@ fn dynamic_index_keys_match_a_covered_face() {
 /// One identity field out of a decoded key map, whatever integer width the
 /// schema encodes it at.
 fn identity_of(key: &Dict, name: &str) -> u64 {
-    match key.get(name) {
-        Some(Value::Uint(v)) => *v as u64,
+    match key.get(name).map(|v| v.as_acc()) {
+        Some(okm_core::acc::Value::Uint(v)) => *v as u64,
         other => panic!("unexpected key field `{name}`: {other:?}"),
     }
 }
@@ -751,8 +751,8 @@ fn dynamic_variable_width_index_matches_typed_bytes() {
     let hits = dynamic.scan(0x4001, b"a@x").expect("equality probe");
     let mut ids: Vec<u64> = hits
         .iter()
-        .map(|k| match k.get("id") {
-            Some(Value::Uint(v)) => *v,
+        .map(|k| match k.get("id").map(|v| v.as_acc()) {
+            Some(okm_core::acc::Value::Uint(v)) => *v,
             other => panic!("unexpected key decode: {other:?}"),
         })
         .collect();
@@ -766,8 +766,8 @@ fn dynamic_variable_width_index_matches_typed_bytes() {
     let hits = dynamic.scan(0x4001, b"a@x").unwrap();
     let mut ids: Vec<u64> = hits
         .iter()
-        .filter_map(|k| match k.get("id") {
-            Some(Value::Uint(v)) => Some(*v),
+        .filter_map(|k| match k.get("id").map(|v| v.as_acc()) {
+            Some(okm_core::acc::Value::Uint(v)) => Some(*v),
             _ => None,
         })
         .collect();

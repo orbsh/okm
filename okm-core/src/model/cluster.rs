@@ -623,8 +623,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn count_of(payload: &Dict, name: &str) -> u64 {
-    match payload.get(name) {
-        Some(Variant::Uint(v)) => *v,
+    match payload.get(name).map(|v| v.as_acc()) {
+        Some(acc::Value::Uint(v)) => *v,
         _ => 0,
     }
 }

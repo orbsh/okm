@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "acc"
-version = "0.10.4"
-source = "git+https://github.com/orbsh/acc?branch=main#0359e4fa7149af79d248ccf2eeb603460ba1fd93"
+version = "0.10.5"
+source = "git+https://github.com/orbsh/acc?branch=main#865c33a34838d3840a56ebd92557847d1eaa4216"
 dependencies = [
  "serde_json",
  "thiserror 2.0.20",
@@ -2301,6 +2301,7 @@ dependencies = [
 name = "okm-value"
 version = "0.6.3"
 dependencies = [
+ "acc",
  "indexmap",
  "serde",
  "serde_json",

@@ -147,13 +147,13 @@ fn bad(f: &FieldSchema, expected: &str, got: &Variant) -> String {
 }
 
 fn as_unsigned(v: &Variant, max: u64) -> Option<u64> {
-    match v {
-        Variant::Uint(x) if *x <= max => Some(*x),
-        Variant::Int(x) if *x >= 0 && (*x as u64) <= max => Some(*x as u64),
+    match v.as_acc() {
+        AccValue::Uint(x) if *x <= max => Some(*x),
+        AccValue::Int(x) if *x >= 0 && (*x as u64) <= max => Some(*x as u64),
         // A signed declaration (`i8`/`i16`/`i32`) reuses the same-width unsigned
         // okm field kind; its negative value lands as the two's-complement image
         // of that width and the derive's signed from_map casts it back.
-        Variant::Int(x) => {
+        AccValue::Int(x) => {
             let bits = (u64::from(max) + 1).trailing_zeros();
             if bits < 64 {
                 let lo = -(1i64 << (bits - 1));
@@ -181,11 +181,11 @@ fn as_u32(v: &Variant) -> Option<u64> {
 }
 
 fn as_u64(v: &Variant) -> Option<u64> {
-    match v {
-        Variant::Uint(x) => Some(*x),
+    match v.as_acc() {
+        AccValue::Uint(x) => Some(*x),
         // A signed declaration (i64 / Reverse<i64>) lowers through the same 8-byte slot as its
         // two's-complement bit pattern; the logical Int is restored by the derive bridge.
-        Variant::Int(x) => Some(*x as u64),
+        AccValue::Int(x) => Some(*x as u64),
         _ => None,
     }
 }
@@ -194,16 +194,16 @@ fn vocab_id(v: &Variant, width: usize) -> Option<AccValue> {
     if width == 0 || width > 8 {
         return None;
     }
-    match v {
-        Variant::Bytes(b) if b.len() == width => Some(AccValue::Bytes(b.clone())),
-        Variant::Uint(u) => {
+    match v.as_acc() {
+        AccValue::Bytes(b) if b.len() == width => Some(AccValue::Bytes(b.clone())),
+        AccValue::Uint(u) => {
             if width < 8 && *u >= (1u64 << (width * 8)) {
                 None
             } else {
                 Some(AccValue::Uint(*u))
             }
         }
-        Variant::Int(i) if *i >= 0 => {
+        AccValue::Int(i) if *i >= 0 => {
             let u = *i as u64;
             if width < 8 && u >= (1u64 << (width * 8)) {
                 None
@@ -228,38 +228,38 @@ pub(super) fn declared_to_acc(f: &FieldSchema, v: &Variant) -> Result<AccValue, 
         FieldType::U64 => as_u64(v)
             .map(AccValue::Uint)
             .ok_or_else(|| bad(f, "U64", v)),
-        FieldType::FixedBytes => match v {
-            Variant::Bytes(b) if b.len() == f.width => Ok(AccValue::Bytes(b.clone())),
+        FieldType::FixedBytes => match v.as_acc() {
+            AccValue::Bytes(b) if b.len() == f.width => Ok(AccValue::Bytes(b.clone())),
             _ => Err(bad(f, "FixedBytes", v)),
         },
-        FieldType::Str => match v {
-            Variant::Str(s) => Ok(AccValue::Str(s.clone())),
+        FieldType::Str => match v.as_acc() {
+            AccValue::Str(s) => Ok(AccValue::Str(s.clone())),
             _ => Err(bad(f, "Str", v)),
         },
-        FieldType::Bytes => match v {
-            Variant::Bytes(b) => Ok(AccValue::Bytes(b.clone())),
-            Variant::Str(s) => Ok(AccValue::Bytes(s.as_bytes().to_vec())),
+        FieldType::Bytes => match v.as_acc() {
+            AccValue::Bytes(b) => Ok(AccValue::Bytes(b.clone())),
+            AccValue::Str(s) => Ok(AccValue::Bytes(s.as_bytes().to_vec())),
             _ => Err(bad(f, "Bytes", v)),
         },
-        FieldType::VarInt => match v {
-            Variant::Uint(x) => Ok(AccValue::Uint(*x)),
+        FieldType::VarInt => match v.as_acc() {
+            AccValue::Uint(x) => Ok(AccValue::Uint(*x)),
             _ => Err(bad(f, "VarInt as Uint", v)),
         },
-        FieldType::Quant(p) => match v {
-            Variant::F64(x) => Ok(AccValue::Int(crate::quantize(*x, p))),
+        FieldType::Quant(p) => match v.as_acc() {
+            AccValue::Float(x) => Ok(AccValue::Int(crate::quantize(*x, p))),
             _ => Err(bad(f, "F64 (Quant)", v)),
         },
         FieldType::Vocab(_) => vocab_id(v, f.width).ok_or_else(|| bad(f, "Vocab id", v)),
-        FieldType::Offset(_) => match v {
-            Variant::Int(x) => Ok(AccValue::Int(*x)),
+        FieldType::Offset(_) => match v.as_acc() {
+            AccValue::Int(x) => Ok(AccValue::Int(*x)),
             _ => Err(bad(f, "I64 (Offset)", v)),
         },
-        FieldType::Uuid4 | FieldType::Uuid7 => match v {
-            Variant::Bytes(b) if b.len() == 16 => Ok(AccValue::Bytes(b.clone())),
+        FieldType::Uuid4 | FieldType::Uuid7 => match v.as_acc() {
+            AccValue::Bytes(b) if b.len() == 16 => Ok(AccValue::Bytes(b.clone())),
             _ => Err(bad(f, "16-byte uuid", v)),
         },
-        FieldType::Vector(_) => match v {
-            Variant::Bytes(b) => {
+        FieldType::Vector(_) => match v.as_acc() {
+            AccValue::Bytes(b) => {
                 if let Some(n) = f.expect_len {
                     let got = if b.len() >= 4 {
                         u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize

@@ -36,12 +36,12 @@ where
             .unwrap_or_default()
             .merged(seg.unwrap_or_default()),
     };
-    match doc {
-        okm_value::Variant::Map(map) => Ok(Some(map)),
-        other => Err(okm_core::error::Error::Corrupt {
+    match doc.as_map() {
+        Some(map) => Ok(Some(map.clone())),
+        None => Err(okm_core::error::Error::Corrupt {
             what: format!(
                 "a document composes to an object, got {}",
-                okm_value::dyn_kind(&other)
+                okm_value::dyn_kind(&doc)
             ),
         }),
     }

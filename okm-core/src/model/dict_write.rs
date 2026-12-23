@@ -36,9 +36,9 @@ impl<S: VirtualStorage> DictWrite<S> for &Dict {
 /// document.
 impl<S: VirtualStorage> DictWrite<S> for &Value {
     fn write(self, col: &DynamicCollection<S>, pkey: &[u8]) -> Result<(), String> {
-        match self {
-            Value::Map(object) => col.merge_map(pkey, object),
-            other => Err(not_a_document(other)),
+        match self.as_map() {
+            Some(object) => col.merge_map(pkey, object),
+            None => Err(not_a_document(self)),
         }
     }
 }
@@ -53,9 +53,9 @@ impl<S: VirtualStorage> DictWrite<S> for (&Dict,) {
 /// Whole document, spelled as the typed side spells it.
 impl<S: VirtualStorage> DictWrite<S> for (&Value,) {
     fn write(self, col: &DynamicCollection<S>, pkey: &[u8]) -> Result<(), String> {
-        match self.0 {
-            Value::Map(object) => col.replace_map(pkey, object),
-            other => Err(not_a_document(other)),
+        match self.0.as_map() {
+            Some(object) => col.replace_map(pkey, object),
+            None => Err(not_a_document(self.0)),
         }
     }
 }

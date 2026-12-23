@@ -88,8 +88,8 @@ fn replay_rewrites_the_rows_through_the_targets_write_path() {
         .iter()
         .map(|k| {
             let row = target.fetch(k).expect("fetch").expect("a row");
-            match row.get("body") {
-                Some(okm_value::Variant::Str(s)) => s.clone(),
+            match row.get("body").map(|v| v.as_acc()) {
+                Some(okm_core::acc::Value::Str(s)) => s.clone(),
                 other => panic!("body: {other:?}"),
             }
         })

@@ -1642,16 +1642,18 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Int(v)) => {
-                        <#t as ::core::convert::TryFrom<i64>>::try_from(*v).map_err(|_| {
-                            ::okm_core::error::Error::bad_value(#name, stringify!(#t), *v)
-                        })?
-                    }
-                    Some(::okm_core::okm_value::Variant::Uint(v)) => *v as #t,
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Int(v) => {
+                            <#t as ::core::convert::TryFrom<i64>>::try_from(*v).map_err(|_| {
+                                ::okm_core::error::Error::bad_value(#name, stringify!(#t), *v)
+                            })?
+                        }
+                        ::okm_core::acc::Value::Uint(v) => *v as #t,
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
-                    }
                 },
             });
         } else if is_bool {
@@ -1660,11 +1662,13 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Bool(v)) => *v,
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Bool(v) => *v,
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bool", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bool", __okm_got))
-                    }
                 },
             });
         } else if is_string {
@@ -1673,11 +1677,13 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Str(v)) => v.clone(),
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Str(v) => v.clone(),
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Str", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Str", __okm_got))
-                    }
                 },
             });
         } else if is_bytes || is_secret {
@@ -1691,11 +1697,13 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Bytes(v)) => #built,
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Bytes(v) => #built,
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
-                    }
                 },
             });
         } else if is_fixedbytes {
@@ -1704,25 +1712,27 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Bytes(v)) => {
-                        let __okm_len = v.len();
-                        match <#t as ::core::convert::TryFrom<::std::vec::Vec<u8>>>::try_from(v.clone()) {
-                            Ok(__okm_bytes) => __okm_bytes,
-                            Err(_) => {
-                                return ::core::result::Result::Err(
-                                    ::okm_core::error::Error::bad_value(
-                                        #name,
-                                        stringify!(#t),
-                                        ::std::format_args!("{} bytes", __okm_len),
-                                    ),
-                                )
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Bytes(v) => {
+                            let __okm_len = v.len();
+                            match <#t as ::core::convert::TryFrom<::std::vec::Vec<u8>>>::try_from(v.clone()) {
+                                Ok(__okm_bytes) => __okm_bytes,
+                                Err(_) => {
+                                    return ::core::result::Result::Err(
+                                        ::okm_core::error::Error::bad_value(
+                                            #name,
+                                            stringify!(#t),
+                                            ::std::format_args!("{} bytes", __okm_len),
+                                        ),
+                                    )
+                                }
                             }
                         }
-                    }
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
-                    }
                 },
             });
         } else if is_uuid {
@@ -1733,20 +1743,22 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Bytes(v)) => match <[u8; 16]>::try_from(v.as_slice()) {
-                        Ok(__okm_raw) => <#t as ::core::convert::From<[u8; 16]>>::from(__okm_raw),
-                        Err(_) => {
-                            return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
-                                #name,
-                                stringify!(#t),
-                                ::std::format_args!("{} bytes, a uuid is 16", v.len()),
-                            ))
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Bytes(v) => match <[u8; 16]>::try_from(v.as_slice()) {
+                            Ok(__okm_raw) => <#t as ::core::convert::From<[u8; 16]>>::from(__okm_raw),
+                            Err(_) => {
+                                return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                    #name,
+                                    stringify!(#t),
+                                    ::std::format_args!("{} bytes, a uuid is 16", v.len()),
+                                ))
+                            }
+                        },
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
                         }
                     },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
-                    }
                 },
             });
         } else if is_varint {
@@ -1756,13 +1768,15 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Uint(v)) => {
-                        ::okm_core::VarInt::from_dyn(*v)
-                    }
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Uint(v) => {
+                            ::okm_core::VarInt::from_dyn(*v)
+                        }
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
-                    }
                 },
             });
         } else if ty_str.starts_with("Vocab<") || ty_str == "Vocab" {
@@ -1796,30 +1810,32 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Str(v)) => {
-                        ::okm_core::Vocab::<#id_ty>::of(v.clone())
-                    }
-                    Some(::okm_core::okm_value::Variant::Uint(v)) => {
-                        // The unresolved form `to_map` emits (an id without its
-                        // label): narrowing checks the width, because a wrapped
-                        // id would name another label.
-                        ::okm_core::Vocab::<#id_ty>::from_id(
-                            ::okm_core::okm_value::vocab_id_from_u64::<#id_ty>(*v)
-                                .ok_or_else(|| ::okm_core::error::Error::bad_value(
-                                    #name,
-                                    stringify!(#id_ty),
-                                    *v,
-                                ))?,
-                        )
-                    }
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Str(v) => {
+                            ::okm_core::Vocab::<#id_ty>::of(v.clone())
+                        }
+                        ::okm_core::acc::Value::Uint(v) => {
+                            // The unresolved form `to_map` emits (an id without its
+                            // label): narrowing checks the width, because a wrapped
+                            // id would name another label.
+                            ::okm_core::Vocab::<#id_ty>::from_id(
+                                ::okm_core::okm_value::vocab_id_from_u64::<#id_ty>(*v)
+                                    .ok_or_else(|| ::okm_core::error::Error::bad_value(
+                                        #name,
+                                        stringify!(#id_ty),
+                                        *v,
+                                    ))?,
+                            )
+                        }
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(
+                                #name,
+                                "Str (a label) or UInt (an unresolved id)",
+                                __okm_got,
+                            ))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(
-                            #name,
-                            "Str (a label) or UInt (an unresolved id)",
-                            __okm_got,
-                        ))
-                    }
                 },
             });
         } else if ty_str.starts_with("Vector<") || ty_str.starts_with("Vector <") {
@@ -1848,39 +1864,41 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 });
                 from_map_arms.extend(quote! {
                     #id: match map.get(#name) {
-                        Some(::okm_core::okm_value::Variant::Bytes(b)) => {
-                            if b.len() < 4 {
-                                return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
-                                    #name, "Vector<String> frame (count prefix)", b.len(),
-                                ));
-                            }
-                            let count = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
-                            let mut elems = ::std::vec::Vec::with_capacity(count);
-                            let mut p = 4usize;
-                            for _ in 0..count {
-                                let (l, ln) = ::okm_core::take_len(&b[p..]).ok_or_else(|| {
-                                    ::okm_core::error::Error::bad_value(
-                                        #name, "Vector<String> element length", p,
-                                    )
-                                })?;
-                                p += ln;
-                                let end = p + l;
-                                if end > b.len() {
+                        Some(__okm_got) => match __okm_got.as_acc() {
+                            ::okm_core::acc::Value::Bytes(b) => {
+                                if b.len() < 4 {
                                     return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
-                                        #name, "Vector<String> element body", end,
+                                        #name, "Vector<String> frame (count prefix)", b.len(),
                                     ));
                                 }
-                                elems.push(::std::string::String::from_utf8(b[p..end].to_vec()).map_err(|_| {
-                                    ::okm_core::error::Error::bad_value(#name, "Vector<String> UTF-8", p)
-                                })?);
-                                p = end;
+                                let count = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+                                let mut elems = ::std::vec::Vec::with_capacity(count);
+                                let mut p = 4usize;
+                                for _ in 0..count {
+                                    let (l, ln) = ::okm_core::take_len(&b[p..]).ok_or_else(|| {
+                                        ::okm_core::error::Error::bad_value(
+                                            #name, "Vector<String> element length", p,
+                                        )
+                                    })?;
+                                    p += ln;
+                                    let end = p + l;
+                                    if end > b.len() {
+                                        return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                            #name, "Vector<String> element body", end,
+                                        ));
+                                    }
+                                    elems.push(::std::string::String::from_utf8(b[p..end].to_vec()).map_err(|_| {
+                                        ::okm_core::error::Error::bad_value(#name, "Vector<String> UTF-8", p)
+                                    })?);
+                                    p = end;
+                                }
+                                ::okm_core::Vector { elems }
                             }
-                            ::okm_core::Vector { elems }
-                        }
+                            _ => {
+                                return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
+                            }
+                        },
                         None => #dflt,
-                        Some(__okm_got) => {
-                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
-                        }
                     },
                 });
             } else {
@@ -1889,13 +1907,15 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 });
                 from_map_arms.extend(quote! {
                     #id: match map.get(#name) {
-                        Some(::okm_core::okm_value::Variant::Bytes(b)) => {
-                            ::okm_core::Vector::decode_payload(b)
-                        }
+                        Some(__okm_got) => match __okm_got.as_acc() {
+                            ::okm_core::acc::Value::Bytes(b) => {
+                                ::okm_core::Vector::decode_payload(b)
+                            }
+                            _ => {
+                                return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
+                            }
+                        },
                         None => #dflt,
-                        Some(__okm_got) => {
-                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Bytes", __okm_got))
-                        }
                     },
                 });
             }
@@ -1906,11 +1926,13 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Int(v)) => #t(*v),
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Int(v) => #t(*v),
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
-                    }
                 },
             });
         } else if is_f64 || ty_str.starts_with("Quant <") {
@@ -1920,11 +1942,13 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::F64(v)) => ::okm_core::Quant::from_dyn(*v),
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Float(v) => ::okm_core::Quant::from_dyn(*v),
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "F64", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "F64", __okm_got))
-                    }
                 },
             });
         } else if ty_str.starts_with("Reverse<") || ty_str.starts_with("Reverse <") {
@@ -1954,22 +1978,24 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 });
                 from_map_arms.extend(quote! {
                     #id: match map.get(#name) {
-                        Some(::okm_core::okm_value::Variant::Int(v)) => {
-                            let logical = <#inner_ty as ::core::convert::TryFrom<i64>>::try_from(*v)
-                                .map_err(|_| ::okm_core::error::Error::bad_value(
-                                    #name,
-                                    stringify!(#inner_ty),
-                                    *v,
-                                ))?;
-                            ::okm_core::Reverse(logical)
-                        }
-                        Some(::okm_core::okm_value::Variant::Uint(v)) => {
-                            ::okm_core::Reverse(*v as #inner_ty)
-                        }
+                        Some(__okm_got) => match __okm_got.as_acc() {
+                            ::okm_core::acc::Value::Int(v) => {
+                                let logical = <#inner_ty as ::core::convert::TryFrom<i64>>::try_from(*v)
+                                    .map_err(|_| ::okm_core::error::Error::bad_value(
+                                        #name,
+                                        stringify!(#inner_ty),
+                                        *v,
+                                    ))?;
+                                ::okm_core::Reverse(logical)
+                            }
+                            ::okm_core::acc::Value::Uint(v) => {
+                                ::okm_core::Reverse(*v as #inner_ty)
+                            }
+                            _ => {
+                                return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
+                            }
+                        },
                         None => #dflt,
-                        Some(__okm_got) => {
-                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Int", __okm_got))
-                        }
                     },
                 });
             } else {
@@ -1980,19 +2006,21 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
                 });
                 from_map_arms.extend(quote! {
                     #id: match map.get(#name) {
-                        Some(::okm_core::okm_value::Variant::Uint(v)) => {
-                            let logical = <#inner_ty as ::core::convert::TryFrom<u64>>::try_from(*v)
-                                .map_err(|_| ::okm_core::error::Error::bad_value(
-                                    #name,
-                                    stringify!(#inner_ty),
-                                    *v,
-                                ))?;
-                            ::okm_core::Reverse(logical)
-                        }
+                        Some(__okm_got) => match __okm_got.as_acc() {
+                            ::okm_core::acc::Value::Uint(v) => {
+                                let logical = <#inner_ty as ::core::convert::TryFrom<u64>>::try_from(*v)
+                                    .map_err(|_| ::okm_core::error::Error::bad_value(
+                                        #name,
+                                        stringify!(#inner_ty),
+                                        *v,
+                                    ))?;
+                                ::okm_core::Reverse(logical)
+                            }
+                            _ => {
+                                return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
+                            }
+                        },
                         None => #dflt,
-                        Some(__okm_got) => {
-                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
-                        }
                     },
                 });
             }
@@ -2006,21 +2034,23 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Bytes(b)) => {
-                        ::okm_core::Ref {
-                            key: <#kt as ::okm_core::KeyEncode>::decode(b),
-                            value: None,
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Bytes(b) => {
+                            ::okm_core::Ref {
+                                key: <#kt as ::okm_core::KeyEncode>::decode(b),
+                                value: None,
+                            }
                         }
-                    }
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(
+                                #name,
+                                "Bytes (the child key encoding)",
+                                __okm_got,
+                            ))
+                        }
+                    },
                     None => {
                                 #embed_default
-                    }
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(
-                            #name,
-                            "Bytes (the child key encoding)",
-                            __okm_got,
-                        ))
                     }
                 },
             });
@@ -2034,59 +2064,61 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Array(items)) => {
-                        ::okm_core::Refs {
-                            keys: {
-                                let mut __okm_keys = ::std::vec::Vec::with_capacity(items.len());
-                                for __okm_item in items.iter() {
-                                    match __okm_item {
-                                        ::okm_core::okm_value::Variant::Bytes(b) =>
-                                            __okm_keys.push(
-                                                <#kt as ::okm_core::KeyEncode>::decode(b)
-                                            ),
-                                        __okm_got => {
-                                            return ::core::result::Result::Err(
-                                                ::okm_core::error::Error::kind_mismatch(
-                                                    #name,
-                                                    "an Array of Bytes (child key encodings)",
-                                                    __okm_got,
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::List(items) => {
+                            ::okm_core::Refs {
+                                keys: {
+                                    let mut __okm_keys = ::std::vec::Vec::with_capacity(items.len());
+                                    for __okm_item in items.iter() {
+                                        match __okm_item {
+                                            ::okm_core::acc::Value::Bytes(b) =>
+                                                __okm_keys.push(
+                                                    <#kt as ::okm_core::KeyEncode>::decode(b)
                                                 ),
-                                            )
+                                            __okm_got => {
+                                                return ::core::result::Result::Err(
+                                                    ::okm_core::error::Error::kind_mismatch(
+                                                        #name,
+                                                        "an Array of Bytes (child key encodings)",
+                                                        ::okm_core::okm_value::Variant::from_ref(__okm_got),
+                                                    ),
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                __okm_keys
-                            },
-                            values: (0..items.len()).map(|_| ::core::option::Option::None).collect(),
+                                    __okm_keys
+                                },
+                                values: (0..items.len()).map(|_| ::core::option::Option::None).collect(),
+                            }
                         }
-                    }
-                    Some(::okm_core::okm_value::Variant::Bytes(b)) => {
-                        let kl = <#kt as ::okm_core::KeyEncode>::KEY_LEN;
-                        if b.len() < 4 {
-                            return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
-                                #name, "Refs frame (count prefix)", b.len(),
-                            ));
+                        ::okm_core::acc::Value::Bytes(b) => {
+                            let kl = <#kt as ::okm_core::KeyEncode>::KEY_LEN;
+                            if b.len() < 4 {
+                                return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                    #name, "Refs frame (count prefix)", b.len(),
+                                ));
+                            }
+                            let n = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+                            if b.len() != 4 + n * kl {
+                                return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
+                                    #name, "Refs frame body", b.len(),
+                                ));
+                            }
+                            let mut __okm_keys = ::std::vec::Vec::with_capacity(n.min(4096));
+                            for i in 0..n {
+                                let at = 4 + i * kl;
+                                __okm_keys.push(<#kt as ::okm_core::KeyEncode>::decode(&b[at..at + kl]));
+                            }
+                            ::okm_core::Refs {
+                                keys: __okm_keys,
+                                values: (0..n).map(|_| ::core::option::Option::None).collect(),
+                            }
                         }
-                        let n = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
-                        if b.len() != 4 + n * kl {
-                            return ::core::result::Result::Err(::okm_core::error::Error::bad_value(
-                                #name, "Refs frame body", b.len(),
-                            ));
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Array", __okm_got))
                         }
-                        let mut __okm_keys = ::std::vec::Vec::with_capacity(n.min(4096));
-                        for i in 0..n {
-                            let at = 4 + i * kl;
-                            __okm_keys.push(<#kt as ::okm_core::KeyEncode>::decode(&b[at..at + kl]));
-                        }
-                        ::okm_core::Refs {
-                            keys: __okm_keys,
-                            values: (0..n).map(|_| ::core::option::Option::None).collect(),
-                        }
-                    }
+                    },
                     None => #embed_default,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "Array", __okm_got))
-                    }
                 },
             });
         } else {
@@ -2096,15 +2128,17 @@ pub(crate) fn emit_row_impl(schema: &DocumentSchema) -> syn::Result<TS2> {
             });
             from_map_arms.extend(quote! {
                 #id: match map.get(#name) {
-                    Some(::okm_core::okm_value::Variant::Uint(v)) => {
-                        <#t as ::core::convert::TryFrom<u64>>::try_from(*v).map_err(|_| {
-                            ::okm_core::error::Error::bad_value(#name, stringify!(#t), *v)
-                        })?
-                    }
+                    Some(__okm_got) => match __okm_got.as_acc() {
+                        ::okm_core::acc::Value::Uint(v) => {
+                            <#t as ::core::convert::TryFrom<u64>>::try_from(*v).map_err(|_| {
+                                ::okm_core::error::Error::bad_value(#name, stringify!(#t), *v)
+                            })?
+                        }
+                        _ => {
+                            return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
+                        }
+                    },
                     None => #dflt,
-                    Some(__okm_got) => {
-                        return ::core::result::Result::Err(::okm_core::error::Error::kind_mismatch(#name, "UInt", __okm_got))
-                    }
                 },
             });
         }

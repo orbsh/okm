@@ -12,6 +12,7 @@
 //! ENCODED bytes; this module only manages the entry lifecycle.
 
 use crate::model::path::Path;
+use acc::Value as AccValue;
 use crate::schema::CollectionSchema;
 use crate::storage::VirtualStorage;
 use okm_value::{Dict, Variant as Value};
@@ -356,22 +357,22 @@ fn find_field<'s>(
 fn encode_fixed(ty: crate::field::FieldType, v: &Value, buf: &mut Vec<u8>) -> Result<(), String> {
     use crate::field::FieldType as FT;
     let unexpected = |want: &str| format!("field type {want:?} does not take {v:?}");
-    match (ty, v) {
-        (FT::U8, Value::Uint(n)) => {
+    match (ty, v.as_acc()) {
+        (FT::U8, AccValue::Uint(n)) => {
             buf.push(u8::try_from(*n).map_err(|_| format!("{n} overflows U8"))?);
         }
-        (FT::U16, Value::Uint(n)) => {
+        (FT::U16, AccValue::Uint(n)) => {
             let n = u16::try_from(*n).map_err(|_| format!("{n} overflows U16"))?;
             buf.extend_from_slice(&n.to_be_bytes());
         }
-        (FT::U32, Value::Uint(n)) => {
+        (FT::U32, AccValue::Uint(n)) => {
             let n = u32::try_from(*n).map_err(|_| format!("{n} overflows U32"))?;
             buf.extend_from_slice(&n.to_be_bytes());
         }
-        (FT::U64, Value::Uint(n)) => buf.extend_from_slice(&n.to_be_bytes()),
-        (FT::FixedBytes, Value::Bytes(b)) => buf.extend_from_slice(b),
-        (FT::Vocab(_), Value::Bytes(b)) => buf.extend_from_slice(b),
-        (FT::Vocab(_), Value::Uint(n)) => {
+        (FT::U64, AccValue::Uint(n)) => buf.extend_from_slice(&n.to_be_bytes()),
+        (FT::FixedBytes, AccValue::Bytes(b)) => buf.extend_from_slice(b),
+        (FT::Vocab(_), AccValue::Bytes(b)) => buf.extend_from_slice(b),
+        (FT::Vocab(_), AccValue::Uint(n)) => {
             if let Ok(b) = u8::try_from(*n) {
                 buf.push(b);
             } else {
@@ -394,8 +395,8 @@ fn encode_variable(
 ) -> Result<(), String> {
     use crate::field::FieldType as FT;
     let unexpected = |want: &str| format!("field type {want:?} does not take {v:?}");
-    match (ty, v) {
-        (FT::Str, Value::Str(s)) => buf.extend_from_slice(s.as_bytes()),
+    match (ty, v.as_acc()) {
+        (FT::Str, AccValue::Str(s)) => buf.extend_from_slice(s.as_bytes()),
         _ => return Err(unexpected("variable-width (Str)")),
     }
     Ok(())

@@ -49,6 +49,7 @@ use crate::columns::arrow_type;
 use okm_core::model::document::Collection;
 use okm_core::model::graph::EdgeKey;
 use okm_core::model::graph::{Graph, GraphEncode};
+use okm_core::acc::Value as AccValue;
 use okm_value::Variant;
 
 /// Columnar projection of a collection: key fields then payload fields, in
@@ -199,28 +200,30 @@ fn build_batch<K: KeyEncode, R: Document<Key = K>>(
 /// signed, and OKM UInt fields are u64: values above i64::MAX wrap. This
 /// is a documented export limitation, not a storage change.
 fn push_variant<B: parquet_variant::VariantBuilderExt>(b: &mut B, v: &Variant) {
-    match v {
-        Variant::Null => b.append_null(),
-        Variant::Bool(x) => b.append_value(*x),
+    match v.as_acc() {
+        AccValue::Null => b.append_null(),
+        AccValue::Bool(x) => b.append_value(*x),
         // Unsigned numbers widen to Parquet's signed Variant integer; the
         // declaration, not the value, carries the width.
-        Variant::Uint(x) => b.append_value(*x as i64),
-        Variant::Int(x) => b.append_value(*x),
-        Variant::F64(x) => b.append_value(*x),
-        Variant::Str(sv) => b.append_value(sv.as_str()),
-        Variant::Bytes(bv) => b.append_value(bv.as_slice()),
-        Variant::Array(items) => {
+        AccValue::Uint(x) => b.append_value(*x as i64),
+        AccValue::Int(x) => b.append_value(*x),
+        AccValue::Float(x) => b.append_value(*x),
+        AccValue::Str(sv) => b.append_value(sv.as_str()),
+        AccValue::Bytes(bv) => b.append_value(bv.as_slice()),
+        AccValue::List(items) => {
             let mut lb = b.new_list();
             for it in items {
-                push_variant(&mut lb, it);
+                push_variant(&mut lb, Variant::from_ref(it));
             }
             lb.finish();
         }
-        Variant::Map(map) => {
+        AccValue::Map(_) => {
             // ObjectBuilder does not impl VariantBuilderExt — fields go
             // through keyed sub-builders / field builders.
             let mut ob = b.new_object();
-            push_variant_obj(&mut ob, map);
+            if let Some(map) = v.as_map() {
+                push_variant_obj(&mut ob, map);
+            }
             ob.finish();
         }
     }
@@ -230,22 +233,24 @@ fn push_variant_obj<S: parquet_variant::BuilderSpecificState>(
     map: &okm_value::Dict,
 ) {
     for (k, val) in map {
-        match val {
-            Variant::Map(sub_map) => {
+        match val.as_acc() {
+            AccValue::Map(_) => {
                 let mut sub = ob.new_object(k);
-                push_variant_obj(&mut sub, sub_map);
-                sub.finish();
-            }
-            Variant::Array(items) => {
-                let mut sub = ob.new_list(k);
-                for it in items {
-                    push_variant(&mut sub, it);
+                if let Some(sub_map) = val.as_map() {
+                    push_variant_obj(&mut sub, sub_map);
                 }
                 sub.finish();
             }
-            other => {
+            AccValue::List(items) => {
+                let mut sub = ob.new_list(k);
+                for it in items {
+                    push_variant(&mut sub, Variant::from_ref(it));
+                }
+                sub.finish();
+            }
+            _ => {
                 let mut fb = parquet_variant::ObjectFieldBuilder::new(k, ob);
-                push_variant(&mut fb, other);
+                push_variant(&mut fb, val);
             }
         }
     }
@@ -261,7 +266,7 @@ fn push_variant_obj<S: parquet_variant::BuilderSpecificState>(
 /// for every row, while the same bytes in the struct form decoded correctly.
 pub fn variant_parts(map: &okm_value::Dict) -> (Vec<u8>, Vec<u8>) {
     let mut b = parquet_variant::VariantBuilder::new();
-    push_variant(&mut b, &Variant::Map(map.clone()));
+    push_variant(&mut b, Variant::from_ref(map.as_acc()));
     b.finish()
 }
 

@@ -860,8 +860,8 @@ fn a_cluster_hook_keeps_the_stored_payload_when_the_declared_one_is_older() {
         // Newest stamp wins; equal stamps take the declaration.
         fn newest(old: &Dict, declared: &Dict) -> Dict {
             fn stamp(row: &Dict) -> u64 {
-                match row.get("ts") {
-                    Some(Variant::Uint(ts)) => *ts,
+                match row.get("ts").map(|v| v.as_acc()) {
+                    Some(okm_core::acc::Value::Uint(ts)) => *ts,
                     _ => 0,
                 }
             }
