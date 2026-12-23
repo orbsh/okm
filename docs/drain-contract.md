@@ -100,19 +100,7 @@ and a window is never half-described.
   entry, a reduce ledger line — carries no key of the table's shape, and neither its put
   nor its delete becomes a row: the write path rebuilds both from the row. The drain
   reports them (`derived-deletes`) so they are not dropped in silence.
-* **The dynamic segment is the window's `variant` column.** The open half of a
-  document — the names the declaration does not have — has no column of its own, so
-  it travels as one **`variant`** column (the name ADR-0034 gives the typed export's
-  column, because it is the same column), `Binary` carrying the Parquet Variant wire
-  form (`[metadata len u32][metadata][value]`) with the `ARROW:extension:name =
-  parquet.variant` extension, nullable where a row has no segment. That is the
-  published encoding, not okm's own: a sink that invented a mapping would split the
-  ecosystem. It is one column rather than N, because the set of open names is not
-  known at export time and a schema that grows per window is a schema no warehouse
-  can hold. A key whose row is NOT in this window — only its open fields were written —
-  becomes a `put_open` row: declared columns NULL, `variant` carrying the segment. It is
-  a change that touched only the names the declaration does not have, and calling it a
-  removal (or dropping it) would both be wrong.
+* **The open half is the window's `variant` column.** The open half of a document — the names the declaration does not have — has no column of its own, so it travels as one **`variant`** column (the name ADR-0034 gives the typed export's column, because it is the same column), `Binary` carrying the Parquet Variant wire form (`[metadata len u32][metadata][value]`) with the `ARROW:extension:name = parquet.variant` extension, nullable where a row has no open fields. That is the published encoding, not okm's own: a sink that invented a mapping would split the ecosystem. It is one column rather than N, because the set of open names is not known at export time and a schema that grows per window is a schema no warehouse can hold. A key whose row is NOT in this window — only its open fields were written — becomes a `put_open` row: declared columns NULL, `variant` carrying those fields as the document's root variant segment. It is a change that touched only the names the declaration does not have, and calling it a removal (or dropping it) would both be wrong.
 * **Dense vocabulary.** `Vocab` columns carry labels inline. That is byte-wasteful
   for a few distinct labels repeated across millions of rows, and it is deliberate:
   labels are what a warehouse can join and read without okm.

@@ -24,16 +24,16 @@
 //! requires it and verifies the checksum, which is computed at rotation, not per
 //! write.
 //!
-//! **What is captured is the TRUTH half of the batch** — the primary rows, the
-//! dynamic segment, the three vocabularies (field names, predicates, cluster
-//! kinds: the payload stores ids, so the labels are truth, not decoration), the
-//! cluster rows and their edge members, the graph's edge row (0x06 IS the
-//! payload, ADR-0067), the handle registry's forward face (0x10) and a cluster's
-//! node members (0x12, ADR-0068), and both directions of every declared
+//! **What is captured is the TRUTH half of the batch** — the primary rows (each
+//! row is one merged document, ADR-0093), the three vocabularies (field names,
+//! predicates, cluster kinds: the payload stores ids, so the labels are truth, not
+//! decoration), the cluster rows and their edge members, the graph's edge row
+//! (0x05 IS the payload, ADR-0067), the handle registry's forward face (0x0F) and
+//! a cluster's node members (0x11, ADR-0068), and both directions of every declared
 //! categorical vocabulary (ADR-0032). The DERIVED half is dropped — declared
-//! indexes, reduces, lead faces, the graph's traversal mirrors (0x07–0x09,
+//! indexes, reduces, lead faces, the graph's traversal mirrors (0x06–0x08,
 //! rebuilt from the edge row by `Graph::reindex`), the handle reverse face
-//! (0x11) and node → cluster index (0x13), the cluster's child and edge → cluster
+//! (0x10) and node → cluster index (0x12), the cluster's child and edge → cluster
 //! indexes, the vector snapshot and the table meta row — as is any bare-face key
 //! (a face's singleton, e.g. a vocabulary's allocation cursor). Which side a slot
 //! is on is [`side_of`]'s answer, and the numbers it compares come from
@@ -76,9 +76,10 @@ use crate::model::schema::SlotMap;
 
 /// Which side of the capture rule a slot falls on (ADR-0056 §2).
 ///
-/// `Truth` is what the log keeps: the primary row, the dynamic segment, the four
-/// vocabulary directions, both categorical families, and a cluster's own row and
-/// its edge members (ADR-0066 — a grouping is an assertion, not a derivation).
+/// `Truth` is what the log keeps: the primary row (one merged document,
+/// ADR-0093), the four vocabulary directions, both categorical families, and a
+/// cluster's own row and its edge members (ADR-0066 — a grouping is an
+/// assertion, not a derivation).
 /// `Derived` is everything a reader can rebuild by replaying the truth through a
 /// write path — declared indexes, reduce accumulators, lead faces, the graph's
 /// traversal faces, the cluster's child index and its edge → cluster index, the
@@ -89,7 +90,7 @@ pub enum Side {
     Derived,
 }
 
-/// Classify ONE slot. The six fixed truth numbers come from the declaration's
+/// Classify ONE slot. The five fixed truth numbers come from the declaration's
 /// [`SlotMap`] (they are not constants a capture filter should re-type), and the
 /// remaining numbering space is classified by family, so every value is answered
 /// instead of falling through a whitelist.

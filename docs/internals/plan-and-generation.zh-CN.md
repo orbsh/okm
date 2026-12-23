@@ -55,11 +55,11 @@ plan **必须不会失败**：`compile` 返回 `Self` 而不是 `Result`，因�
 
 这个划分只写在一处，`changelog::side_of(slots, slot)`，capture 过滤器与 drainer 都读这个答案，而不是各自重打一遍编号（`okm-core/src/changelog/mod.rs:93`）：
 
-- **Truth**——重放推不出来的东西：主行、动态段、四个词表方向（`field_vocab_id/name`、`predicate_vocab_id/name`）、cluster-kind 词表（`0x0A`/`0x0B`，它是字典而非推断）、cluster 行（`0x0C`）与它的 edge 成员（`0x0D`）——分组是一次断言，不是一次派生。
-- **Derived**——读者可以把 truth 重放过一次写路径就重建出来的东西：声明的索引、reduce 累加器、lead 面、图的遍历面、cluster 的 child 索引（`0x0E`）与 edge → cluster 索引（`0x0F`）、向量快照、表的 meta 行。
+- **Truth**——重放推不出来的东西：主行、四个词表方向（`field_vocab_id/name`、`predicate_vocab_id/name`）、cluster-kind 词表（`0x09`/`0x0A`，它是字典而非推断）、cluster 行（`0x0B`）与它的 edge 成员（`0x0C`）——分组是一次断言，不是一次派生。
+- **Derived**——读者可以把 truth 重放过一次写路径就重建出来的东西：声明的索引、reduce 累加器、lead 面、图的遍历面、cluster 的 child 索引（`0x0D`）与 edge → cluster 索引（`0x0E`）、向量快照、表的 meta 行。
 - **家族兜底**——在具名编号以上，答案来自 `slot >> 12` 的家族：`VOCAB_LABEL`/`VOCAB_ID` 是 truth，其余都是 derived。这就是为什么这个分类可以是完备的：已知家族里的新槽号会被回答，而不是从白名单的缝里掉下去。
 
-plan 把固定带上的答案预先算成 256 位的位图，在 `TablePlan::of` 里用声明携带的那十个具名 truth 槽构建。位图以上 `carries` 再问一次 `side_of`，于是快答案与通则不可能不一致——带内规则的答案永远是一个具名槽，带外规则只多一次调用。
+plan 把固定带上的答案预先算成 256 位的位图，在 `TablePlan::of` 里用十三个具名 truth 槽构建。位图以上 `carries` 再问一次 `side_of`，于是快答案与通则不可能不一致——带内规则的答案永远是一个具名槽，带外规则只多一次调用。
 
 ## 印记，以及第二个奇偶
 

@@ -32,16 +32,7 @@ entries (ADR-0005).
 
 ## Slot allocation
 
-`SLOT` is a compile-time constant. A fixed face's slot is its one byte
-(primary = `0x00`, `PRIMARY_SLOT`; the dynamic segment `0x01`; the
-field-name vocabulary's two directions `0x02`/`0x03`; the predicate vocabulary
-`0x04`/`0x05`; the graph's faces
-`0x06`–`0x0F`; the handle registry `0x10`/`0x11`; the node-cluster faces
-`0x12`/`0x13`; `0x1E` Extension, `0x1F`
-the table meta — the whole band and its one reserve are in
-[key layout](key-layout.md)). A counting family's slot is its family number plus
-a counter allocated by **declaration order** — the declared-index family is
-`0x4`, so the first `#[ok_index]` is `0x4001`, the second `0x4002`, …
+`SLOT` is a compile-time constant. A fixed face's slot is its one byte (primary = `0x00`, `PRIMARY_SLOT`; the field-name vocabulary's two directions `0x01`/`0x02`; the predicate vocabulary `0x03`/`0x04`; the graph's faces `0x05`–`0x0E`; the handle registry `0x0F`/`0x10`; the node-cluster faces `0x11`/`0x12` plus the cluster cursor `0x13`; `0x1E` Extension, `0x1F` the table meta — the whole band and its reserve are in [key layout](key-layout.md)). A counting family's slot is its family number plus a counter allocated by **declaration order** — the declared-index family is `0x4`, so the first `#[ok_index]` is `0x4001`, the second `0x4002`, …
 
 The counting families, in declaration order from the bottom of the family space:
 vocabularies own `0x2` (label → id) and `0x3` (id → label), sharing one counter

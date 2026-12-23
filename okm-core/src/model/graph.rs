@@ -1308,8 +1308,9 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
     }
 
     /// Re-assert an edge that is already there: every row of the assertion,
-    /// WITHOUT the dynamic segment's delete — the open attributes (0x01) belong
-    /// to the stored assertion and are no declaration's to clear.
+    /// WITHOUT clearing the open half — the open fields (the document's root
+    /// variant segment) belong to the stored assertion and are no declaration's
+    /// to clear.
     pub(crate) fn assert_into(
         &mut self,
         batch: &mut Batch,

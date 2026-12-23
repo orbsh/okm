@@ -55,11 +55,11 @@ The compiled `EntryLayout` walk was removed with the legacy hot/cold payload lay
 
 The split is written once, in `changelog::side_of(slots, slot)`, and both the capture filter and the drainer read that answer instead of re-typing numbers (`okm-core/src/changelog/mod.rs:93`):
 
-- **Truth** — what a replay cannot re-derive: the primary row, the dynamic segment, the four vocabulary directions (`field_vocab_id/name`, `predicate_vocab_id/name`), the cluster-kind vocabulary (`0x0A`/`0x0B`, a dictionary rather than an inference), the cluster row (`0x0C`) and its edge members (`0x0D`) — a grouping is an assertion, not a derivation.
-- **Derived** — everything a reader can rebuild by replaying the truth through a write path: declared indexes, reduce accumulators, lead faces, the graph's traversal faces, the cluster's child index (`0x0E`) and edge → cluster index (`0x0F`), the vector snapshot, the table meta row.
+- **Truth** — what a replay cannot re-derive: the primary row, the four vocabulary directions (`field_vocab_id/name`, `predicate_vocab_id/name`), the cluster-kind vocabulary (`0x09`/`0x0A`, a dictionary rather than an inference), the cluster row (`0x0B`) and its edge members (`0x0C`) — a grouping is an assertion, not a derivation.
+- **Derived** — everything a reader can rebuild by replaying the truth through a write path: declared indexes, reduce accumulators, lead faces, the graph's traversal faces, the cluster's child index (`0x0D`) and edge → cluster index (`0x0E`), the vector snapshot, the table meta row.
 - **Family fallback** — above the named numbers the answer comes from the family in `slot >> 12`: `VOCAB_LABEL`/`VOCAB_ID` are truth, everything else is derived. That is why the classification can be total: a new slot number inside a known family is answered, not silently dropped through a whitelist.
 
-The plan precomputes the answer for the fixed band as a 256-bit bitmap, built in `TablePlan::of` from the ten named truth slots the declaration carries. Above the bitmap `carries` asks `side_of` again, so the fast answer and the general rule cannot disagree — within the band the rule's answer is a named slot every time, and above it the rule costs one call.
+The plan precomputes the answer for the fixed band as a 256-bit bitmap, built in `TablePlan::of` from the thirteen named truth slots. Above the bitmap `carries` asks `side_of` again, so the fast answer and the general rule cannot disagree — within the band the rule's answer is a named slot every time, and above it the rule costs one call.
 
 ## The stamp, and the second parity
 
