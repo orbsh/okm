@@ -87,11 +87,12 @@ fn merged_document_round_trips_in_one_acc_value() {
         ]
     );
 
-    // A row is only the value bytes: no schema tag, and decoding with `encode_with_spec`
-    // against the same schema works without a batch header.
+    // A row is only the value bytes: no schema tag, and decoding with
+    // `encode_value_with_spec`/`decode_value_with_spec` against the same schema works
+    // without a batch header.
     assert!(!bytes.is_empty(), "row bytes are the value, not a schema header");
-    let row =
-        acc::decode_with_spec(&acc_schema.root, &bytes, Some(&vocab)).expect("out-of-band decode");
+    let row = acc::decode_value_with_spec(&acc_schema.root, &bytes, Some(&vocab))
+        .expect("out-of-band decode");
     assert!(row.is_object());
 }
 
