@@ -542,15 +542,15 @@ dynamic codec（Python/Steel 的 schema 驱动编解码）从 `CollectionSchema`
 | Rust 类型 | wire | 宽度 | 用于 |
 |---|---|---|---|
 | `u8` `u16` `u32` `u64`、`i8` … `i64` | 定宽 BE | 1/2/4/8 | 数字、id、计数器 |
-| `[u8; N]` | 原样 N 字节 | N | 摘要、定长二进制 |
-| `String` | UTF-8，TLV 帧 | 0（cold） | 文本、自由标签 |
-| `Bytes` | 原始字节，TLV 帧 | 0（cold） | 不透明载荷 |
+| `[u8; N]` | 原样 N 字节，acc `fixed_bytes(N)` cell | N | 摘要、定长二进制 |
+| `String` | UTF-8，acc `str` cell | 0（变长） | 文本、自由标签 |
+| `Bytes` | 原始字节，acc `bytes` cell | 0（变长） | 不透明载荷 |
 | `Vocab<N>` | 该字段数据词表里的 N 字节 id（`N` = `u8`…`u128`，默认 `u8`） | 1/2/4/8/16 | **标签由数据长出来**的分类值（导入的状态列、标签、事件名） |
-| `VarInt<T>` | 前缀单调变长整数 | 0（cold），字节序 = 值序 | 需要进索引排序、但通常很小的整数 |
+| `VarInt<T>` | 前缀单调变长整数 | 0（变长），字节序 = 值序 | 需要进索引排序、但通常很小的整数 |
 | `Quant<P>`（裸 `Quant` = P3） | 定点 `i64` | 8 | 需要精确存储的小数 |
 | `Offset` + `#[ok_offset(base = N)]` | 相对 `base` 的 `u32` 位移 | 4 | 已知窗口内的时间戳或单调值 |
 | `Reverse<T>` | 位翻转的 `T` | `T` 的宽度 | 不另开一列就能让索引降序 |
-| `Vector<T>` | `[count u32 BE][元素]` | 0（cold） | 同质数值列表（嵌入向量） |
+| `Vector<T>` | `[count u32 BE][元素]`，okm 帧装在 acc 不透明 `bytes` cell 里 | 0（变长） | 同质数值列表（嵌入向量） |
 | `Ref<D, K>` / `Refs<D, K>` | 子文档的 key 字节 | key 宽度 / 0 | 进 payload 的文档关系（见「嵌入文档」） |
 
 由这些形态推出三条规则：

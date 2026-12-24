@@ -167,8 +167,8 @@ the named subset (default: full). Truncation changes row-uniqueness, not groupin
 `path(&row)`'s return value, replacing fields. The function is a plain Rust fn (implemented in business code), and the query side calls the **same declared path** on its probe value — encoding and scanning share one definition, so normalization (lowercase, encoding transforms) cannot drift between the two sides. One declaration drives both sides; declaration is registration. The return value must be iterable of the segment type — `[v]` for a single value, a `Vec`/slice/iterator for many (ADR-0055).
 - `where(path)` — partial index: a row for which `path(&row) -> bool` is
 false does not exist in this index (a partial index). The predicate receives the whole row and may read any column (not necessarily an indexed one); it composes with plain field indexes and function indexes alike.
-- Raw-byte fields: `Bytes` (`okm_core::Bytes`) — a variable-length cold
-TLV frame, the same encoding as `String` minus the UTF-8 constraint (hashes, ciphertext, serialized blobs). The retired `Vec<u8>` spelling is rejected at compile time with a pointer here: a list-shaped name misdescribed byte-string semantics.
+- Raw-byte fields: `Bytes` (`okm_core::Bytes`) — a variable-length acc
+`bytes` cell, the same encoding as `String` minus the UTF-8 constraint (hashes, ciphertext, serialized blobs). The retired `Vec<u8>` spelling is rejected at compile time with a pointer here: a list-shaped name misdescribed byte-string semantics.
 - Secret fields: `Secret` (`okm_core::Secret`) — the SAME wire as `Bytes` and the same `FieldType::Bytes`, so nothing on disk moves (ADR-0069). The spelling exists for three refusals: `Debug` prints `Secret(<redacted>, N bytes)`; the derive rejects `#[ok_index(fields(...))]` naming it, because an index entry's KEY carries the field's encoded value and a sorted copy of a secret is the secret; and a key field needs a key codec, which `Secret` does not implement. The bytes are the APPLICATION's ciphertext — the engine holds no key, and the row's AAD should bind `ns ‖ pkey ‖ field name` so a ciphertext moved between rows fails to open. Export writes the column with its values by default (ciphertext is the useful default); `#[ok_redact]` on the field writes NULL instead, keeping the column and its type in place. A password is stored as its Argon2id hash here, never as a reversible ciphertext. A credential that is verified BY presentation is the other way round: the application hashes the presented token (SHA-256, no salt, no stretching — the input is randomness, not a guessable string), stores the 32-byte digest as `[u8; 32]` (`FixedBytes`: fixed width, indexable at any position in `fields(…)`), and indexes the digest. The token itself is never stored, never indexed, and never printed; the digest is the verification key, so export of that column is normal.
 
 **Basic use 1: single-value function index (write-side precomputation).** The data segment is the encoding of the function's return value — one element, one entry per row, entries still live and die with the row. The return form is `IntoIterator` (ADR-0055), so a single value is written as a one-element array rather than a bare value:
@@ -588,15 +588,15 @@ Every declared field is one of these wire shapes. This is the map from the Rust 
 | Rust type | Wire | Width | Use for |
 |---|---|---|---|
 | `u8` `u16` `u32` `u64`, `i8` … `i64` | BE fixed-width | 1/2/4/8 | numbers, ids, counters |
-| `[u8; N]` | raw N bytes | N | digests, fixed blobs |
-| `String` | UTF-8, TLV frame | 0 (cold) | text, free-form labels |
-| `Bytes` | raw bytes, variable acc Bytes cell | 0 (variable) | opaque payloads |
+| `[u8; N]` | raw N bytes, acc `fixed_bytes(N)` cell | N | digests, fixed blobs |
+| `String` | UTF-8, acc `str` cell | 0 (variable) | text, free-form labels |
+| `Bytes` | raw bytes, acc `bytes` cell | 0 (variable) | opaque payloads |
 | `Vocab<N>` | an N-byte id into that field's data vocabulary (`N` = `u8`…`u128`, default `u8`) | 1/2/4/8/16 | categorical values whose LABELS the data grows (an imported status column, a tag, an event name) |
-| `VarInt<T>` | prefix-monotonic variable-length integer | 0 (cold), byte order = value order | integers that must sort in an index but often stay small |
+| `VarInt<T>` | prefix-monotonic variable-length integer | 0 (variable), byte order = value order | integers that must sort in an index but often stay small |
 | `Quant<P>` (bare `Quant` = P3) | fixed-point `i64` | 8 | decimals stored exactly |
 | `Offset` + `#[ok_offset(base = N)]` | `u32` displacement from `base` | 4 | timestamps or monotonic values in a known window |
 | `Reverse<T>` | bit-flipped `T` | width of `T` | descending order in an index without a second column |
-| `Vector<T>` | `[count u32 BE][elements]` | 0 (cold) | homogeneous numeric lists (embeddings) |
+| `Vector<T>` | `[count u32 BE][elements]`, the okm frame in an opaque acc `bytes` cell | 0 (variable) | homogeneous numeric lists (embeddings) |
 | `Ref<D, K>` / `Refs<D, K>` | the child key bytes | key width / 0 | a document relation carried in the payload (`Embedded documents`) |
 
 Three rules follow from the shapes:
