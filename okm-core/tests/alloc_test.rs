@@ -14,6 +14,7 @@
     clippy::panic,
     clippy::unwrap_in_result
 )]
+#![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

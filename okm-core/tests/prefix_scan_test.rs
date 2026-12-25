@@ -17,7 +17,6 @@
 
 use okm_core::testing::TestStore;
 use okm_core::{Collection, DocumentEncode, KeyEncode};
-use okm_value::Dict;
 
 #[derive(KeyEncode, Clone, PartialEq, Eq, Debug)]
 pub struct DeviceKey {

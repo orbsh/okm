@@ -16,7 +16,7 @@
     clippy::panic_in_result_fn
 )]
 
-use okm_core::changelog::window::{WindowConfig, declaration_of, load_declaration, read_window};
+use okm_core::changelog::window::declaration_of;
 use okm_core::changelog::{ChangelogConfig, ChangelogStore, apply_log_in_generation, table_dir};
 use okm_core::testing::TestStore;
 use okm_core::{Collection, Document, DocumentEncode, KeyEncode};

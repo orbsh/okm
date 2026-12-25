@@ -17,13 +17,14 @@
     clippy::unwrap_in_result,
     clippy::panic_in_result_fn
 )]
+#![allow(dead_code)]
 
 use arrow::array::{Array, Int64Array, StringArray, UInt16Array};
 use okm_async::TestStore;
 use okm_core::changelog::{ChangelogConfig, ChangelogStore};
 use okm_core::{Collection, DocumentEncode, KeyEncode};
 use okm_lake::store::{LakeStore, LocalFs};
-use okm_lake::{DrainConfig, drain, read};
+use okm_lake::read;
 use okm_value::{Dict, Variant};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 

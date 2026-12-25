@@ -190,11 +190,10 @@ fn measure_fjall(dir: &Path, rows: u64) -> Line {
             // The document read as its composition (there is no assembly door):
             // a point read answers parts, the row converts, the values merge.
             let row = t.get_row(&key).expect("get");
-            let seg: Option<okm_value::Variant> = None;
             black_box(
                 row.map(|r| r.to_value())
                     .unwrap_or_default()
-                    .merged(seg.unwrap_or_default()),
+                    .merged(okm_value::Variant::default()),
             );
         }
         med_ns(started.elapsed(), rows)

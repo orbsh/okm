@@ -13,11 +13,10 @@
 )]
 
 use okm_async::TestStore;
-use okm_core::changelog::replay::{reconcile, replay_table};
+use okm_core::changelog::replay::replay_table;
 use okm_core::changelog::{ChangelogConfig, ChangelogStore};
 use okm_core::model::dynamic_collection::DynamicCollection;
 use okm_core::{Collection, DocumentEncode, KeyEncode, Vocab};
-use okm_value::{Dict, Variant};
 
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
 pub struct K {

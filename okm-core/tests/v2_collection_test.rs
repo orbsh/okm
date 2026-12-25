@@ -53,7 +53,7 @@ fn dyn_schema() -> CollectionSchema {
 fn doc(i: u32) -> Dict {
     let mut nested = Dict::new();
     nested.insert("inner".into(), Value::Str(format!("v{i}")));
-    nested.insert("flag".into(), Value::Bool(i % 2 == 0));
+    nested.insert("flag".into(), Value::Bool(i.is_multiple_of(2)));
     let mut d = Dict::new();
     d.insert("level".into(), Value::Uint(u64::from(i)));
     d.insert("score".into(), Value::Uint(u64::from((i % 100) as u16)));
@@ -68,7 +68,7 @@ fn doc(i: u32) -> Dict {
         Value::Array(vec![
             Value::Str(format!("t{i}")),
             Value::Uint(i as u64),
-            Value::Bool(i % 2 == 0),
+            Value::Bool(i.is_multiple_of(2)),
         ]),
     );
     d.insert("blob".into(), Value::Bytes(vec![i as u8, 0, 255, 7]));
@@ -410,7 +410,7 @@ fn v2_collection_maintains_plain_and_path_faces() {
     assert_eq!(scan(&path_prefix).len(), 1);
     let old_plain = full(&plain_prefix, &scan(&plain_prefix)[0]);
     let old_path = full(&path_prefix, &scan(&path_prefix)[0]);
-    assert!(col.store().get(&old_plain).expect("get").unwrap().len() > 0);
+    assert!(!col.store().get(&old_plain).expect("get").unwrap().is_empty());
 
     // Replace changes level and note: the old face keys are swept and one new key lands per face.
     col.replace(&key, &doc(2)).expect("replace");

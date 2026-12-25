@@ -322,7 +322,7 @@ fn column_variant<S: VirtualStorage>(
     }
     Ok(match field.ty {
         FieldType::Vocab(id_slot) => {
-            let labels = as_array::<arrow::array::StringArray>(col, &field.name)?;
+            let labels = as_array::<arrow::array::StringArray>(col, field.name)?;
             if labels.is_null(row) {
                 return Err(format!(
                     "column `{}` row {}: NULL label — the source row names an id its vocabulary does not define; refusing to invent one",
@@ -346,19 +346,19 @@ fn column_variant<S: VirtualStorage>(
             })?;
             Variant::Uint(raw.iter().fold(0u64, |a, b| (a << 8) | u64::from(*b)))
         }
-        FieldType::U8 => Variant::Uint(u64::from(as_array::<arrow::array::UInt8Array>(col, &field.name)?.value(row))),
-        FieldType::U16 => Variant::Uint(u64::from(as_array::<arrow::array::UInt16Array>(col, &field.name)?.value(row))),
-        FieldType::U32 => Variant::Uint(u64::from(as_array::<arrow::array::UInt32Array>(col, &field.name)?.value(row))),
-        FieldType::U64 => Variant::Uint(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
+        FieldType::U8 => Variant::Uint(u64::from(as_array::<arrow::array::UInt8Array>(col, field.name)?.value(row))),
+        FieldType::U16 => Variant::Uint(u64::from(as_array::<arrow::array::UInt16Array>(col, field.name)?.value(row))),
+        FieldType::U32 => Variant::Uint(u64::from(as_array::<arrow::array::UInt32Array>(col, field.name)?.value(row))),
+        FieldType::U64 => Variant::Uint(as_array::<arrow::array::UInt64Array>(col, field.name)?.value(row)),
         FieldType::FixedBytes | FieldType::Bytes | FieldType::Vector(_) => {
-            Variant::Bytes(as_array::<arrow::array::BinaryArray>(col, &field.name)?.value(row).to_vec())
+            Variant::Bytes(as_array::<arrow::array::BinaryArray>(col, field.name)?.value(row).to_vec())
         }
-        FieldType::Str => Variant::Str(as_array::<arrow::array::StringArray>(col, &field.name)?.value(row).to_string()),
-        FieldType::VarInt => Variant::Uint(as_array::<arrow::array::UInt64Array>(col, &field.name)?.value(row)),
-        FieldType::Quant(_) => Variant::F64(as_array::<arrow::array::Float64Array>(col, &field.name)?.value(row)),
-        FieldType::Offset(_) => Variant::Int(as_array::<arrow::array::Int64Array>(col, &field.name)?.value(row)),
+        FieldType::Str => Variant::Str(as_array::<arrow::array::StringArray>(col, field.name)?.value(row).to_string()),
+        FieldType::VarInt => Variant::Uint(as_array::<arrow::array::UInt64Array>(col, field.name)?.value(row)),
+        FieldType::Quant(_) => Variant::F64(as_array::<arrow::array::Float64Array>(col, field.name)?.value(row)),
+        FieldType::Offset(_) => Variant::Int(as_array::<arrow::array::Int64Array>(col, field.name)?.value(row)),
         FieldType::Uuid4 | FieldType::Uuid7 => Variant::Bytes(
-            as_array::<arrow::array::FixedSizeBinaryArray>(col, &field.name)?.value(row).to_vec(),
+            as_array::<arrow::array::FixedSizeBinaryArray>(col, field.name)?.value(row).to_vec(),
         ),
     })
 }

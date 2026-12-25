@@ -16,7 +16,7 @@
 use okm_core::model::dynamic_collection::DynamicCollection;
 use okm_core::schema::CollectionSchema;
 use okm_core::testing::TestStore;
-use okm_core::{Collection, DocumentEncode, KeyEncode};
+use okm_core::{DocumentEncode, KeyEncode};
 
 #[derive(KeyEncode, Clone, PartialEq, Debug, Default)]
 pub struct K {

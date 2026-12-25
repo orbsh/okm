@@ -146,7 +146,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
     }
 
     pub fn indexes(&self) -> &[AccessMethod] {
-        &self.inner.indexes()
+        self.inner.indexes()
     }
 
     /// The table's meta entry (fixed face 0x1F, ADR-0043) — the SAME row the
@@ -448,7 +448,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             let entries = crate::model::access_method::index_entries(
                 &self.schema,
                 &ns,
-                &self.inner.indexes(),
+                self.inner.indexes(),
                 &pkey,
                 &filled,
             )?;
@@ -459,7 +459,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             for (ek, ev) in crate::model::access_method::path_index_entries(
                 &self.schema,
                 &ns,
-                &self.inner.indexes(),
+                self.inner.indexes(),
                 &pkey,
                 &filled,
             )? {

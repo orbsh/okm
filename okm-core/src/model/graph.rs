@@ -1211,7 +1211,7 @@ impl<S: VirtualStorage, E: GraphEncode> Graph<S, E> {
         if raw.is_empty() {
             return Ok(None);
         }
-        let out = crate::v2::decode_open_map(&self.store, &self.ns, &raw)
+        let out = crate::v2::decode_open_map(&self.store, &self.ns, raw)
             .map_err(|what| crate::error::Error::Corrupt { what })?;
         if out.is_empty() {
             return Ok(None);

@@ -16,6 +16,7 @@
     clippy::unwrap_in_result,
     clippy::panic_in_result_fn
 )]
+#![allow(dead_code)]
 
 use okm_async::TestStore;
 use okm_core::{Document, DocumentEncode, KeyEncode, Quant, Reduce, ReduceCodec, ReduceLogic};

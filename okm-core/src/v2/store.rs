@@ -14,6 +14,9 @@ use crate::model::byte_reduce::{BoundReduce, ReduceSpec};
 
 use crate::engine::storage::VirtualStorage;
 use crate::model::meta::TableMeta;
+
+/// One encoded index entry: its key and its value bytes.
+type IndexEntry = (Vec<u8>, Vec<u8>);
 use crate::model::schema::CollectionSchema;
 
 use super::access::{read_declared_field, write_declared_field, write_declared_field_in_place};
@@ -175,7 +178,7 @@ impl<S: VirtualStorage> V2Collection<S> {
         let slots: Vec<u16> = reduces.iter().map(|r| r.slot).collect();
         let mut sorted = slots.clone();
         sorted.sort_unstable();
-        if slots.iter().any(|s| *s == 0) || sorted.windows(2).any(|w| w[0] == w[1]) {
+        if slots.contains(&0) || sorted.windows(2).any(|w| w[0] == w[1]) {
             return Err("reduce slots must be unique and non-zero".to_string());
         }
         let mut col = Self::new(store, schema)?;
@@ -297,7 +300,7 @@ impl<S: VirtualStorage> V2Collection<S> {
         filled
     }
 
-    fn entries_for(&self, doc: &Dict, pkey: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+    fn entries_for(&self, doc: &Dict, pkey: &[u8]) -> Result<Vec<IndexEntry>, String> {
         let filled = self.indexed_document(doc);
         let mut entries = index_entries(
             &self.schema,

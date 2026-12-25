@@ -79,13 +79,6 @@ fn key(user_id: u64) -> ProfileKey {
     ProfileKey { org_id: 7, user_id }
 }
 
-fn map_of(pairs: &[(&str, Variant)]) -> Dict {
-    pairs
-        .iter()
-        .map(|(name, value)| ((*name).to_string(), value.clone()))
-        .collect()
-}
-
 #[test]
 fn a_name_may_live_in_the_key_and_in_the_payload() {
     let store = TestStore::default();

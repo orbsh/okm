@@ -27,38 +27,6 @@ use okm_core::{Batch, Document, DocumentEncode, KeyEncode, VirtualStorage};
 
 use okm_core::testing::TestStore;
 
-/// The document as one map: the row's value with the dynamic segment laid over
-/// it — a point read answers parts, a row converts to a value, and values
-/// merge. Test-local on purpose: the crate offers no assembly function.
-fn doc_of<S, K, R>(
-    col: &okm_core::Collection<S, K, R>,
-    key: &K,
-) -> okm_core::error::Result<Option<Dict>>
-where
-    S: okm_core::VirtualStorage,
-    K: okm_core::KeyEncode,
-    R: okm_core::Document<Key = K>,
-{
-    let row = col.get_row(key)?;
-    let seg: Option<okm_value::Variant> = None;
-    let doc = match (row, seg) {
-        (None, None) => return Ok(None),
-        (row, seg) => row
-            .map(|r| r.to_value())
-            .unwrap_or_default()
-            .merged(seg.unwrap_or_default()),
-    };
-    match doc.as_map() {
-        Some(map) => Ok(Some(map.clone())),
-        None => Err(okm_core::error::Error::Corrupt {
-            what: format!(
-                "a document composes to an object, got {}",
-                okm_value::dyn_kind(&doc)
-            ),
-        }),
-    }
-}
-
 /// An engine handle that counts how writes arrive: bare single-op writes
 /// versus commits (each carrying N ops).
 struct Counting<S> {

@@ -173,7 +173,7 @@ impl<S: VirtualStorage> DynamicCollection<S> {
             new_accs: Vec::new(),
         };
         let mut overlay = AccOverlay::new(acc_of);
-        let entries = index_keys(self.schema(), &self.ns, &self.inner.indexes(), pkey, old)?;
+        let entries = index_keys(self.schema(), &self.ns, self.inner.indexes(), pkey, old)?;
         for ek in entries {
             plan.ops.del(&ek);
         }

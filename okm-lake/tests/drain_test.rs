@@ -15,7 +15,6 @@ use okm_async::TestStore;
 use okm_core::changelog::{ChangelogConfig, ChangelogStore};
 use okm_core::{Collection, DocumentEncode, KeyEncode};
 use okm_lake::{DrainConfig, drain};
-use okm_value::{Dict, Variant};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 #[derive(KeyEncode, Clone, PartialEq, Debug)]

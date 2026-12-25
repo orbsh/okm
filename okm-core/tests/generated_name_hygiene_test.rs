@@ -14,7 +14,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use okm_core::{Collection, Document, DocumentEncode, KeyEncode};
-use okm_value::{Dict, Variant};
 
 use okm_core::parts;
 use okm_core::testing::TestStore;

@@ -1077,11 +1077,11 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
         for f in schema.hot_fields.iter().chain(schema.cold_fields.iter()) {
             if let Some(value) = raw.get(&f.name) {
                 let mut value = value.clone();
-                if matches!(f.ty, crate::field::FieldType::Vocab(_)) {
-                    if let acc::Value::Bytes(b) = value.as_acc() {
-                        let id = b.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
-                        value = okm_value::Variant::Uint(id);
-                    }
+                if matches!(f.ty, crate::field::FieldType::Vocab(_))
+                    && let acc::Value::Bytes(b) = value.as_acc()
+                {
+                    let id = b.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
+                    value = okm_value::Variant::Uint(id);
                 }
                 declared.insert(f.name.clone(), value);
             }
@@ -1478,10 +1478,10 @@ impl<S: VirtualStorage, K: KeyEncode, R: Document<Key = K>> Collection<S, K, R> 
             if has_typed {
                 announced = Some(document);
             }
-        } else if !dynamic_patch.is_empty() {
-            if let Some((_, prev)) = existing.as_ref() {
-                self.save_with_prev_dynamic_into(&mut batch, key, prev, Some(prev), &dynamic)?;
-            }
+        } else if !dynamic_patch.is_empty()
+            && let Some((_, prev)) = existing.as_ref()
+        {
+            self.save_with_prev_dynamic_into(&mut batch, key, prev, Some(prev), &dynamic)?;
         }
         self.commit(&batch)?;
         drop(batch);

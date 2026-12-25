@@ -14,9 +14,7 @@
     clippy::panic_in_result_fn
 )]
 
-use okm_core::changelog::migrate::{migrate_table, vacuum_generation, vacuum_preview};
-use okm_core::model::dynamic_collection::DynamicCollection;
-use okm_core::okm_value::{Dict, Variant};
+use okm_core::changelog::migrate::migrate_table;
 use okm_core::schema::CollectionSchema;
 use okm_core::testing::TestStore;
 use okm_core::{Collection, Document, DocumentEncode, KeyEncode};

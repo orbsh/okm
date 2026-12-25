@@ -154,7 +154,7 @@ fn as_unsigned(v: &Variant, max: u64) -> Option<u64> {
         // okm field kind; its negative value lands as the two's-complement image
         // of that width and the derive's signed from_map casts it back.
         AccValue::Int(x) => {
-            let bits = (u64::from(max) + 1).trailing_zeros();
+            let bits = (max + 1).trailing_zeros();
             if bits < 64 {
                 let lo = -(1i64 << (bits - 1));
                 let hi = (1i64 << (bits - 1)) - 1;

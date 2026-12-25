@@ -25,7 +25,7 @@
 
 use crate::storage::VirtualStorage;
 use acc::Value as AccValue;
-use okm_value::{Dict, Variant as Value};
+use okm_value::Dict;
 
 /// A fold over bytes — one object, the mirror of [`crate::model::reduce::ReduceLogic`] +
 /// `ReduceCodec: Default` on the typed side (ADR-0022).

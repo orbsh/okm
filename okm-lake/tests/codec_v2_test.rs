@@ -21,10 +21,8 @@
 )]
 
 use okm_async::TestStore;
-use okm_core::schema::CollectionSchema;
 use okm_core::{Collection, Document, DocumentEncode, KeyEncode, Reverse, Reversible};
 use okm_lake::snapshot::parquet_io;
-use okm_value::CodecError;
 
 // ================= String (variable length) =================
 

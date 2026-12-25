@@ -380,7 +380,7 @@ fn dynamic_index_keys_match_a_covered_face() {
 /// schema encodes it at.
 fn identity_of(key: &Dict, name: &str) -> u64 {
     match key.get(name).map(|v| v.as_acc()) {
-        Some(okm_core::acc::Value::Uint(v)) => *v as u64,
+        Some(okm_core::acc::Value::Uint(v)) => *v,
         other => panic!("unexpected key field `{name}`: {other:?}"),
     }
 }

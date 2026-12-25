@@ -16,13 +16,11 @@
     clippy::unwrap_in_result,
     clippy::panic_in_result_fn
 )]
+#![allow(dead_code)]
 
 use okm_core::schema::CollectionSchema;
-use okm_core::testing::TestStore;
-use okm_core::{
-    Collection, Document, DocumentEncode, KeyEncode, Offset, Quant, VarInt, VirtualStorage,
-};
-use okm_value::{CodecError, Dict, Variant as Value};
+use okm_core::{DocumentEncode, KeyEncode, Offset, Quant, VarInt};
+use okm_value::{Dict, Variant as Value};
 
 /// The document as one map: the row's value with the dynamic segment laid over
 /// it — a point read answers parts, a row converts to a value, and values
