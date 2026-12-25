@@ -9,8 +9,7 @@
 //!
 //! Execution model: synchronous. Events are produced by the write path's
 //! sync `try_send`, so combinators run inline in that call unless the
-//! caller bridges into an executor — the `tokio` feature provides the
-//! mpsc adapter for that bridge (core knows no executor; the stream
+//! caller bridges into an executor (core knows no executor; the stream
 //! layer's default is the same discipline).
 
 // Tests keep the vocabulary: a panicking test is a failing test with a stack trace

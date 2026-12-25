@@ -16,7 +16,6 @@ path = "src/main.rs"
 [dependencies]
 okm-core = { path = "../okm-core", features = ["schema-serde", "fjall"] }
 okm-value = { path = "../okm-value" }
-okm-wire = { path = "../okm-wire" }
 arrow = "60"
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 parquet-variant = "60"

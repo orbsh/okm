@@ -10,7 +10,6 @@ edition = "2024"
 okm-core = { path = "../okm-core", default-features = false }
 okm-wire = { path = "../okm-wire" }
 slatedb = { version = "0.18", optional = true }
-tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"], optional = true }
 
 [features]
@@ -18,12 +17,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"], optio
 # consumer that only wants the trait must not be handed tokio (ADR-0059).
 default = []
 slatedb = ["dep:slatedb", "dep:tokio"]
-fjall = ["okm-core/fjall", "dep:tempfile"]
-redb = ["okm-core/redb", "dep:tempfile"]
+fjall = ["okm-core/fjall"]
+redb = ["okm-core/redb"]
 
 [dev-dependencies]
 serde_json = "1"
-tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [lints]

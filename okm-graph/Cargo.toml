@@ -3,9 +3,5 @@ name = "okm-graph"
 version = "0.6.5"
 edition = "2024"
 
-[dependencies]
-okm-core = { path = "../okm-core" }
-okm-query = { path = "../okm-query" }
-
 [lints]
 workspace = true
