@@ -9,7 +9,7 @@ okm-core = { path = "../okm-core" }
 [dev-dependencies]
 okm-core = { path = "../okm-core" }
 okm-async = { path = "../okm-async", features = ["slatedb"] }
-criterion = "0.5"
+criterion = "0.8"
 
 # The slice gallop against the stream merge, on lopsided and balanced shapes.
 # No CI gate — the numbers answer "which operator for which input", and the

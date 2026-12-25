@@ -11,7 +11,7 @@ acc = { git = "https://github.com/orbsh/acc", branch = "main" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 thiserror = "2"
-getrandom = "0.3"
+getrandom = "0.4"
 fjall = { version = "3.1.13", optional = true }
 redb = { version = "5.0", optional = true }
 tempfile = { version = "3", optional = true }
@@ -19,7 +19,7 @@ tempfile = { version = "3", optional = true }
 [build-dependencies]
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full", "parsing"] }
+syn = { version = "3", features = ["full", "parsing"] }
 
 [features]
 default = []
@@ -40,7 +40,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 arrow = { version = "60" }
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
 trybuild = "1"
-criterion = "0.5"
+criterion = "0.8"
 # The in-process baseline the README names ("if embedding is what you need,
 # rusqlite is the safer choice") — a dev-dependency, so the library tree stays
 # free of C and of SQLite (`cargo tree -p okm-core --no-dev`).
