@@ -25,7 +25,7 @@ tempfile = "3"
 
 [dependencies]
 okm-series = { path = "../../okm-series" }
-pyo3 = { version = "0.29" }
+pyo3 = { version = "0.30" }
 
 # standalone crate — keep out of the okm root workspace
 [workspace]
