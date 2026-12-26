@@ -544,18 +544,18 @@ mod serde_impls {
     //! consumer renders for a model, an MQ payload, a binding's argument.
     //!
     //! This is `Serialize`/`Deserialize`, NOT `to_json`: the format is the
-    //! caller's choice (JSON, CBOR, …), and the storage encoding is
+    //! caller's choice (JSON, acc, …), and the storage encoding is
     //! untouched — acc owns the storage bytes. The impl is the adapter at the
     //! edge, so a consumer stops hand-writing a `match` per direction.
     //!
     //! `Deserialize` uses `deserialize_any`, so it needs a SELF-DESCRIBING
-    //! format (JSON, CBOR, MessagePack — not bincode). Two asymmetries no
+    //! format (JSON, acc, MessagePack — not bincode). Two asymmetries no
     //! self-describing text format can avoid, and neither loses data the
     //! storage path keeps:
     //! - `UInt` and a non-negative `Int` are one number in JSON: a `UInt`
     //!   round-trips, a positive `Int` comes back as `UInt`.
     //! - `Bytes` has no JSON spelling: it serializes as an array of numbers
-    //!   there (CBOR keeps a byte string), so it does not round-trip through
+    //!   there (acc keeps a byte string), so it does not round-trip through
     //!   JSON as `Bytes`.
     //!
     //! Object keys must be strings on the way in: a `Map` is name-keyed.
