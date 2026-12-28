@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "okm-core"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "acc",
  "getrandom 0.4.4",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "okm-derive"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "okm-entry"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "okm-core",
  "serde_json",
@@ -753,14 +753,14 @@ dependencies = [
 
 [[package]]
 name = "okm-query"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "okm-core",
 ]
 
 [[package]]
 name = "okm-steel"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "im-rc",
  "okm-core",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "okm-value"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "acc",
  "indexmap 2.14.2",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "okm-wire"
-version = "0.6.5"
+version = "0.6.6"
 
 [[package]]
 name = "once_cell"

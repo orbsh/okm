@@ -266,7 +266,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "okm-core"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "acc",
  "fjall",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "okm-derive"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "okm-entry"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "okm-core",
  "serde_json",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "okm-py"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "okm-core",
  "okm-entry",
@@ -318,14 +318,14 @@ dependencies = [
 
 [[package]]
 name = "okm-query"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "okm-core",
 ]
 
 [[package]]
 name = "okm-value"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "acc",
  "indexmap",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "okm-wire"
-version = "0.6.5"
+version = "0.6.6"
 
 [[package]]
 name = "once_cell"
