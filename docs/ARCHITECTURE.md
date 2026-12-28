@@ -16,7 +16,7 @@ Every feature in OKM crosses two layers, and the split is deliberate:
 (`KeyEncode`, `DocumentEncode`, `GraphEncode`) expand a struct
 declaration into *direct byte-manipulation code* — key encoding,
 access-method field codecs, and `to_map`/`try_from_map` bridges. Row
-values themselves are one acc v10 struct document per entry: declared
+values themselves are one acc wire 11 struct document per entry: declared
 fields project onto acc's native schema kinds, the dynamic half is the
 struct's open root variant segment, and acc owns the wire encoding
 (ADR-0093; acc `docs/internals/wire-format.md`).
@@ -37,7 +37,7 @@ struct User { x: u32, name: String }
         │ derive
         ▼
 Layer 1 (code)                    Layer 2 (constants)
-payload map + acc v10 encode       FIELDS: [FieldDesc(..), ..]
+payload map + acc wire 11 encode       FIELDS: [FieldDesc(..), ..]
 decode_payload()                  FIELDS: [FieldDesc; 2]
 index_entries()                   HOT_WIDTH: 4
 __okm_encode_named()              NS_PREFIX: [0,9]
@@ -127,7 +127,7 @@ All variable-length framing uses one codec — the prefix-monotonic
 varint (`wrappers/wire.rs`, P1/P2): byte comparison equals numeric
 comparison, so `VarInt<T>` is index-segment legal, and key/index
 segments keep byte order equal to value order. Row values are one
-merged acc v10 document per entry; declared fields use acc's native schema
+merged acc wire 11 document per entry; declared fields use acc's native schema
 kinds (integers, strings, bytes, wrappers), and dynamic names use the
 field-name vocabulary as the acc map-key scope on the open root variant
 segment.

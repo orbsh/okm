@@ -1,4 +1,4 @@
-//! Key decoding and schema defaults; row values are acc v10 documents (see `v2`).
+//! Key decoding and schema defaults; row values are acc wire 11 documents (see `v2`).
 
 use crate::field::FieldType;
 use crate::schema::CollectionSchema;

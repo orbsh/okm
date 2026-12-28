@@ -1,6 +1,6 @@
 //! v2 value encoding experiment (branch `v2` only).
 //!
-//! One document is one acc v10 struct value: declared fields use acc's native schema kinds and
+//! One document is one acc wire 11 struct value: declared fields use acc's native schema kinds and
 //! the dynamic half is the struct's open root variant segment, whose names use the okm
 //! field-name vocabulary as the acc map-key scope. The acc schema lives in the untouched meta face 0x1F as
 //! a separate entry (`acc_schema`), serialized as `SchemaVocab` entries; the existing `schema`

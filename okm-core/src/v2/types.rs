@@ -1,4 +1,4 @@
-//! okm-owned acc type extension and schema projection for acc v10.
+//! okm-owned acc type extension and schema projection for acc wire 11.
 //!
 //! This is the boundary between okm field types and acc. Declared field types map onto acc's
 //! native schema kinds (fixed-width integers, wrappers, strings, bytes, lists/maps, variant);
