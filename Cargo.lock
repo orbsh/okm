@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "acc"
-version = "0.10.11"
-source = "git+https://github.com/orbsh/acc?branch=main#e123e4a0dbafe5822ca020a14739f7ff7cebb02c"
+version = "0.11.0"
+source = "git+https://github.com/orbsh/acc?branch=main#aa1594bc5848ba26ba78ea82175d304237a7b5f9"
 dependencies = [
  "ryu",
  "thiserror 2.0.24",
