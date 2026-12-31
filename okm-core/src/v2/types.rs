@@ -86,7 +86,7 @@ pub fn schema_for(schema: &CollectionSchema) -> Result<AccSchema, String> {
         fields.push(acc_field(&f.name, spec_for_field(f)?));
     }
     Ok(AccSchema {
-        root: Spec::Struct { fields, open: true },
+        root: Spec::Struct { fields, open: true, children: None },
         scope: VocabId(ACC_SCHEMA_SCOPE),
     })
 }
